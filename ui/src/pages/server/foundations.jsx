@@ -60,12 +60,20 @@ function DatabaseDialog({ server, onClose, onSaved }) {
   )
 }
 
+function olderThan(a, b) {
+  const x = a.split(".").map(Number)
+  const y = b.split(".").map(Number)
+  for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0)
+  return false
+}
+
 // FoundationsCard: HMP Foundations (github.com/arcane-mp/foundations) on an Arcane MP server, installed and
 // updated as one pack, and the database it needs.
 export function FoundationsCard({ server, reload }) {
   const { t } = useTranslation()
   const can = useCan()
-  const status = useApi(() => api.foundations(server.id), [server.id])
+  // Polled, because the folder can change outside the panel (a git pull in a linked checkout).
+  const status = useApi(() => api.foundations(server.id), [server.id], { poll: 30000 })
   const [job, setJob] = useState(null)
   const [dialog, setDialog] = useState(false)
   const s = status.data
@@ -94,7 +102,8 @@ export function FoundationsCard({ server, reload }) {
     }
   }
 
-  const outdated = s?.installed && s?.latest && s.installed !== s.latest
+  // Only an older install is outdated: a checkout can be ahead of the latest release.
+  const outdated = s?.installed && s?.latest && olderThan(s.installed, s.latest)
   const linked = s?.linked?.length > 0
   const running = server.status.state === "running" || server.status.state === "starting"
   return (
