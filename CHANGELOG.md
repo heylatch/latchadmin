@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.5
 
 **Fixed**
 - A server whose Foundations resources are links into a Foundations checkout (a development setup) now says so on its Updates tab, with the folder they point to, instead of offering an update that fails. The update is refused before the server is stopped, and every folder is checked before any of them is moved.
