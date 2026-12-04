@@ -1,6 +1,9 @@
 import i18n from "@/lib/i18n"
 
-const locale = () => (i18n.language?.startsWith("tr") ? "tr-TR" : "en-GB")
+const LOCALES = { en: "en-GB", tr: "tr-TR", de: "de-DE", es: "es-ES", fr: "fr-FR", it: "it-IT", pt: "pt-BR", ru: "ru-RU" }
+
+// locale is the full locale for the language the panel is shown in.
+export const locale = () => LOCALES[i18n.resolvedLanguage] ?? LOCALES[i18n.language?.slice(0, 2)] ?? "en-GB"
 
 export function formatBytes(n) {
   if (!n) return "0 B"
@@ -14,6 +17,11 @@ export function formatDateTime(v) {
   return new Date(v).toLocaleString(locale(), { dateStyle: "medium", timeStyle: "short" })
 }
 
+export function formatTime(v) {
+  if (!v || String(v).startsWith("0001")) return "—"
+  return new Date(v).toLocaleTimeString(locale(), { timeStyle: "short" })
+}
+
 export function formatRelative(v) {
   if (!v || String(v).startsWith("0001")) return "—"
   const diff = (new Date(v).getTime() - Date.now()) / 1000
@@ -25,6 +33,10 @@ export function formatRelative(v) {
   return rtf.format(Math.round(diff / 86400), "day")
 }
 
+// unit formats a number with a short, localized unit ("3 h", "3 Std.", "3 ч").
+const unit = (n, u) => new Intl.NumberFormat(locale(), { style: "unit", unit: u, unitDisplay: "narrow" }).format(n)
+
+// formatDuration is the time since `from`, in its two largest units ("2d 4h", "3h 12m", "5m").
 export function formatDuration(from) {
   if (!from || String(from).startsWith("0001")) return "—"
   let s = Math.max(0, Math.floor((Date.now() - new Date(from).getTime()) / 1000))
@@ -33,9 +45,9 @@ export function formatDuration(from) {
   const h = Math.floor(s / 3600)
   s -= h * 3600
   const m = Math.floor(s / 60)
-  if (d) return `${d}d ${h}h`
-  if (h) return `${h}h ${m}m`
-  return `${m}m`
+  if (d) return `${unit(d, "day")} ${unit(h, "hour")}`
+  if (h) return `${unit(h, "hour")} ${unit(m, "minute")}`
+  return unit(m, "minute")
 }
 
 export const isZeroTime = (v) => !v || String(v).startsWith("0001")

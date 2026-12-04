@@ -5,12 +5,13 @@ import { CpuIcon, HardDriveIcon, MemoryStickIcon, ServerIcon, UsersIcon } from "
 import { Card, CardContent } from "@/components/ui/card"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
-import { EmptyState, PageHeader, Query } from "@/components/common"
+import { PageHeader, Query } from "@/components/common"
 import { ChartCard, hasValues, merge, RANGES, seriesColor, TimeChart } from "@/components/time-chart"
 import { useApi } from "@/hooks/use-api"
 import { api } from "@/lib/api"
 import { formatBytes } from "@/lib/format"
 import { cn } from "@/lib/utils"
+import { NoServers } from "@/pages/overview"
 
 export const pct = (v) => `${Math.round(v)}%`
 export const gb = (v) => formatBytes(v)
@@ -95,7 +96,7 @@ export default function StatisticsPage() {
                 />
               </div>
               {!servers.length ? (
-                <EmptyState icon={ServerIcon} title={t("overview.emptyTitle")} description={t("stats.noServers")} />
+                <NoServers text={t("stats.noServers")} />
               ) : (
                 <ChartCard title={t("stats.players")} description={t("stats.playersText")} empty={!hasValues(players, keys)}>
                   <TimeChart data={players} series={series} format={whole} range={range} xDomain={xd} height={260} />

@@ -3,13 +3,15 @@ import { useTranslation } from "react-i18next"
 import { ArrowDownIcon, BoxIcon, DownloadIcon, EraserIcon, MegaphoneIcon, SendIcon, TerminalIcon, TriangleAlertIcon } from "lucide-react"
 import { AnnounceDialog } from "@/components/announce-dialog"
 import { Button } from "@/components/ui/button"
-import { Card } from "@/components/ui/card"
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Query } from "@/components/common"
 import { Input } from "@/components/ui/input"
 import { Kbd } from "@/components/ui/kbd"
 import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
 import { useApi } from "@/hooks/use-api"
 import { api, consoleStream } from "@/lib/api"
+import { formatBytes } from "@/lib/format"
 import { useCan } from "@/lib/session"
 import { cn } from "@/lib/utils"
 
@@ -18,18 +20,8 @@ const MAX = 3000
 const noise = /Imported \d+ exports from/
 // Commands that take a resource name.
 const RESOURCE_VERBS = ["restart", "ensure", "start", "stop"]
-// Used until the server has told us its own list ("help").
-const FALLBACK = [
-  { name: "status", description: "Show server status" },
-  { name: "help", description: "List commands" },
-  { name: "restart", description: "Reload a running resource's code: restart <resource>" },
-  { name: "ensure", description: "Start a resource if it isn't running: ensure <resource>" },
-  { name: "start", description: "Start a resource: start <resource>" },
-  { name: "stop", description: "Stop a resource: stop <resource>. Alone, stops the server" },
-  { name: "refresh", description: "Re-scan the resources directory for new/changed resources" },
-  { name: "refreshall", description: "Re-scan and reload all running resources from disk" },
-  { name: "quit", description: "Stop the server" },
-]
+// Used until the server has told us its own list ("help"); the descriptions are under console.fallback.
+const FALLBACK = ["status", "help", "restart", "ensure", "start", "stop", "refresh", "refreshall", "quit"]
 const DANGER = new Set(["quit", "exit", "shutdown"])
 
 // suggestions for what's typed so far: command names, or resource names after a resource command.
@@ -51,6 +43,43 @@ function suggest(text, commands, resources) {
     .filter((r) => r.enabled && r.name.toLowerCase().includes(q) && r.name.toLowerCase() !== q)
     .slice(0, 8)
     .map((r) => ({ kind: "resource", value: `${verb} ${r.name}`, label: r.name, description: r.version ? `v${r.version}` : "" }))
+}
+
+// Logs: the daily log files, kept for 14 days.
+function Logs({ server }) {
+  const { t } = useTranslation()
+  const logs = useApi(() => api.logs(server.id), [server.id])
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>{t("serverSettings.logs")}</CardTitle>
+        <CardDescription>{t("serverSettings.logsText")}</CardDescription>
+      </CardHeader>
+      <CardContent>
+        <Query query={logs} rows={1}>
+          {(list) =>
+            list.length ? (
+              <ul className="divide-y rounded-lg border">
+                {list.slice(0, 14).map((l) => (
+                  <li key={l.name} className="flex items-center justify-between gap-3 px-3 py-2 text-sm">
+                    <span className="font-mono">{l.name}</span>
+                    <span className="ml-auto text-muted-foreground tabular-nums">{formatBytes(l.size)}</span>
+                    <Button size="icon-sm" variant="ghost" asChild>
+                      <a href={`/api/servers/${server.id}/logs/${l.name}`} aria-label={t("serverSettings.download", { file: l.name })}>
+                        <DownloadIcon aria-hidden="true" />
+                      </a>
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="text-sm text-muted-foreground">{t("serverSettings.noLogs")}</p>
+            )
+          }
+        </Query>
+      </CardContent>
+    </Card>
+  )
 }
 
 export default function ConsoleTab({ server }) {
@@ -94,7 +123,7 @@ export default function ConsoleTab({ server }) {
     if (follow && box.current) box.current.scrollTop = box.current.scrollHeight
   }, [shown, follow])
 
-  const commands = server.commands?.length ? server.commands : FALLBACK
+  const commands = server.commands?.length ? server.commands : FALLBACK.map((name) => ({ name, description: t(`console.fallback.${name}`) }))
   const resourceNames = (resourcesQ.data ?? []).map((r) => ({ name: r.name || r.folder, enabled: r.enabled, version: r.version }))
   const items = menuOpen ? suggest(cmd, commands, resourceNames) : []
   const running = server.status.state === "running" || server.status.state === "starting"
@@ -277,6 +306,9 @@ export default function ConsoleTab({ server }) {
       </Card>
       {error && <p className="text-sm text-destructive">{error}</p>}
       <p className="text-xs text-muted-foreground">{t("console.help")}</p>
+      <div className="pt-3">
+        <Logs server={server} />
+      </div>
     </div>
   )
 }

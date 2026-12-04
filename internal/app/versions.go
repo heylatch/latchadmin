@@ -2,7 +2,10 @@ package app
 
 import (
 	"context"
+	"errors"
+	"os"
 	"regexp"
+	"strings"
 	"sync"
 	"time"
 
@@ -51,17 +54,34 @@ func (a *App) checkVersions(ctx context.Context) {
 			a.versionError(err)
 		}
 	} else if !useLatch {
-		products := map[string]latch.Product{}
+		// What a check can't reach keeps its last known version; the failure is shown.
+		found := map[string]latch.Product{}
+		var failed []string
 		for _, g := range games.All {
-			if v, err := release.Latest(ctx, g); err == nil {
-				products[g.ID] = latch.Product{Latest: &v, Releases: []latch.Release{{Version: v}}}
+			v, err := release.Latest(ctx, g)
+			if err == nil {
+				found[g.ID] = latch.Product{Latest: &v, Releases: []latch.Release{{Version: v}}}
+			} else if g.Exe != "" { // games without a public release fail every time; that's not news
+				failed = append(failed, g.Label+": "+err.Error())
 			}
 		}
 		if v, err := selfupdate.LatestFromGitHub(ctx); err == nil && v != "" {
-			products["latchadmin"] = latch.Product{Latest: &v, Releases: []latch.Release{{Version: v}}}
+			found["latchadmin"] = latch.Product{Latest: &v, Releases: []latch.Release{{Version: v}}}
+		} else if err != nil {
+			failed = append(failed, "LatchAdmin (GitHub): "+err.Error())
 		}
 		a.versions.mu.Lock()
-		a.versions.products, a.versions.source, a.versions.checkedAt, a.versions.err = products, "direct", time.Now(), ""
+		products := make(map[string]latch.Product, len(a.versions.products)+len(found))
+		for k, v := range a.versions.products {
+			products[k] = v
+		}
+		for k, v := range found {
+			products[k] = v
+		}
+		a.versions.products, a.versions.source, a.versions.err = products, "direct", strings.Join(failed, "; ")
+		if len(found) > 0 {
+			a.versions.checkedAt = time.Now()
+		}
 		a.versions.mu.Unlock()
 	}
 	a.considerSelfUpdate(ctx)
@@ -82,6 +102,15 @@ func (a *App) CheckNow(ctx context.Context) {
 		a.report(ctx)
 	}
 	a.checkVersions(ctx)
+}
+
+// CheckSoon refreshes versions in the background (the version source changed).
+func (a *App) CheckSoon() {
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		a.CheckNow(ctx)
+	}()
 }
 
 // Product returns version info for a product ("latchadmin" or a game id) relative to the version we run.
@@ -124,90 +153,144 @@ func (a *App) VersionsMeta() (string, time.Time, string) {
 type PanelUpdate struct {
 	Current string      `json:"current"`
 	Info    ProductInfo `json:"info"`
-	Pending string      `json:"pending,omitempty"` // downloaded and verified, waiting for a quiet moment
+	Pending string      `json:"pending,omitempty"` // version downloaded and verified, waiting for a quiet moment
 	Policy  string      `json:"policy"`
 	Dev     bool        `json:"dev"`
+}
+
+// pendingUpdate is a downloaded, verified panel binary. Its path stays inside the panel.
+type pendingUpdate struct {
+	path    string
+	version string
+	hash    []byte
+	manual  bool // queued with "Install now": kept whatever the update policy says
 }
 
 func (a *App) PanelUpdate() PanelUpdate {
 	var policy string
 	a.Store.Read(func(st *store.State) { policy = st.Settings.SelfUpdate })
-	return PanelUpdate{Current: buildinfo.Version, Info: a.Product("latchadmin", buildinfo.Version), Pending: a.pendingSelfUpdate(), Policy: policy, Dev: buildinfo.IsDev()}
+	pending := ""
+	a.mu.Lock()
+	if a.pendingSelf != nil {
+		pending = a.pendingSelf.version
+	}
+	a.mu.Unlock()
+	return PanelUpdate{Current: buildinfo.Version, Info: a.Product("latchadmin", buildinfo.Version), Pending: pending, Policy: policy, Dev: buildinfo.IsDev()}
 }
 
-func (a *App) pendingSelfUpdate() string {
+func (a *App) hasPendingSelf() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.pendingSelf
+	return a.pendingSelf != nil
+}
+
+// policyAllows reports whether the update policy installs the newest release on its own.
+func policyAllows(policy string, urgent bool) bool {
+	return policy != "off" && (policy != "urgent" || urgent)
 }
 
 // considerSelfUpdate downloads an update the policy allows and queues it.
 func (a *App) considerSelfUpdate(ctx context.Context) {
-	if buildinfo.IsDev() || a.pendingSelfUpdate() != "" {
+	if buildinfo.IsDev() || a.hasPendingSelf() {
 		return
 	}
 	u := a.PanelUpdate()
 	if u.Info.Latest == "" || compare(u.Info.Latest, buildinfo.Version) <= 0 {
 		return
 	}
-	if u.Policy == "off" || (u.Policy == "urgent" && u.Info.Urgent == nil) {
+	if !policyAllows(u.Policy, u.Info.Urgent != nil) {
 		return
 	}
-	if err := a.PrepareSelfUpdate(ctx, u.Info.Latest); err != nil {
+	if err := a.PrepareSelfUpdate(ctx, u.Info.Latest, false); err != nil {
 		a.Logf("panel update %s: %v", u.Info.Latest, err)
 	}
+	a.SelfUpdatePolicyChanged() // the policy may have changed during the download
+}
+
+// SelfUpdatePolicyChanged drops an update that was downloaded on its own when the policy no longer allows it (and
+// deletes the file). One queued with "Install now" stays.
+func (a *App) SelfUpdatePolicyChanged() {
+	var policy string
+	a.Store.Read(func(st *store.State) { policy = st.Settings.SelfUpdate })
+	if policyAllows(policy, a.Product("latchadmin", buildinfo.Version).Urgent != nil) {
+		return
+	}
+	a.mu.Lock()
+	p := a.pendingSelf
+	if p == nil || p.manual {
+		a.mu.Unlock()
+		return
+	}
+	a.pendingSelf = nil // an apply that hasn't taken it yet finds nothing
+	a.mu.Unlock()
+	_ = os.Remove(p.path)
+	a.Store.Audit("system", "panel.updateDropped", p.version, map[string]string{"policy": policy})
 }
 
 // PrepareSelfUpdate downloads and verifies a release and queues it. It is applied when no server is running or at
-// the next scheduled restart, or right away with ApplyNow.
-func (a *App) PrepareSelfUpdate(ctx context.Context, version string) error {
+// the next scheduled restart, or right away with ApplyNow. manual marks it as asked for by a user, so a policy
+// change doesn't drop it.
+func (a *App) PrepareSelfUpdate(ctx context.Context, version string, manual bool) error {
 	a.selfMu.Lock()
 	defer a.selfMu.Unlock()
-	if a.pendingSelfUpdate() != "" {
+	a.mu.Lock()
+	if p := a.pendingSelf; p != nil {
+		p.manual = p.manual || manual
+		a.mu.Unlock()
 		return nil
 	}
+	a.mu.Unlock()
 	path, hash, err := selfupdate.Download(ctx, version)
 	if err != nil {
 		return err
 	}
 	a.mu.Lock()
-	a.pendingSelf, a.pendingHash = path, hash
+	a.pendingSelf = &pendingUpdate{path: path, version: version, hash: hash, manual: manual}
 	a.mu.Unlock()
 	a.Store.Audit("system", "panel.updateReady", version, nil)
 	return nil
 }
 
-// applySelfUpdate stops every server (they restart with the panel), swaps the binary and restarts.
+// ErrJobsRunning: a panel update waits for installs and game updates to finish.
+var ErrJobsRunning = errors.New("an install or update is running; install the panel update when it has finished")
+
+// applySelfUpdate stops every server (they restart with the panel), swaps the binary and restarts. It does nothing
+// while a job runs (an install or game update must not be cut off); the update stays queued.
 func (a *App) applySelfUpdate(_ context.Context) {
 	a.selfMu.Lock()
 	defer a.selfMu.Unlock()
-	a.mu.Lock()
-	path, hash := a.pendingSelf, a.pendingHash
-	a.pendingSelf = "" // taken: a second apply does nothing
-	a.mu.Unlock()
-	if path == "" {
+	if a.Jobs.Busy() {
 		return
 	}
-	a.Logf("installing panel update")
+	a.mu.Lock()
+	p := a.pendingSelf
+	a.pendingSelf = nil // taken: a second apply does nothing
+	a.mu.Unlock()
+	if p == nil {
+		return
+	}
+	a.Logf("installing panel update %s", p.version)
 	a.Shutdown()
-	exe, err := selfupdate.Swap(path, hash)
+	exe, err := selfupdate.Swap(p.path, p.hash)
 	if err != nil {
 		a.Logf("panel update failed: %v", err)
-		a.mu.Lock()
-		a.pendingSelf, a.shuttingDown = "", false
-		a.mu.Unlock()
+		a.reopen()
 		a.Boot()
 		return
 	}
-	a.Store.Audit("system", "panel.updated", "", nil)
+	a.Store.Audit("system", "panel.updated", p.version, nil)
 	if a.Restart != nil {
 		a.Restart(exe)
 	}
 }
 
-// ApplyNow installs a prepared update immediately, restarting running servers.
-func (a *App) ApplyNow(ctx context.Context) {
+// ApplyNow installs a prepared update immediately, restarting running servers. It refuses while a job runs.
+func (a *App) ApplyNow(ctx context.Context) error {
+	if a.Jobs.Busy() {
+		return ErrJobsRunning
+	}
 	go a.applySelfUpdate(ctx)
+	return nil
 }
 
 // Compare compares two x.y.z versions.

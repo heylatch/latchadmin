@@ -3,6 +3,7 @@
 package store
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -204,16 +205,36 @@ func (s *Store) Read(fn func(st *State)) {
 	fn(&s.st)
 }
 
-// Update changes the state and saves it. If fn returns an error nothing is saved.
+// Update changes the state and saves it. If fn returns an error the state is put back as it was and nothing is
+// saved; if fn changed nothing, the file isn't written.
 func (s *Store) Update(fn func(st *State) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	before, _ := json.Marshal(s.st)
-	if err := fn(&s.st); err != nil {
-		_ = json.Unmarshal(before, &s.st)
+	before, err := json.Marshal(s.st)
+	if err != nil {
 		return err
 	}
-	return s.save()
+	if err := fn(&s.st); err != nil {
+		// Into a fresh State: unmarshalling over the changed one would keep fields and map keys that were empty
+		// before.
+		var restored State
+		if json.Unmarshal(before, &restored) == nil {
+			s.st = restored
+		}
+		return err
+	}
+	after, err := json.Marshal(s.st)
+	if err != nil {
+		return err
+	}
+	if bytes.Equal(before, after) {
+		return nil
+	}
+	var pretty bytes.Buffer
+	if err := json.Indent(&pretty, after, "", "  "); err != nil {
+		return err
+	}
+	return s.write(pretty.Bytes())
 }
 
 func (s *Store) save() error {
@@ -221,6 +242,10 @@ func (s *Store) save() error {
 	if err != nil {
 		return err
 	}
+	return s.write(b)
+}
+
+func (s *Store) write(b []byte) error {
 	tmp := s.path + ".tmp"
 	if err := os.WriteFile(tmp, b, 0o600); err != nil {
 		return err

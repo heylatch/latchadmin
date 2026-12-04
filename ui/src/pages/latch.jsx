@@ -195,12 +195,14 @@ function Telemetry({ status }) {
           </div>
         </div>
         <p className="text-sm text-muted-foreground">{t("latch.noInbound")}</p>
-        <Collapsible>
-          <CollapsibleTrigger className="text-sm underline underline-offset-4">{t("latch.showPayload")}</CollapsibleTrigger>
-          <CollapsibleContent>
-            <pre className="mt-3 max-h-96 overflow-auto rounded-lg bg-muted p-3 text-xs">{JSON.stringify(status.nextReport, null, 2)}</pre>
-          </CollapsibleContent>
-        </Collapsible>
+        {status.nextReport && (
+          <Collapsible>
+            <CollapsibleTrigger className="text-sm underline underline-offset-4">{t("latch.showPayload")}</CollapsibleTrigger>
+            <CollapsibleContent>
+              <pre className="mt-3 max-h-96 overflow-auto rounded-lg bg-muted p-3 text-xs">{JSON.stringify(status.nextReport, null, 2)}</pre>
+            </CollapsibleContent>
+          </Collapsible>
+        )}
       </CardContent>
       <CardFooter>
         <p className="text-xs text-muted-foreground">
@@ -274,7 +276,8 @@ function Library({ servers }) {
 export default function LatchPage() {
   const { t } = useTranslation()
   const can = useCan()
-  const status = useApi(api.latch, [], { poll: 0 })
+  // Polled, so a key revoked on heylatch.app or a report sent in the background shows up here.
+  const status = useApi(api.latch, [], { poll: 30000 })
   const servers = useApi(api.servers)
   // Poll quickly while a link code is waiting for approval.
   const waiting = status.data?.link?.status === "pending"

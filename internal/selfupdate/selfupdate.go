@@ -143,11 +143,8 @@ func Download(ctx context.Context, version string) (string, []byte, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	exe, err := os.Executable()
+	exe, err := running()
 	if err != nil {
-		return "", nil, err
-	}
-	if exe, err = filepath.EvalSymlinks(exe); err != nil {
 		return "", nil, err
 	}
 	res, err := netx.Get(ctx, base+AssetName(), nil)
@@ -184,8 +181,13 @@ func Download(ctx context.Context, version string) (string, []byte, error) {
 }
 
 // Swap puts the downloaded binary in place of the running one, after checking its hash again (it may have waited
-// on disk for hours). The old one is kept as <exe>.old.
-func Swap(next string, want []byte) (string, error) {
+// on disk for hours). The old one is kept as <exe>.old. If anything fails the download is deleted.
+func Swap(next string, want []byte) (exe string, err error) {
+	defer func() {
+		if err != nil {
+			_ = os.Remove(next)
+		}
+	}()
 	f, err := os.Open(next)
 	if err != nil {
 		return "", err
@@ -194,14 +196,9 @@ func Swap(next string, want []byte) (string, error) {
 	_, err = io.Copy(h, f)
 	f.Close()
 	if err != nil || !bytes.Equal(h.Sum(nil), want) {
-		os.Remove(next)
 		return "", errors.New("the downloaded update changed on disk; it was refused")
 	}
-	exe, err := os.Executable()
-	if err != nil {
-		return "", err
-	}
-	if exe, err = filepath.EvalSymlinks(exe); err != nil {
+	if exe, err = running(); err != nil {
 		return "", err
 	}
 	old := exe + ".old"
@@ -217,10 +214,32 @@ func Swap(next string, want []byte) (string, error) {
 	return exe, nil
 }
 
-// CleanOld removes the previous binary left by a past update.
+// running is the path of this binary, with links resolved (downloads are put next to it).
+func running() (string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(exe)
+}
+
+// CleanOld removes what past updates left next to the binary: the previous binary and unused downloads.
 func CleanOld() {
-	if exe, err := os.Executable(); err == nil {
-		_ = os.Remove(exe + ".old")
-		_ = os.Remove(exe + ".new")
+	if exe, err := running(); err == nil {
+		cleanOld(exe)
+	}
+}
+
+func cleanOld(exe string) {
+	_ = os.Remove(exe + ".old")
+	_ = os.Remove(exe + ".new")
+	// Downloads are named <exe>.new-<random> (os.CreateTemp). The folder is listed rather than globbed, so a path
+	// with [ or * in it can't widen the match.
+	entries, _ := os.ReadDir(filepath.Dir(exe))
+	prefix := filepath.Base(exe) + ".new-"
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasPrefix(e.Name(), prefix) {
+			_ = os.Remove(filepath.Join(filepath.Dir(exe), e.Name()))
+		}
 	}
 }

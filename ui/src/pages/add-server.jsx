@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react"
+import { useState } from "react"
 import { useNavigate, useOutletContext, useSearchParams } from "react-router"
 import { useTranslation } from "react-i18next"
+import { toast } from "sonner"
 import { CheckIcon, DownloadIcon, FolderInputIcon, FolderOpenIcon, InfoIcon } from "lucide-react"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
@@ -11,10 +12,11 @@ import { Input } from "@/components/ui/input"
 import { Progress } from "@/components/ui/progress"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Spinner } from "@/components/ui/spinner"
-import { ErrorNote, PageHeader } from "@/components/common"
+import { ErrorNote, JobLost, PageHeader } from "@/components/common"
 import { DatabaseFields, databaseRequest, emptyDatabase } from "@/components/database-fields"
 import { FolderPicker } from "@/components/folder-picker"
 import { useApi } from "@/hooks/use-api"
+import { useJob } from "@/hooks/use-job"
 import { api } from "@/lib/api"
 import { formatBytes } from "@/lib/format"
 import { useCan } from "@/lib/session"
@@ -86,30 +88,19 @@ function InstallForm() {
   const games = useApi(api.games)
   const [form, setForm] = useState({ game: "arcane-mp", name: "", dir: "", port: 27015, examples: false, license: "", token: "", foundations: false, dbLater: false })
   const [db, setDb] = useState(emptyDatabase)
-  const [job, setJob] = useState(null)
   const [error, setError] = useState(null)
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }))
   const game = games.data?.find((g) => g.id === form.game)
-
-  useEffect(() => {
-    if (!job || job.finished) return
-    const t = setTimeout(async () => {
-      try {
-        setJob(await api.job(job.id))
-      } catch (err) {
-        setError(err)
-      }
-    }, 1000)
-    return () => clearTimeout(t)
-  }, [job])
-
-  useEffect(() => {
-    if (job?.finished && !job.error && job.result?.serverId) {
-      servers.reload()
-      navigate(`/servers/${job.result.serverId}`)
-    }
-    if (job?.finished && job.error) setError(job.error)
-  }, [job, navigate, servers])
+  const { job, busy: running, lost, start } = useJob(null, (done) => {
+    const id = done.result?.serverId
+    if (!id) return setError(done.error || null)
+    servers.reload()
+    // The server can be added even though a later step failed (Foundations): open it, where that step can be retried.
+    if (done.error) {
+      toast.warning(done.error)
+      navigate(`/servers/${id}/resources`)
+    } else navigate(`/servers/${id}`)
+  })
 
   async function submit(e) {
     e.preventDefault()
@@ -117,13 +108,12 @@ function InstallForm() {
     try {
       const foundations = form.game === "arcane-mp" && form.foundations
       const { dbLater, ...rest } = form
-      setJob(await api.installServer({ ...rest, foundations, database: foundations && !dbLater && can("all") ? databaseRequest(db) : undefined, port: Number(form.port) || 0 }))
+      start(await api.installServer({ ...rest, foundations, database: foundations && !dbLater && can("all") ? databaseRequest(db) : undefined, port: Number(form.port) || 0 }))
     } catch (err) {
       setError(err)
     }
   }
 
-  const running = job && !job.finished
   const pct = job?.total ? Math.round((job.done / job.total) * 100) : 0
   return (
     <Card>
@@ -231,6 +221,7 @@ function InstallForm() {
                 <p className="text-sm text-muted-foreground">{job.stage === "foundations" ? t("add.installingFoundations") : job.total ? t("add.progress", { done: formatBytes(job.done), total: formatBytes(job.total) }) : t("add.starting")}</p>
               </div>
             )}
+            {lost && <JobLost />}
             <ErrorNote error={error} />
           </FieldGroup>
         </CardContent>

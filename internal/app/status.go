@@ -154,6 +154,55 @@ func (a *App) sendBoard(ctx context.Context, b store.StatusBoard, force, repost 
 	return err
 }
 
+// offline shows every server on a board as offline: the board stops being kept up to date, so it mustn't keep
+// saying "online".
+func offline(d notify.Board) notify.Board {
+	servers := make([]notify.BoardEntry, len(d.Servers))
+	for i, e := range d.Servers {
+		e.State, e.Players, e.Since = "offline", nil, time.Time{}
+		servers[i] = e
+	}
+	d.Servers = servers
+	return d
+}
+
+// PauseBoard is called when a board is turned off: its message is edited once more, with every server offline,
+// and then left alone (best effort).
+func (a *App) PauseBoard(b store.StatusBoard) {
+	if b.MessageID == "" {
+		return
+	}
+	a.pauseBoard(b, offline(a.boardData(b)))
+}
+
+func (a *App) pauseBoard(b store.StatusBoard, data notify.Board) {
+	if b.MessageID == "" {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		a.boardMu.Lock()
+		defer a.boardMu.Unlock()
+		err := notify.EditMessage(ctx, secret.MustOpen(b.URL), b.MessageID, notify.StatusMessage(data, b.Lang))
+		if errors.Is(err, notify.ErrUnknownMessage) {
+			err = nil // deleted in Discord: nothing left to correct
+		}
+		_ = a.Store.Update(func(st *store.State) error {
+			for i := range st.StatusBoards {
+				if x := &st.StatusBoards[i]; x.ID == b.ID && x.MessageID == b.MessageID {
+					// Edited again when it's turned back on.
+					x.LastHash, x.LastTryAt = "", time.Now().UTC()
+					if err != nil {
+						x.LastError = notify.Redact(err.Error())
+					}
+				}
+			}
+			return nil
+		})
+	}()
+}
+
 // boardsOffline is called on shutdown, after the servers stopped, so public boards don't keep saying "online".
 func (a *App) boardsOffline() {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)

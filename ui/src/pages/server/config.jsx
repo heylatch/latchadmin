@@ -9,16 +9,26 @@ import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Spinner } from "@/components/ui/spinner"
 import { Textarea } from "@/components/ui/textarea"
-import { ErrorNote, Loading } from "@/components/common"
+import { ConfirmButton, ErrorNote, Loading } from "@/components/common"
 import { useApi } from "@/hooks/use-api"
 import { api } from "@/lib/api"
+import { useCan } from "@/lib/session"
 
 function restartNote(server, t) {
   return server.status.state === "running" ? t("config.restartToApply") : null
 }
 
-// JsonEditor edits a JSON file as text, checking it parses before saving.
-function JsonEditor({ title, description, load, save, deps, server }) {
+// pretty indents JSON the way the editor shows it; text that doesn't parse is shown as it is.
+function pretty(text) {
+  try {
+    return JSON.stringify(JSON.parse(text || "{}"), null, 2)
+  } catch {
+    return text
+  }
+}
+
+// JsonEditor edits a JSON file as text, checking it parses before saving. Read-only without `editable`.
+function JsonEditor({ title, description, load, save, deps, server, editable }) {
   const { t } = useTranslation()
   const query = useApi(load, deps)
   const [text, setText] = useState("")
@@ -26,15 +36,12 @@ function JsonEditor({ title, description, load, save, deps, server }) {
   const [pending, setPending] = useState(false)
   const [error, setError] = useState(null)
 
+  const reset = (data) => {
+    setText(pretty(data))
+    setDirty(false)
+  }
   useEffect(() => {
-    if (query.data !== undefined) {
-      try {
-        setText(JSON.stringify(JSON.parse(query.data || "{}"), null, 2))
-      } catch {
-        setText(query.data)
-      }
-      setDirty(false)
-    }
+    if (query.data !== undefined) reset(query.data)
   }, [query.data])
 
   let parseError = null
@@ -73,6 +80,7 @@ function JsonEditor({ title, description, load, save, deps, server }) {
           <Textarea
             value={text}
             onChange={(e) => (setText(e.target.value), setDirty(true))}
+            readOnly={!editable}
             spellCheck={false}
             className="min-h-72 font-mono text-xs"
             aria-invalid={parseError ? true : undefined}
@@ -82,22 +90,24 @@ function JsonEditor({ title, description, load, save, deps, server }) {
         {parseError && dirty && <p className="text-sm text-destructive">{t("config.invalidJson", { error: parseError })}</p>}
         <ErrorNote error={error ?? query.error} />
       </CardContent>
-      <CardFooter className="justify-end gap-2">
-        <Button variant="ghost" disabled={!dirty || pending} onClick={() => query.reload()}>
-          {t("config.discard")}
-        </Button>
-        <Button disabled={!dirty || pending || Boolean(parseError)} onClick={submit}>
-          {pending && <Spinner />}
-          {t("common.save")}
-        </Button>
-      </CardFooter>
+      {editable && (
+        <CardFooter className="justify-end gap-2">
+          <Button variant="ghost" disabled={!dirty || pending} onClick={() => reset(query.data)}>
+            {t("config.discard")}
+          </Button>
+          <Button disabled={!dirty || pending || Boolean(parseError)} onClick={submit}>
+            {pending && <Spinner />}
+            {t("common.save")}
+          </Button>
+        </CardFooter>
+      )}
     </Card>
   )
 }
 
 const secretGuess = /(pass|secret|token|key|license|pwd|auth)/i
 
-function EnvEditor({ server }) {
+function EnvEditor({ server, editable }) {
   const { t } = useTranslation()
   const query = useApi(() => api.env(server.id), [server.id])
   const [rows, setRows] = useState(null)
@@ -136,12 +146,14 @@ function EnvEditor({ server }) {
       <CardHeader>
         <CardTitle>{t("config.envTitle")}</CardTitle>
         <CardDescription>{t("config.envText")}</CardDescription>
-        <CardAction>
-          <Button size="sm" variant="outline" onClick={() => setRows((r) => [...(r ?? []), { key: "", value: "", secret: false, stored: false, changed: true }])}>
-            <PlusIcon aria-hidden="true" />
-            {t("config.addVariable")}
-          </Button>
-        </CardAction>
+        {editable && (
+          <CardAction>
+            <Button size="sm" variant="outline" onClick={() => setRows((r) => [...(r ?? []), { key: "", value: "", secret: false, stored: false, changed: true }])}>
+              <PlusIcon aria-hidden="true" />
+              {t("config.addVariable")}
+            </Button>
+          </CardAction>
+        )}
       </CardHeader>
       <CardContent className="space-y-2">
         {!rows ? (
@@ -150,7 +162,7 @@ function EnvEditor({ server }) {
           <p className="text-sm text-muted-foreground">{t("config.envEmpty")}</p>
         ) : (
           rows.map((r, i) => (
-            <div key={i} className="grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)_auto_auto] items-center gap-2">
+            <div key={i} className={editable ? "grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)_auto_auto] items-center gap-2" : "grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)_auto] items-center gap-2"}>
               <Input
                 value={r.key}
                 onChange={(e) => {
@@ -158,6 +170,7 @@ function EnvEditor({ server }) {
                   update(i, { key, secret: r.changed && !r.stored && !r.value ? secretGuess.test(key) : r.secret })
                 }}
                 placeholder="NAME"
+                readOnly={!editable}
                 className="font-mono"
                 aria-label={t("config.varName")}
               />
@@ -165,19 +178,22 @@ function EnvEditor({ server }) {
                 type={r.secret ? "password" : "text"}
                 value={r.value}
                 onChange={(e) => update(i, { value: e.target.value })}
-                placeholder={r.stored ? t("config.secretStored") : t("config.value")}
+                placeholder={r.stored ? (editable ? t("config.secretStored") : t("config.secretHidden")) : t("config.value")}
+                readOnly={!editable}
                 className="font-mono"
                 autoComplete="off"
                 aria-label={t("config.varValue", { name: r.key })}
               />
               <label className="flex items-center gap-1.5 text-xs text-muted-foreground" title={t("config.secretHelp")}>
-                <Checkbox checked={r.secret} onCheckedChange={(v) => update(i, { secret: v === true })} />
+                <Checkbox checked={r.secret} onCheckedChange={(v) => update(i, { secret: v === true })} disabled={!editable} />
                 {r.secret ? <LockIcon className="size-3.5" aria-hidden="true" /> : <EyeOffIcon className="size-3.5 opacity-40" aria-hidden="true" />}
                 <span className="sr-only sm:not-sr-only">{t("config.secret")}</span>
               </label>
-              <Button variant="ghost" size="icon-sm" onClick={() => setRows((rs) => rs.filter((_, j) => j !== i))} aria-label={t("config.removeVar", { name: r.key })}>
-                <Trash2Icon aria-hidden="true" />
-              </Button>
+              {editable && (
+                <Button variant="ghost" size="icon-sm" onClick={() => setRows((rs) => rs.filter((_, j) => j !== i))} aria-label={t("config.removeVar", { name: r.key })}>
+                  <Trash2Icon aria-hidden="true" />
+                </Button>
+              )}
             </div>
           ))
         )}
@@ -185,16 +201,18 @@ function EnvEditor({ server }) {
       </CardContent>
       <CardFooter className="justify-between gap-2">
         <p className="text-xs text-muted-foreground">{t("config.envFoot")}</p>
-        <Button disabled={!dirty || pending} onClick={submit}>
-          {pending && <Spinner />}
-          {t("common.save")}
-        </Button>
+        {editable && (
+          <Button disabled={!dirty || pending} onClick={submit}>
+            {pending && <Spinner />}
+            {t("common.save")}
+          </Button>
+        )}
       </CardFooter>
     </Card>
   )
 }
 
-function DataFiles({ server }) {
+function DataFiles({ server, editable }) {
   const { t } = useTranslation()
   const files = useApi(() => api.dataFiles(server.id), [server.id])
   const [file, setFile] = useState("")
@@ -228,27 +246,31 @@ function DataFiles({ server }) {
           load={() => api.dataFile(server.id, file)}
           save={(text) => api.saveDataFile(server.id, file, text)}
           server={server}
+          editable={editable}
         />
       )}
     </div>
   )
 }
 
-function TokenCard({ server, reload }) {
+function TokenCard({ server, reload, editable }) {
   const { t } = useTranslation()
   const [token, setToken] = useState("")
   const [pending, setPending] = useState(false)
   const [error, setError] = useState(null)
+  async function apply(value) {
+    await api.setToken(server.id, value)
+    setToken("")
+    toast.success(t(value ? "token.saved" : "token.cleared"))
+    const note = restartNote(server, t)
+    if (note) toast.message(note)
+    reload?.()
+  }
   async function save(value) {
     setPending(true)
     setError(null)
     try {
-      await api.setToken(server.id, value)
-      setToken("")
-      toast.success(t(value ? "token.saved" : "token.cleared"))
-      const note = restartNote(server, t)
-      if (note) toast.message(note)
-      reload?.()
+      await apply(value)
     } catch (err) {
       setError(err)
     } finally {
@@ -279,46 +301,59 @@ function TokenCard({ server, reload }) {
           )}
         </CardAction>
       </CardHeader>
-      <CardContent className="space-y-3">
-        <form
-          onSubmit={(e) => {
-            e.preventDefault()
-            save(token.trim())
-          }}
-          className="flex gap-2"
-        >
-          <Input
-            type="password"
-            autoComplete="off"
-            spellCheck={false}
-            value={token}
-            onChange={(e) => setToken(e.target.value)}
-            placeholder={server.tokenSet ? t("config.secretStored") : t("token.placeholder")}
-            className="font-mono"
-            aria-label={t("token.title")}
-          />
-          <Button type="submit" disabled={pending || !token.trim()}>
-            {pending && <Spinner />}
-            {t("common.save")}
-          </Button>
-          {server.tokenSet && (
-            <Button type="button" variant="ghost" disabled={pending} onClick={() => save("")}>
-              {t("token.clear")}
+      {editable && (
+        <CardContent className="space-y-3">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault()
+              save(token.trim())
+            }}
+            className="flex gap-2"
+          >
+            <Input
+              type="password"
+              autoComplete="off"
+              spellCheck={false}
+              value={token}
+              onChange={(e) => setToken(e.target.value)}
+              placeholder={server.tokenSet ? t("config.secretStored") : t("token.placeholder")}
+              className="font-mono"
+              aria-label={t("token.title")}
+            />
+            <Button type="submit" disabled={pending || !token.trim()}>
+              {pending && <Spinner />}
+              {t("common.save")}
             </Button>
-          )}
-        </form>
-        <ErrorNote error={error} />
-      </CardContent>
+            {server.tokenSet && (
+              <ConfirmButton
+                type="button"
+                variant="ghost"
+                disabled={pending}
+                title={t("token.clearTitle")}
+                description={t("token.clearText")}
+                confirmLabel={t("token.clear")}
+                destructive
+                onConfirm={() => apply("")}
+              >
+                {t("token.clear")}
+              </ConfirmButton>
+            )}
+          </form>
+          <ErrorNote error={error} />
+        </CardContent>
+      )}
     </Card>
   )
 }
 
 export default function ConfigTab({ server, reload }) {
   const { t } = useTranslation()
+  const can = useCan()
+  const editable = can("config.edit")
   return (
     <div className="space-y-6">
-      <TokenCard server={server} reload={reload} />
-      <EnvEditor server={server} />
+      <TokenCard server={server} reload={reload} editable={editable} />
+      <EnvEditor server={server} editable={editable} />
       <JsonEditor
         title="server.json"
         description={t("config.serverJsonText")}
@@ -326,8 +361,9 @@ export default function ConfigTab({ server, reload }) {
         load={() => api.config(server.id)}
         save={(text) => api.saveConfig(server.id, text)}
         server={server}
+        editable={editable}
       />
-      <DataFiles server={server} />
+      <DataFiles server={server} editable={editable} />
     </div>
   )
 }

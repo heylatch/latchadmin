@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -31,8 +32,11 @@ type App struct {
 	Jobs    *Jobs
 	Logf    func(format string, a ...any)
 
-	mu           sync.Mutex
-	procs        map[string]*supervisor.Proc
+	mu    sync.Mutex
+	procs map[string]*supervisor.Proc
+	// closing is set as soon as a shutdown or a panel update begins: no new jobs or server starts from then on.
+	// shuttingDown is set once the servers are being stopped, so their stops don't clear "was running".
+	closing      bool
 	shuttingDown bool
 
 	versions versionCache
@@ -40,10 +44,12 @@ type App struct {
 	host     metrics.HostSampler
 	link     *pendingLink
 	// pendingSelf is a verified panel update waiting for a quiet moment (no server running or a scheduled restart).
-	pendingSelf string
-	pendingHash []byte
+	pendingSelf *pendingUpdate
 	selfMu      sync.Mutex      // one self-update prepare/apply at a time
-	installing  map[string]bool // folders an install job is writing to
+	installing  map[string]bool // folders an install job is writing to (lower case)
+	// lastRefresh is when each server was last asked for its player count and resource table.
+	refreshMu   sync.Mutex
+	lastRefresh map[string]time.Time
 	notes       chan notify.Event
 	boardMu     sync.Mutex // one status board update at a time, so a board never gets two messages
 	resmon      resmonStore
@@ -87,8 +93,37 @@ func (a *App) Proc(id string) *supervisor.Proc {
 	}
 	p := supervisor.New(id, filepath.Join(a.DataDir, "servers", id, "console"), func() (supervisor.Spec, error) { return a.spec(id) })
 	p.OnState = func(s supervisor.State) { a.onState(id, s) }
+	p.AutoRestart = func() bool { sv, ok := a.Store.Server(id); return ok && sv.AutoRestart }
+	p.CanStart = a.canStart
 	a.procs[id] = p
 	return p
+}
+
+var errStopping = errors.New("LatchAdmin is shutting down or installing an update; start the server when it's back")
+
+// canStart refuses server starts once a shutdown or a panel update has begun.
+func (a *App) canStart() error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.closing {
+		return errStopping
+	}
+	return nil
+}
+
+// startAgain starts a server a job stopped, unless a user pressed Stop meanwhile (gen is StopGen from before the
+// job stopped it). If the panel is shutting down, the server is marked to come back with it instead.
+func (a *App) startAgain(id string, p *supervisor.Proc, gen uint64) error {
+	if p.StopGen() != gen {
+		p.Panelf("Not starting the server again: it was stopped meanwhile")
+		return nil
+	}
+	err := p.Start()
+	if errors.Is(err, errStopping) {
+		_ = a.Store.UpdateServer(id, func(sv *store.Server) error { sv.WasRunning = true; return nil })
+		return nil
+	}
+	return err
 }
 
 func (a *App) spec(id string) (supervisor.Spec, error) {
@@ -105,7 +140,7 @@ func (a *App) spec(id string) (supervisor.Spec, error) {
 		return supervisor.Spec{}, err
 	}
 	env := append(buildEnv(sv), a.prepareBridge(sv)...)
-	return supervisor.Spec{Exe: exe, Dir: sv.Dir, Env: env, Port: sv.Port, AutoRestart: sv.AutoRestart}, nil
+	return supervisor.Spec{Exe: exe, Dir: sv.Dir, Env: env, Port: sv.Port}, nil
 }
 
 // Only what a server needs from the panel's own environment is passed on; the rest comes from the server's env list.
@@ -242,6 +277,11 @@ func (a *App) Boot() {
 
 // Shutdown stops every server gracefully. Their "was running" mark is kept, so they come back with the panel.
 func (a *App) Shutdown() {
+	// From here on nothing new starts: no job, no server.
+	a.mu.Lock()
+	a.closing = true
+	a.mu.Unlock()
+	a.Jobs.close()
 	// An install or game update half done would leave a broken server folder.
 	a.Jobs.Wait(10 * time.Minute)
 	a.mu.Lock()
@@ -261,30 +301,122 @@ func (a *App) Shutdown() {
 	_ = a.Metrics.Save()
 }
 
+// reopen undoes Shutdown's refusals after a panel update failed and the panel keeps running.
+func (a *App) reopen() {
+	a.mu.Lock()
+	a.closing, a.shuttingDown = false, false
+	a.mu.Unlock()
+	a.Jobs.reopen()
+}
+
+// KillAll ends every server at once (a second Ctrl+C while the panel shuts down).
+func (a *App) KillAll() {
+	a.mu.Lock()
+	procs := make([]*supervisor.Proc, 0, len(a.procs))
+	for _, p := range a.procs {
+		procs = append(procs, p)
+	}
+	a.mu.Unlock()
+	for _, p := range procs {
+		p.Kill()
+	}
+}
+
 // ---------- Servers ----------
 
 var errBusy = errors.New("the server is busy with another job")
 
-// DeleteServer removes a server from the panel. Its files are left on disk.
+// DeleteServer removes a server from the panel, with everything the panel kept about it. Its files are left on
+// disk.
 func (a *App) DeleteServer(id string) error {
+	if _, ok := a.Store.Server(id); !ok {
+		return store.ErrNotFound
+	}
+	if a.Jobs.Active(id) != nil {
+		return errBusy
+	}
 	p := a.Proc(id)
 	if s := p.Status().State; s != supervisor.Stopped && s != supervisor.Crashed {
 		return errors.New("stop the server first")
 	}
 	_ = p.Stop()
-	a.mu.Lock()
-	delete(a.procs, id)
-	a.Metrics.Forget(id)
-	a.mu.Unlock()
-	return a.Store.Update(func(st *store.State) error {
+	// A board that showed only this server is turned off; its message is left saying the server is offline.
+	var emptied []store.StatusBoard
+	var last []notify.Board
+	a.Store.Read(func(st *store.State) {
+		for _, b := range st.StatusBoards {
+			if b.Enabled && b.MessageID != "" && len(b.Servers) > 0 && !slices.ContainsFunc(b.Servers, func(e store.BoardServer) bool { return e.ServerID != id }) {
+				emptied = append(emptied, b)
+			}
+		}
+	})
+	for _, b := range emptied {
+		last = append(last, offline(a.boardData(b)))
+	}
+	err := a.Store.Update(func(st *store.State) error {
+		found := false
 		for i, sv := range st.Servers {
 			if sv.ID == id {
 				st.Servers = append(st.Servers[:i], st.Servers[i+1:]...)
-				return nil
+				found = true
+				break
 			}
 		}
-		return store.ErrNotFound
+		if !found {
+			return store.ErrNotFound
+		}
+		for i := range st.Users {
+			st.Users[i].Servers = slices.DeleteFunc(st.Users[i].Servers, func(x string) bool { return x == id })
+		}
+		for i := range st.Webhooks {
+			w := &st.Webhooks[i]
+			if len(w.Servers) == 0 {
+				continue // every server
+			}
+			if w.Servers = slices.DeleteFunc(w.Servers, func(x string) bool { return x == id }); len(w.Servers) == 0 {
+				// An empty list means every server: a webhook for this server alone is turned off instead.
+				w.Enabled = false
+			}
+		}
+		for i := range st.StatusBoards {
+			b := &st.StatusBoards[i]
+			if b.Servers = slices.DeleteFunc(b.Servers, func(e store.BoardServer) bool { return e.ServerID == id }); len(b.Servers) == 0 {
+				b.Enabled = false
+			}
+		}
+		delete(st.PlayerRecords, id)
+		for k := range st.Notified {
+			if strings.Contains(k, ":"+id+":") {
+				delete(st.Notified, k)
+			}
+		}
+		return nil
 	})
+	if err != nil {
+		return err
+	}
+	p.CloseLog()
+	a.mu.Lock()
+	delete(a.procs, id)
+	a.mu.Unlock()
+	a.Metrics.Forget(id)
+	a.resmon.forget(id)
+	a.notices.forget(id)
+	a.refreshMu.Lock()
+	delete(a.lastRefresh, id)
+	a.refreshMu.Unlock()
+	schedMu.Lock()
+	delete(lastFired, id)
+	for k := range warned {
+		if strings.HasPrefix(k, id+"|") {
+			delete(warned, k)
+		}
+	}
+	schedMu.Unlock()
+	for i, b := range emptied {
+		a.pauseBoard(b, last[i])
+	}
+	return nil
 }
 
 // UpdateGame stops the server if needed, installs the latest game release (with a backup) and starts it again.
@@ -299,10 +431,11 @@ func (a *App) UpdateGame(id, version, user string) (*Job, error) {
 	}
 	return a.Jobs.Start("gameUpdate", id, func(ctx context.Context, j *Job) (any, error) {
 		p := a.Proc(id)
+		gen := p.StopGen()
 		wasUp := p.Status().State == supervisor.Running || p.Status().State == supervisor.Starting
 		if wasUp {
 			j.Set("stop", 0, 0)
-			_ = p.Stop()
+			_ = p.Halt()
 		}
 		if err := p.SetUpdating(true); err != nil {
 			return nil, err
@@ -318,7 +451,7 @@ func (a *App) UpdateGame(id, version, user string) (*Job, error) {
 			// The previous version is still in place: bring the server back if it was running.
 			_ = p.SetUpdating(false)
 			if wasUp {
-				if serr := p.Start(); serr != nil {
+				if serr := a.startAgain(id, p, gen); serr != nil {
 					p.Panelf("Couldn't start the server again: %v", serr)
 				}
 			}
@@ -330,7 +463,7 @@ func (a *App) UpdateGame(id, version, user string) (*Job, error) {
 		p.Panelf("Updated to %s. Backup: backups/%s", v, backup.Name)
 		_ = p.SetUpdating(false)
 		if wasUp {
-			if err := p.Start(); err != nil {
+			if err := a.startAgain(id, p, gen); err != nil {
 				return map[string]string{"version": v}, err
 			}
 		}
@@ -407,7 +540,11 @@ func (a *App) every(ctx context.Context, period, first time.Duration, fn func(co
 	}
 }
 
-var lastFired = map[string]string{}
+// schedMu guards lastFired and warned: the scheduler uses them, and removing a server clears its entries.
+var (
+	schedMu   sync.Mutex
+	lastFired = map[string]string{}
+)
 
 // schedule runs daily restarts. A restart is also when a deferred game or panel update is applied.
 func (a *App) schedule(ctx context.Context) {
@@ -416,17 +553,19 @@ func (a *App) schedule(ctx context.Context) {
 	hm := now.Format("15:04")
 	day := now.Format("2006-01-02")
 	var due []store.Server
+	schedMu.Lock()
 	a.Store.Read(func(st *store.State) {
 		for _, sv := range st.Servers {
 			for _, r := range sv.Restarts {
 				if r == hm && lastFired[sv.ID] != day+hm {
 					due = append(due, sv)
+					lastFired[sv.ID] = day + hm
 				}
 			}
 		}
 	})
+	schedMu.Unlock()
 	for _, sv := range due {
-		lastFired[sv.ID] = day + hm
 		p := a.Proc(sv.ID)
 		if p.Status().State != supervisor.Running {
 			continue
@@ -437,7 +576,7 @@ func (a *App) schedule(ctx context.Context) {
 			fields = append(fields, notify.Field{Label: "f.players", Value: fmt.Sprint(*pl)})
 		}
 		a.Notify(notify.Event{Kind: "server.restart", ServerID: sv.ID, Server: sv.Name, Link: "/servers/" + sv.ID, Fields: fields})
-		if a.pendingSelfUpdate() != "" {
+		if a.hasPendingSelf() && !a.Jobs.Busy() {
 			// Every server comes back after the panel restarts.
 			a.applySelfUpdate(ctx)
 			return
@@ -450,7 +589,7 @@ func (a *App) schedule(ctx context.Context) {
 		}
 		go func() { _ = p.Restart() }()
 	}
-	if a.pendingSelfUpdate() != "" && !a.Running() {
+	if a.hasPendingSelf() && !a.Running() && !a.Jobs.Busy() {
 		a.applySelfUpdate(ctx)
 	}
 }

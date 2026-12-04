@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/heylatch/latchadmin/internal/notify"
 	"github.com/heylatch/latchadmin/internal/secret"
@@ -60,10 +61,10 @@ func (s *Server) saveBoard(w http.ResponseWriter, r *http.Request, u ctxUser) er
 	}
 	id := r.PathValue("bid")
 	in.Name, in.Title = strings.TrimSpace(in.Name), strings.TrimSpace(in.Title)
-	if in.Name == "" || len(in.Name) > 60 {
+	if in.Name == "" || utf8.RuneCountInString(in.Name) > 60 {
 		return fail(400, "badName", "Name must be 1 to 60 characters.")
 	}
-	if in.Title == "" || len([]rune(in.Title)) > 80 {
+	if in.Title == "" || utf8.RuneCountInString(in.Title) > 80 {
 		return fail(400, "badTitle", "Title must be 1 to 80 characters.")
 	}
 	if in.Lang != "tr" {
@@ -117,7 +118,7 @@ func (s *Server) saveBoard(w http.ResponseWriter, r *http.Request, u ctxUser) er
 		if b.Label == "" && b.URL == "" {
 			continue
 		}
-		if b.Label == "" || len([]rune(b.Label)) > 40 {
+		if b.Label == "" || utf8.RuneCountInString(b.Label) > 40 {
 			return fail(400, "badButton", "Button labels must be 1 to 40 characters.")
 		}
 		if !notify.ValidButtonURL(b.URL) {
@@ -136,7 +137,8 @@ func (s *Server) saveBoard(w http.ResponseWriter, r *http.Request, u ctxUser) er
 		}
 	}
 	var saved store.StatusBoard
-	var old store.StatusBoard // the message left behind when the webhook changes
+	var old store.StatusBoard    // the message left behind when the webhook changes
+	var paused store.StatusBoard // turned off: its message gets one last edit
 	err = s.App.Store.Update(func(st *store.State) error {
 		if id == "" {
 			if len(st.StatusBoards) >= 10 {
@@ -152,10 +154,13 @@ func (s *Server) saveBoard(w http.ResponseWriter, r *http.Request, u ctxUser) er
 			if b.ID != id || !inScope(u, boardServers(*b), false) {
 				continue
 			}
+			wasOn := b.Enabled
 			b.Name, b.Lang, b.Title, b.Note, b.Servers, b.Buttons, b.Enabled = in.Name, in.Lang, in.Title, in.Note, servers, buttons, in.Enabled
 			if sealed != "" && secret.MustOpen(sealed) != secret.MustOpen(b.URL) {
 				old = *b
 				b.URL, b.MessageID, b.LastHash, b.LastError = sealed, "", "", ""
+			} else if wasOn && !b.Enabled {
+				paused = *b
 			}
 			saved = *b
 			return nil
@@ -166,6 +171,7 @@ func (s *Server) saveBoard(w http.ResponseWriter, r *http.Request, u ctxUser) er
 		return err
 	}
 	s.App.RemoveBoardMessage(old)
+	s.App.PauseBoard(paused) // otherwise it would say "online" for good
 	s.App.Store.Audit(u.Username, "board.save", saved.Name, map[string]string{"servers": strings.Join(ids, ",")})
 	if saved.Enabled {
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)

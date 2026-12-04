@@ -1,8 +1,12 @@
-// Package netx is the only way LatchAdmin talks to the internet.
+// Package netx is the only way LatchAdmin talks to the internet over HTTP.
 //
 // Every outgoing request goes to a host on a fixed allow-list, over HTTPS, and every redirect is checked against
 // the same list. Nothing a server response says can make the panel contact another host. This is what lets you
 // verify, by reading this one file, where LatchAdmin can send data and download code from.
+//
+// The one connection that doesn't go through here is the database setup for HMP Foundations (package dbsetup): it
+// connects directly to the MySQL or MariaDB host the owner enters, needs every permission, and refuses link-local
+// addresses.
 package netx
 
 import (
@@ -24,8 +28,8 @@ import (
 var allowedHosts = map[string]bool{
 	"api.heylatch.app": true, // Latch: account link, Library, version manifest, panel report
 	"api.mafiahub.dev": true, // MafiaHub: game server releases
-	"api.github.com":   true, // LatchAdmin releases (fallback when the Latch manifest is off)
-	"github.com":       true, // LatchAdmin release downloads
+	"api.github.com":   true, // LatchAdmin releases (when the Latch manifest is off) and HMP Foundations releases
+	"github.com":       true, // LatchAdmin and HMP Foundations release downloads
 	// Discord webhooks the owner sets up for notifications (package notify only accepts /api/webhooks/ URLs).
 	"discord.com":        true,
 	"discordapp.com":     true,

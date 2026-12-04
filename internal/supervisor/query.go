@@ -162,13 +162,22 @@ type ResourceStat struct {
 
 var resmonRow = regexp.MustCompile(`^([\w.:@/-]+)\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)\s+(\d+)$`)
 
-// ResourceMonitor runs "resmon" quietly. supported is false when the server printed no resource table (a game
-// version without the command).
+// unknownCommand is how a console says it has no such command.
+var unknownCommand = regexp.MustCompile(`(?i)\b(unknown|unrecogni[sz]ed|invalid)\b.*\bcommand\b|\bcommand\b.*\b(not found|unknown|does not exist|doesn't exist)\b`)
+
+// ErrNoReply means a quiet query got no answer in time (a busy server); try again later.
+var ErrNoReply = errors.New("no reply")
+
+// ResourceMonitor runs "resmon" quietly. supported is false only when the server said it has no such command; a
+// slow server that printed nothing in time gives ErrNoReply instead.
 func (p *Proc) ResourceMonitor() (rows []ResourceStat, supported bool, err error) {
-	started := false
+	started, unknown := false, false
 	lines, err := p.Query("resmon", func(l string) (bool, bool) {
 		t := strings.TrimSpace(l)
 		switch {
+		case !started && unknownCommand.MatchString(l) && strings.Contains(strings.ToLower(l), "resmon"):
+			unknown = true
+			return true, true
 		case strings.Contains(l, "Resource monitor"):
 			started = true
 			return true, false
@@ -186,6 +195,12 @@ func (p *Proc) ResourceMonitor() (rows []ResourceStat, supported bool, err error
 	if err != nil {
 		return nil, false, err
 	}
+	p.mu.Lock()
+	said := unknown
+	p.mu.Unlock()
+	if said {
+		return nil, false, nil
+	}
 	for _, l := range lines {
 		if strings.Contains(l, "Resource monitor") {
 			supported = true
@@ -198,5 +213,8 @@ func (p *Proc) ResourceMonitor() (rows []ResourceStat, supported bool, err error
 		slow, _ := strconv.Atoi(m[7])
 		rows = append(rows, ResourceStat{Name: m[1], MsPerTick: num(2), MaxMs: num(3), HeapMB: num(4), LimitMB: num(5), GCMs: num(6), Slow: slow})
 	}
-	return rows, supported, nil
+	if !supported {
+		return nil, true, ErrNoReply
+	}
+	return rows, true, nil
 }

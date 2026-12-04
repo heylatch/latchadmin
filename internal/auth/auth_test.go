@@ -50,16 +50,17 @@ func TestSetupPINRotatesAfterFiveMisses(t *testing.T) {
 
 func TestLimiter(t *testing.T) {
 	l := NewLimiter(2, time.Minute)
-	l.Fail("ip")
-	if b, _ := l.Blocked("ip"); b {
+	if ok, _ := l.Take("ip"); !ok {
 		t.Fatal("blocked too early")
 	}
-	l.Fail("ip")
-	if b, _ := l.Blocked("ip"); !b {
+	if ok, _ := l.Take("ip"); !ok {
+		t.Fatal("blocked too early")
+	}
+	if ok, _ := l.Take("ip"); ok {
 		t.Fatal("not blocked")
 	}
-	l.Reset("ip")
-	if b, _ := l.Blocked("ip"); b {
-		t.Fatal("reset failed")
+	l.Refund("ip")
+	if ok, _ := l.Take("ip"); !ok {
+		t.Fatal("refund didn't give the try back")
 	}
 }

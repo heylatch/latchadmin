@@ -45,13 +45,14 @@ import {
   SidebarProvider,
   SidebarTrigger,
 } from "@/components/ui/sidebar"
-import { Logo } from "@/components/common"
+import { Logo, StaleNote } from "@/components/common"
 import { useTheme } from "@/components/theme-provider"
 import { useApi } from "@/hooks/use-api"
-import { api } from "@/lib/api"
+import { api, unreachable } from "@/lib/api"
 import { LANGUAGES } from "@/lib/i18n"
 import { useCan, useSession } from "@/lib/session"
 import { cn } from "@/lib/utils"
+import { newer } from "@/lib/version"
 
 const dot = { running: "bg-success", starting: "bg-info", stopping: "bg-warning", updating: "bg-info", crashed: "bg-destructive", stopped: "bg-muted-foreground/50" }
 
@@ -189,17 +190,6 @@ export function Prefs() {
   )
 }
 
-// newer reports whether version a is higher than b ("1.12.3" > "1.12.2").
-function newer(a, b) {
-  const pa = String(a ?? "").split(".").map(Number)
-  const pb = String(b ?? "").split(".").map(Number)
-  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-    const d = (pa[i] || 0) - (pb[i] || 0)
-    if (d) return d > 0
-  }
-  return false
-}
-
 // UpdateBanners: a card for every available update. Urgent ones (marked by the Latch team) are red and shown to
 // everyone; the rest are calm and shown to those who can install them. The card for a page's own update is left
 // out on that page (the panel's on Settings, a server's on its Updates tab).
@@ -309,8 +299,10 @@ export function Layout() {
         <header className="flex h-14 shrink-0 items-center gap-2 border-b px-4">
           <SidebarTrigger className="-ml-1" />
           <Separator orientation="vertical" className="mr-2 data-vertical:h-4 data-vertical:self-center" />
-          <span className="truncate text-sm text-muted-foreground">{panel.data ? `v${panel.data.version}` : ""}</span>
-          <div className="ml-auto">
+          <span className="shrink-0 text-sm text-muted-foreground">{panel.data ? `v${panel.data.version}` : ""}</span>
+          {/* The server list reloads every 5 seconds: when that fails, every page shows old data. */}
+          {unreachable(servers.error) && <StaleNote query={servers} offline className="ml-2" />}
+          <div className="ml-auto shrink-0">
             <Prefs />
           </div>
         </header>

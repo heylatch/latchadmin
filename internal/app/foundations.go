@@ -141,7 +141,7 @@ func latestFoundations(ctx context.Context) (foundations.Release, error) {
 	return fcache.rel, fcache.err
 }
 
-// FoundationsStatus is what the server's Updates tab shows.
+// FoundationsStatus is what the server's Resources tab shows.
 type FoundationsStatus struct {
 	Installed string        `json:"installed"`
 	Latest    string        `json:"latest"`
@@ -195,10 +195,11 @@ func (a *App) InstallFoundations(id, user string) (*Job, error) {
 			return nil, err
 		}
 		p := a.Proc(id)
+		gen := p.StopGen()
 		wasUp := p.Status().State == supervisor.Running || p.Status().State == supervisor.Starting
 		if wasUp {
 			j.Set("stop", 0, 0)
-			_ = p.Stop()
+			_ = p.Halt()
 		}
 		if err := p.SetUpdating(true); err != nil {
 			return nil, err
@@ -212,7 +213,7 @@ func (a *App) InstallFoundations(id, user string) (*Job, error) {
 			a.Store.Audit(user, "foundations.install", sv.Name, map[string]string{"from": res.Previous, "to": res.Version})
 		}
 		if wasUp {
-			if serr := p.Start(); serr != nil && err == nil {
+			if serr := a.startAgain(id, p, gen); serr != nil && err == nil {
 				err = serr
 			}
 		}

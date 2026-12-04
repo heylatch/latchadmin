@@ -38,6 +38,10 @@ async function listen() {
     try {
       // The panel holds this request open until there's a notice (or about 25 seconds pass).
       const res = await fetch(`${BASE}/poll?v=1`, { headers: { Authorization: `Bearer ${KEY}` }, signal: AbortSignal.timeout(40000) });
+      if (res.status === 410) {
+        console.log("In-game notices were turned off in LatchAdmin. They start again with the server's next start.");
+        return;
+      }
       if (res.status === 401) {
         console.log("The panel didn't accept this server's key. Restart the server from LatchAdmin.");
         await sleep(60000);

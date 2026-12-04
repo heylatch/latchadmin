@@ -22,24 +22,24 @@ Serve the panel over HTTPS before signing in across the internet (see the README
 
 ### What the panel connects to
 
-All outgoing traffic goes through [`internal/netx`](internal/netx/netx.go), which allows HTTPS to these hosts only, on every request and every redirect:
+All outgoing web traffic goes through [`internal/netx`](internal/netx/netx.go), which allows HTTPS to these hosts only, on every request and every redirect. The one connection outside this list is the database server you set up for HMP Foundations, described below the table.
 
 | Host | Why |
 | --- | --- |
 | `api.heylatch.app` | Account link, Library, version manifest, panel report |
 | `api.mafiahub.dev` | Game server releases |
 | MafiaHub's and Latch's own storage on `r2.cloudflarestorage.com` (two account hosts, listed in the code) | Release zips and Latch packages (signed, short-lived links) |
-| `api.github.com`, `github.com`, `release-assets.githubusercontent.com`, `objects.githubusercontent.com` | LatchAdmin releases |
+| `api.github.com`, `github.com`, `release-assets.githubusercontent.com`, `objects.githubusercontent.com` | LatchAdmin releases, and HMP Foundations releases (`arcane-mp/foundations`) |
 | `discord.com`, `discordapp.com` (and `canary.`/`ptb.`) | Discord webhooks you add for staff alerts and public status messages; only `/api/webhooks/` URLs are accepted. Alerts carry the event and server name; status messages carry only the servers, addresses, text and links you chose |
 
-The panel also checks each game server's health at `127.0.0.1:<game port>`. When you set up a database (for HMP Foundations), it connects to the MySQL or MariaDB server you enter, and only for that: to test the login, or once with an administrator login to create the database and its user. The administrator login is never saved; the game server's own login is stored as secret variables. Foundations itself is downloaded from GitHub (`arcane-mp/foundations` releases) through the allow-list above.
+The panel also checks each game server's health at `127.0.0.1:<game port>`. When you set up a database (for HMP Foundations), it connects directly to the MySQL or MariaDB server you enter, outside the allow-list, and only for that: to test the login, or once with an administrator login to create the database and its user. Only users with every permission can do this, because the panel connects to whatever host they enter, and link-local addresses (`169.254.0.0/16`, `fe80::/10`, where cloud providers serve instance metadata) are refused. The administrator login is never saved; the game server's own login is stored as secret variables. Foundations itself is downloaded from GitHub (`arcane-mp/foundations` releases) through the allow-list above.
 
 ### Latch has no way in
 
 - The panel makes every request. There is no listening socket, websocket, command queue or remote setting through which Latch, or anyone controlling Latch, can reach the panel or a server.
-- Answers from Latch are data: version numbers (accepted only as plain `x.y.z`), urgent flags, and download links that still have to pass the allow-list above. No command and no file path comes from them.
+- Answers from Latch are data: version numbers (accepted only as plain `x.y.z`), urgent flags, an optional free-text note per release (shown as plain text on the update card, never as HTML or a link), and download links that still have to pass the allow-list above. No command and no file path comes from them.
 - **Latch scripts are code from Latch, and they run.** That's what installing one means. A package is installed only when you install or update it, or when you chose automatic updates for that script (off by default), and its `latch.json` must name the exact script and version that was asked for. If you want to review every script update, keep the default.
-- The Latch admin page can only read what panels report and mark a release urgent. An urgent mark shows a banner; with the default "urgent updates" policy it lets the panel install a **signed** LatchAdmin release. It never updates a game server without the owner.
+- The Latch admin page can only read what panels report and mark a release urgent, optionally with a note. An urgent mark shows a red card with that note; with the default "urgent updates" policy it lets the panel install a **signed** LatchAdmin release. It never updates a game server without the owner.
 
 ### Updates of LatchAdmin itself
 
@@ -55,7 +55,7 @@ Releases are built and signed in GitHub Actions ([`.github/workflows/release.yml
 
 ### Secrets at rest
 
-The Latch account key, environment values marked secret and TOTP secrets are encrypted with AES-256-GCM. The key lives in `latchadmin-data/secret.key`, protected with Windows DPAPI for the account that runs the panel, or with `0600` permissions on Linux. Secret values are never sent back to the browser.
+The Latch account key, environment values marked secret, TOTP secrets, the Discord webhook URLs for staff alerts and public status messages, and each server's in-game notice key (for the latchadmin resource) are encrypted with AES-256-GCM. The key lives in `latchadmin-data/secret.key`, protected with Windows DPAPI for the account that runs the panel, or with `0600` permissions on Linux. Secret values are never sent back to the browser.
 
 ### In-game notices (the latchadmin resource)
 

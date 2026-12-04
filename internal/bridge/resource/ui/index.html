@@ -90,7 +90,9 @@
     const kind = n.kind === "restart" ? "restart" : "announce";
     // A newer restart warning replaces the one on screen.
     if (kind === "restart") for (const c of stack.querySelectorAll(".card.restart")) remove(c);
-    while (stack.children.length >= MAX) remove(stack.firstElementChild);
+    // Cards already leaving don't count; the oldest of the rest make room (remove only starts their exit).
+    const shown = Array.from(stack.children).filter((c) => !c.classList.contains("leaving"));
+    for (let i = 0; i <= shown.length - MAX; i++) remove(shown[i]);
 
     const card = el("div", "card " + kind);
     const icon = el("div", "icon"); icon.innerHTML = icons[kind];

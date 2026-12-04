@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"github.com/heylatch/latchadmin/internal/metrics"
@@ -10,7 +11,7 @@ import (
 )
 
 // collect takes one sample of the machine and of every server. It's light on purpose: a few system calls, and
-// a quiet "status" to each running server once a minute for the player count.
+// once a minute a quiet "status" and "resmon" to each running server.
 func (a *App) collect(_ context.Context) {
 	now := time.Now()
 	dir := a.DataDir
@@ -22,15 +23,12 @@ func (a *App) collect(_ context.Context) {
 	hs, info := a.host.Sample(dir)
 	a.Metrics.Add("host", hs)
 	a.Metrics.SetHost(info)
+	a.refresh(servers, now)
 	for _, sv := range servers {
 		p := a.Proc(sv.ID)
 		st := p.Status()
 		smp := metrics.Sample{T: now.Unix(), Players: -1}
 		if st.State == supervisor.Running || st.State == supervisor.Starting || st.State == supervisor.Stopping {
-			if st.State == supervisor.Running && now.Unix()/int64(metrics.Interval/time.Second)%4 == 0 {
-				p.RefreshPlayers()
-				a.sampleResources(sv.ID, st)
-			}
 			st = p.Sample()
 			smp.Up, smp.CPU, smp.Mem = true, float32(st.CPU), st.MemBytes
 			if st.Players != nil {
@@ -40,4 +38,49 @@ func (a *App) collect(_ context.Context) {
 		}
 		a.Metrics.Add(sv.ID, smp)
 	}
+}
+
+// refreshEvery is how often a running server is asked for its player count and resource table.
+const refreshEvery = time.Minute
+
+// refresh asks the running servers that are due for their player count and resource table, a few at a time (each
+// answer can take seconds), and waits for them. Due is a per-server time, not a slot on the clock, so a late tick
+// doesn't skip a minute.
+func (a *App) refresh(servers []store.Server, now time.Time) {
+	sem := make(chan struct{}, 4)
+	var wg sync.WaitGroup
+	for _, sv := range servers {
+		p := a.Proc(sv.ID)
+		st := p.Status()
+		if st.State != supervisor.Running {
+			continue
+		}
+		a.refreshMu.Lock()
+		if a.lastRefresh == nil {
+			a.lastRefresh = map[string]time.Time{}
+		}
+		// A little early is fine: ticks come every 15 seconds and shouldn't miss one by a hair.
+		due := now.Sub(a.lastRefresh[sv.ID]) >= refreshEvery-metrics.Interval/2
+		if due {
+			a.lastRefresh[sv.ID] = now
+		}
+		a.refreshMu.Unlock()
+		if !due {
+			continue
+		}
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(id string, p *supervisor.Proc, st supervisor.Status) {
+			defer func() {
+				if r := recover(); r != nil {
+					a.Logf("refreshing server %s panicked: %v", id, r)
+				}
+				<-sem
+				wg.Done()
+			}()
+			p.RefreshPlayers()
+			a.sampleResources(id, st)
+		}(sv.ID, p, st)
+	}
+	wg.Wait()
 }

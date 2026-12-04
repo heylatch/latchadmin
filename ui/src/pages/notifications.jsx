@@ -266,7 +266,8 @@ export default function NotificationsPage() {
   const { t } = useTranslation()
   const can = useCan()
   const { servers } = useOutletContext()
-  const query = useApi(api.webhooks)
+  // Polled, so "last message" and delivery errors stay current.
+  const query = useApi(api.webhooks, [], { poll: 60000 })
   const [dialog, setDialog] = useState(null)
   const [removing, setRemoving] = useState(null)
   if (!can("panel.settings")) return <Navigate to="/" replace />

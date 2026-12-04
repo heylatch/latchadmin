@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react"
+import { useOutletContext } from "react-router"
 import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
 import qrcode from "qrcode-generator"
@@ -12,10 +13,10 @@ import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { Spinner } from "@/components/ui/spinner"
 import { Switch } from "@/components/ui/switch"
 import { ConfirmButton, ErrorNote, PageHeader, Query } from "@/components/common"
-import { useApi } from "@/hooks/use-api"
 import { api } from "@/lib/api"
 import { formatRelative, isZeroTime } from "@/lib/format"
 import { useCan, useSession } from "@/lib/session"
+import { newer } from "@/lib/version"
 
 function PanelUpdate({ panel, reload }) {
   const { t } = useTranslation()
@@ -23,7 +24,7 @@ function PanelUpdate({ panel, reload }) {
   const [checking, setChecking] = useState(false)
   const u = panel.update
   const latest = u.info?.latest
-  const newer = latest && latest !== u.current && !u.dev
+  const outdated = latest && !u.dev && newer(latest, u.current)
   async function check() {
     setChecking(true)
     try {
@@ -66,13 +67,13 @@ function PanelUpdate({ panel, reload }) {
             <AlertTitle>{t("banner.panelTitle", { version: u.info.urgent.version })}</AlertTitle>
             <AlertDescription>{u.info.urgent.note || t("banner.noNote")}</AlertDescription>
           </Alert>
-        ) : !newer && latest ? (
+        ) : !outdated && latest ? (
           <p className="flex items-center gap-2 text-sm text-muted-foreground">
             <CheckCircle2Icon className="size-4 text-success" aria-hidden="true" />
             {t("panelUpdate.upToDate")}
           </p>
         ) : null}
-        {u.pending && <p className="text-sm">{t("panelUpdate.pending")}</p>}
+        {u.pending && <p className="text-sm">{t("panelUpdate.pending", { version: u.pending })}</p>}
         <p className="text-xs text-muted-foreground">
           {panel.versions.error
             ? t("panelUpdate.checkFailed", { error: panel.versions.error })
@@ -81,22 +82,24 @@ function PanelUpdate({ panel, reload }) {
               : t("panelUpdate.checked", { time: formatRelative(panel.versions.checkedAt), source: t(`panelUpdate.source.${panel.versions.source || "direct"}`) })}
         </p>
       </CardContent>
-      <CardFooter className="flex-wrap justify-end gap-2">
-        <Button variant="outline" onClick={check} disabled={checking}>
-          {checking ? <Spinner /> : <RefreshCwIcon aria-hidden="true" />}
-          {t("panelUpdate.check")}
-        </Button>
-        {can("panel.update") && newer && (
-          <>
-            <Button variant="outline" onClick={() => install(false).catch((e) => toast.error(e.message))}>
-              {t("panelUpdate.whenQuiet")}
-            </Button>
-            <ConfirmButton title={t("panelUpdate.nowTitle", { version: latest })} description={t("panelUpdate.nowText")} confirmLabel={t("panelUpdate.now")} onConfirm={() => install(true)}>
-              {t("panelUpdate.now")}
-            </ConfirmButton>
-          </>
-        )}
-      </CardFooter>
+      {can("panel.update") && (
+        <CardFooter className="flex-wrap justify-end gap-2">
+          <Button variant="outline" onClick={check} disabled={checking}>
+            {checking ? <Spinner /> : <RefreshCwIcon aria-hidden="true" />}
+            {t("panelUpdate.check")}
+          </Button>
+          {outdated && (
+            <>
+              <Button variant="outline" onClick={() => install(false).catch((e) => toast.error(e.message))}>
+                {t("panelUpdate.whenQuiet")}
+              </Button>
+              <ConfirmButton title={t("panelUpdate.nowTitle", { version: latest })} description={t("panelUpdate.nowText")} confirmLabel={t("panelUpdate.now")} onConfirm={() => install(true)}>
+                {t("panelUpdate.now")}
+              </ConfirmButton>
+            </>
+          )}
+        </CardFooter>
+      )}
     </Card>
   )
 }
@@ -308,7 +311,8 @@ function TwoFactor() {
 export default function SettingsPage() {
   const { t } = useTranslation()
   const can = useCan()
-  const panel = useApi(api.panel)
+  // The layout's copy: saving the panel name here updates the sidebar at once.
+  const { panel } = useOutletContext()
   return (
     <div className="space-y-6">
       <PageHeader title={t("nav.settings")} description={t("settings.text")} />

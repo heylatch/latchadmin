@@ -45,6 +45,10 @@
       return;
     }
     if (ready) deliver(notice);
-    else queue.push(notice);
+    else {
+      // Until the view is ready only the latest few are kept: a view that never loads mustn't collect them forever.
+      queue.push(notice);
+      if (queue.length > 10) queue.shift();
+    }
   });
 })();

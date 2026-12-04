@@ -9,6 +9,10 @@ export class ApiError extends Error {
   }
 }
 
+// unreachable reports whether a request failed because the panel couldn't be reached at all (network down, panel
+// restarting, a proxy in front of it answering for it), rather than the panel refusing it.
+export const unreachable = (err) => Boolean(err) && (!(err instanceof ApiError) || err.status >= 502)
+
 let onUnauthorized = () => {}
 export const setUnauthorizedHandler = (fn) => (onUnauthorized = fn)
 

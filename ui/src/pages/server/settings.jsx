@@ -2,7 +2,7 @@ import { useState } from "react"
 import { useNavigate, useOutletContext } from "react-router"
 import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
-import { DownloadIcon, PlusIcon, XIcon } from "lucide-react"
+import { PlusIcon, XIcon } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
@@ -10,10 +10,8 @@ import { Field, FieldContent, FieldDescription, FieldGroup, FieldLabel } from "@
 import { Input } from "@/components/ui/input"
 import { Spinner } from "@/components/ui/spinner"
 import { Switch } from "@/components/ui/switch"
-import { ConfirmButton, ErrorNote, Query } from "@/components/common"
-import { useApi } from "@/hooks/use-api"
+import { ConfirmButton, ErrorNote } from "@/components/common"
 import { api } from "@/lib/api"
-import { formatBytes } from "@/lib/format"
 import { useCan } from "@/lib/session"
 import { NoticesCard } from "@/pages/server/notices"
 
@@ -99,42 +97,6 @@ function General({ server, reload }) {
   )
 }
 
-function Logs({ server }) {
-  const { t } = useTranslation()
-  const logs = useApi(() => api.logs(server.id), [server.id])
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle>{t("serverSettings.logs")}</CardTitle>
-        <CardDescription>{t("serverSettings.logsText")}</CardDescription>
-      </CardHeader>
-      <CardContent>
-        <Query query={logs} rows={1}>
-          {(list) =>
-            list.length ? (
-              <ul className="divide-y rounded-lg border">
-                {list.slice(0, 14).map((l) => (
-                  <li key={l.name} className="flex items-center justify-between gap-3 px-3 py-2 text-sm">
-                    <span className="font-mono">{l.name}</span>
-                    <span className="ml-auto text-muted-foreground tabular-nums">{formatBytes(l.size)}</span>
-                    <Button size="icon-sm" variant="ghost" asChild>
-                      <a href={`/api/servers/${server.id}/logs/${l.name}`} aria-label={t("serverSettings.download", { file: l.name })}>
-                        <DownloadIcon aria-hidden="true" />
-                      </a>
-                    </Button>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="text-sm text-muted-foreground">{t("serverSettings.noLogs")}</p>
-            )
-          }
-        </Query>
-      </CardContent>
-    </Card>
-  )
-}
-
 export default function SettingsTab({ server, reload }) {
   const { t } = useTranslation()
   const can = useCan()
@@ -145,10 +107,9 @@ export default function SettingsTab({ server, reload }) {
     <div className="grid items-start gap-6 lg:grid-cols-2">
       <div className="space-y-6">
         <General server={server} reload={reload} />
-        <NoticesCard server={server} reload={reload} />
       </div>
       <div className="space-y-6">
-        {can("console.view") && <Logs server={server} />}
+        <NoticesCard server={server} reload={reload} />
         {can("server.remove") && (
           <Card>
             <CardHeader>
