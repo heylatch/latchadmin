@@ -32,11 +32,10 @@ const (
 
 // Spec is how to launch a server. It is resolved again for every (re)start, so edited env takes effect.
 type Spec struct {
-	Exe         string
-	Dir         string
-	Env         []string
-	Port        int
-	AutoRestart bool
+	Exe  string
+	Dir  string
+	Env  []string
+	Port int
 }
 
 type Line struct {
@@ -84,6 +83,11 @@ type Proc struct {
 	resolve func() (Spec, error)
 	// OnState is called (outside locks) after every state change.
 	OnState func(State)
+	// AutoRestart reports whether a crash restarts the server. Read when it exits, so a change applies to the
+	// running server.
+	AutoRestart func() bool
+	// CanStart, when set, can refuse a start (the panel is shutting down).
+	CanStart func() error
 
 	mu         sync.Mutex
 	cmd        *exec.Cmd
@@ -96,7 +100,10 @@ type Proc struct {
 	restarting bool
 	restartT   *time.Timer
 	backoff    time.Duration
-	cpuPrev    cpuSample
+	// stopGen counts stops asked for by a user. A restart or an update job that stopped the server starts it again
+	// only if no one pressed Stop meanwhile.
+	stopGen uint64
+	cpuPrev cpuSample
 
 	cmu      sync.Mutex // one quiet query at a time
 	capt     *capture
@@ -108,6 +115,7 @@ type Proc struct {
 	subs   map[chan Line]struct{}
 	logF   *os.File
 	logDay string
+	logOff bool // the server was removed: no new log files
 }
 
 const keepLines = 3000
@@ -166,8 +174,13 @@ func (p *Proc) SetUpdating(on bool) error {
 	return nil
 }
 
-// Start launches the server.
+// Start launches the server. The crash count and back-off start over: this is a start, not a crash restart.
 func (p *Proc) Start() error {
+	if p.CanStart != nil {
+		if err := p.CanStart(); err != nil {
+			return err
+		}
+	}
 	p.mu.Lock()
 	if p.st.State != Stopped && p.st.State != Crashed {
 		state := p.st.State
@@ -177,6 +190,7 @@ func (p *Proc) Start() error {
 	p.cancelRestart()
 	// Claim the start under the lock, so a crash-restart timer or a second click can't launch a second process.
 	p.st.State = Starting
+	p.st.Crashes, p.backoff = 0, 0
 	p.mu.Unlock()
 	if err := p.launch(); err != nil {
 		p.setState(Stopped)
@@ -247,13 +261,13 @@ func (p *Proc) launch() error {
 		wg.Wait()
 		err := cmd.Wait()
 		close(done)
-		p.exited(err, spec.AutoRestart)
+		p.exited(err)
 		close(fin) // the state is final (Stopped or Crashed) once fin is closed
 	}()
 	return nil
 }
 
-func (p *Proc) exited(err error, autoRestart bool) {
+func (p *Proc) exited(err error) {
 	code := 0
 	var ee *exec.ExitError
 	if errors.As(err, &ee) {
@@ -279,6 +293,7 @@ func (p *Proc) exited(err error, autoRestart bool) {
 		return
 	}
 	p.Panelf("Server exited unexpectedly (exit code %d)", code)
+	autoRestart := p.AutoRestart != nil && p.AutoRestart() // read now, not at launch: the setting may have changed
 	p.mu.Lock()
 	p.st.Crashes++
 	if uptime > 10*time.Minute || p.backoff == 0 {
@@ -305,10 +320,15 @@ func (p *Proc) exited(err error, autoRestart bool) {
 func (p *Proc) scheduleRestart(wait time.Duration) {
 	p.st.NextStart = time.Now().Add(wait)
 	p.restartT = time.AfterFunc(wait, func() {
+		// Auto-restart may have been turned off while waiting, or the panel may be shutting down.
+		allowed := p.AutoRestart != nil && p.AutoRestart()
+		if allowed && p.CanStart != nil {
+			allowed = p.CanStart() == nil
+		}
 		p.mu.Lock()
 		p.restartT = nil
 		p.st.NextStart = time.Time{}
-		if p.st.State != Crashed {
+		if p.st.State != Crashed || !allowed {
 			p.mu.Unlock()
 			return
 		}
@@ -327,8 +347,33 @@ func (p *Proc) scheduleRestart(wait time.Duration) {
 	})
 }
 
-// Stop asks the server to quit and kills it if it hasn't after 30 seconds.
+// Stop is a user's stop: it asks the server to quit (see halt) and is remembered, so a restart or an update job
+// that is under way doesn't start the server again afterwards. During an update only that is recorded.
 func (p *Proc) Stop() error {
+	p.mu.Lock()
+	p.stopGen++
+	updating := p.st.State == Updating
+	p.mu.Unlock()
+	if updating {
+		p.Panelf("The server will stay stopped after the update")
+		return nil
+	}
+	return p.halt()
+}
+
+// StopGen counts user stops. Compare it before and after stopping the server for a job to see whether a user
+// pressed Stop in between.
+func (p *Proc) StopGen() uint64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.stopGen
+}
+
+// Halt stops the server for a job that starts it again afterwards (it isn't recorded as a user's stop).
+func (p *Proc) Halt() error { return p.halt() }
+
+// halt asks the server to quit and kills it if it hasn't after 30 seconds.
+func (p *Proc) halt() error {
 	p.mu.Lock()
 	p.cancelRestart()
 	if p.cmd == nil {
@@ -358,20 +403,48 @@ func (p *Proc) Stop() error {
 	return nil
 }
 
-// Restart stops and starts the server.
+// Restart stops and starts the server. If a user presses Stop while it stops, it stays stopped.
 func (p *Proc) Restart() error {
 	p.mu.Lock()
 	p.restarting = true
+	gen := p.stopGen
 	p.mu.Unlock()
 	defer func() {
 		p.mu.Lock()
 		p.restarting = false
 		p.mu.Unlock()
 	}()
-	if err := p.Stop(); err != nil {
+	if err := p.halt(); err != nil {
 		return err
 	}
+	if p.StopGen() != gen {
+		return nil
+	}
 	return p.Start()
+}
+
+// Kill ends the server at once, without asking it to quit (a second Ctrl+C while the panel shuts down).
+func (p *Proc) Kill() {
+	p.mu.Lock()
+	p.cancelRestart()
+	k := p.killer
+	if k != nil {
+		p.stopping = true
+	}
+	p.mu.Unlock()
+	if k != nil {
+		_ = k.Kill()
+	}
+}
+
+// CloseLog closes the console log file (the server is being removed from the panel).
+func (p *Proc) CloseLog() {
+	p.lmu.Lock()
+	defer p.lmu.Unlock()
+	if p.logF != nil {
+		p.logF.Close()
+	}
+	p.logF, p.logDay, p.logOff = nil, "", true
 }
 
 // Restarting reports whether a restart (stop then start) is under way.
@@ -463,6 +536,9 @@ func (p *Proc) Subscribe() ([]Line, <-chan Line, func()) {
 }
 
 func (p *Proc) writeLog(l Line) {
+	if p.logOff {
+		return
+	}
 	day := l.At.Format("2006-01-02")
 	if p.logF == nil || p.logDay != day {
 		if p.logF != nil {

@@ -116,7 +116,14 @@ func main() {
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	<-sig
-	fmt.Println("\n  Stopping game servers…")
+	fmt.Println("\n  Stopping game servers… (press Ctrl+C again to kill them and quit now)")
+	go func() {
+		// A second Ctrl+C: don't wait for jobs or for servers to save and quit.
+		<-sig
+		fmt.Println("\n  Killing game servers and quitting.")
+		a.KillAll()
+		os.Exit(1)
+	}()
 	stop()
 	sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	_ = hs.Shutdown(sctx)

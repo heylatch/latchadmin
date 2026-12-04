@@ -1,6 +1,6 @@
 import { useState } from "react"
 import { useTranslation } from "react-i18next"
-import { CircleAlertIcon } from "lucide-react"
+import { CircleAlertIcon, CircleHelpIcon, CloudOffIcon } from "lucide-react"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import {
   AlertDialog,
@@ -16,6 +16,8 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
+import { unreachable } from "@/lib/api"
+import { formatTime } from "@/lib/format"
 import { cn } from "@/lib/utils"
 
 export function Logo({ className }) {
@@ -79,7 +81,22 @@ export function Loading({ rows = 3 }) {
   )
 }
 
-// Query renders loading, error (with retry) or the data.
+// StaleNote says the data on screen is old because refreshing it failed. `offline` is for the panel being
+// unreachable as a whole (the layout shows that once, for every page).
+export function StaleNote({ query, offline, className }) {
+  const { t } = useTranslation()
+  if (!query.error || query.data === undefined) return null
+  const time = formatTime(query.updatedAt)
+  return (
+    <p role="status" className={cn("flex min-w-0 items-center gap-1.5 text-xs text-warning", className)}>
+      <CloudOffIcon className="size-3.5 shrink-0" aria-hidden="true" />
+      <span className="truncate">{offline ? t("stale.offline", { time }) : t("stale.failed", { time, error: query.error.message })}</span>
+    </p>
+  )
+}
+
+// Query renders loading, error (with retry) or the data. When a reload fails while data is shown, a small note says
+// how old it is (unless the whole panel is unreachable: the layout already says so).
 export function Query({ query, rows, children }) {
   const { t } = useTranslation()
   if (query.data === undefined && query.loading) return <Loading rows={rows} />
@@ -92,7 +109,25 @@ export function Query({ query, rows, children }) {
         </Button>
       </div>
     )
+  if (query.error && !unreachable(query.error))
+    return (
+      <>
+        <StaleNote query={query} />
+        {children(query.data)}
+      </>
+    )
   return children(query.data)
+}
+
+// JobLost: the panel no longer knows a job this page was following (it restarted while the job ran).
+export function JobLost({ className }) {
+  const { t } = useTranslation()
+  return (
+    <Alert className={className}>
+      <CircleHelpIcon aria-hidden="true" />
+      <AlertDescription>{t("job.lost")}</AlertDescription>
+    </Alert>
+  )
 }
 
 const tones = {

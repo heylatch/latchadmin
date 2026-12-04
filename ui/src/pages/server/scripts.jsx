@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { Link } from "react-router"
 import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
@@ -13,31 +13,25 @@ import { EmptyState, Query } from "@/components/common"
 import { useApi } from "@/hooks/use-api"
 import { api } from "@/lib/api"
 import { useCan } from "@/lib/session"
-
-function cmp(a, b) {
-  const pa = String(a).split(".").map(Number)
-  const pb = String(b).split(".").map(Number)
-  for (let i = 0; i < 3; i++) if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0)
-  return 0
-}
+import { newer } from "@/lib/version"
 
 export default function ScriptsTab({ server }) {
   const { t } = useTranslation()
   const can = useCan()
   const latch = useApi(api.latch)
-  const library = useApi(() => (latch.data?.linked && !latch.data.disconnected ? api.library() : Promise.resolve(null)), [latch.data?.linked, latch.data?.disconnected])
+  const linked = Boolean(latch.data?.linked && !latch.data.disconnected)
+  // Only asked for once the account is known to be linked.
+  const library = useApi(api.library, [], { enabled: linked })
   const [busy, setBusy] = useState(null)
   const running = server.status.state === "running"
   const hasLicense = server.env?.some((e) => (e.key === "LATCH_LICENSE" || e.key === "LATCH_KEY") && e.set)
 
-  if (latch.data && (!latch.data.linked || latch.data.disconnected))
-    return (
-      <EmptyState icon={LinkIcon} title={t(latch.data.disconnected ? "scripts.disconnectedTitle" : "scripts.unlinkedTitle")} description={t("scripts.unlinkedText")}>
-        <Button asChild>
-          <Link to="/latch">{t("scripts.goLink")}</Link>
-        </Button>
-      </EmptyState>
-    )
+  // A failing Library often means the link itself broke (key revoked): read the link status again.
+  const reloadLatch = latch.reload
+  useEffect(() => {
+    if (library.error) reloadLatch()
+  }, [library.error, reloadLatch])
+  const libraryQuery = { ...library, reload: () => (latch.reload(), library.reload()) }
 
   async function install(row, restart) {
     setBusy(row.item.script.id)
@@ -61,6 +55,16 @@ export default function ScriptsTab({ server }) {
     }
   }
 
+  if (!latch.data) return <Query query={latch}>{() => null}</Query>
+  if (!linked)
+    return (
+      <EmptyState icon={LinkIcon} title={t(latch.data.disconnected ? "scripts.disconnectedTitle" : "scripts.unlinkedTitle")} description={t("scripts.unlinkedText")}>
+        <Button asChild>
+          <Link to="/latch">{t("scripts.goLink")}</Link>
+        </Button>
+      </EmptyState>
+    )
+
   return (
     <div className="space-y-4">
       {can("config.edit") && server.env && !hasLicense && (
@@ -80,7 +84,7 @@ export default function ScriptsTab({ server }) {
           </AlertDescription>
         </Alert>
       )}
-      <Query query={library}>
+      <Query query={libraryQuery}>
         {(rows) =>
           !rows?.length ? (
             <EmptyState icon={KeyRoundIcon} title={t("scripts.emptyTitle")} description={t("scripts.emptyText")} />
@@ -104,7 +108,7 @@ export default function ScriptsTab({ server }) {
                     const here = row.servers[server.id] ?? {}
                     const latest = it.script.latestVersion
                     const usable = (it.status === "active" || it.own) && latest
-                    const outdated = here.installed && latest && cmp(latest, here.installed) > 0
+                    const outdated = here.installed && latest && newer(latest, here.installed)
                     return (
                       <TableRow key={it.script.id}>
                         <TableCell>

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -9,8 +10,8 @@ import (
 )
 
 // Resource performance: once a minute LatchAdmin runs the server's own "resmon" command quietly and keeps six hours
-// of it in memory (nothing is written to disk). Servers whose game has no resmon are tried once a start and then
-// left alone.
+// of it in memory (nothing is written to disk). A server whose game has no resmon (its "help" doesn't list it, or
+// it says the command is unknown) is left alone until its next start; a slow answer only skips that sample.
 
 const resmonKeep = 6 * 60 // one sample a minute
 
@@ -38,6 +39,14 @@ func (r *resmonStore) add(id string, p resmonPoint) {
 	r.points[id] = pts
 }
 
+// forget drops what is kept for a server removed from the panel.
+func (r *resmonStore) forget(id string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.points, id)
+	delete(r.unsupported, id)
+}
+
 // sampleResources runs resmon on a running server, unless its game doesn't have the command.
 func (a *App) sampleResources(id string, st supervisor.Status) {
 	a.resmon.mu.Lock()
@@ -46,9 +55,16 @@ func (a *App) sampleResources(id string, st supervisor.Status) {
 	if skip {
 		return
 	}
-	rows, supported, err := a.Proc(id).ResourceMonitor()
-	if err != nil {
-		return
+	p := a.Proc(id)
+	supported := true
+	var rows []supervisor.ResourceStat
+	if cmds := p.Commands(); len(cmds) > 0 && !slices.ContainsFunc(cmds, func(c supervisor.Command) bool { return c.Name == "resmon" }) {
+		supported = false
+	} else {
+		var err error
+		if rows, supported, err = p.ResourceMonitor(); err != nil {
+			return // not running any more, or no answer in time: try again next minute
+		}
 	}
 	if !supported {
 		a.resmon.mu.Lock()

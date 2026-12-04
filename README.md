@@ -12,7 +12,7 @@
 - Configuration: environment variables (secrets stored encrypted), `server.json`, resource `data/*.json` and the MafiaHub server token.
 
 **HMP Foundations (Arcane MP)**
-- Install [HMP Foundations](https://github.com/arcane-mp/foundations), the open-source gameplay framework, with a new server or later from its Updates tab, and update all 30 resources together. Old folders go to `backups/`; your `data/` settings are never overwritten, and resources that clash with Foundations are pointed out.
+- Install [HMP Foundations](https://github.com/arcane-mp/foundations), the open-source gameplay framework, with a new server or later from its Resources tab, and update all 30 resources together. Old folders go to `backups/`; your `data/` settings are never overwritten, and resources that clash with Foundations are pointed out.
 - Set up its database like txAdmin does: give an administrator login of MySQL or MariaDB (XAMPP's `root` works) and LatchAdmin creates the database and a user that can only use it, or enter a database you already have. The administrator login is used once and not saved.
 
 **Updates**
@@ -122,7 +122,7 @@ To show your server in the in-game server browser, register it on [mafiahub.dev]
 
 ## Latch scripts
 
-1. Open the **Latch** page and choose **Link with Latch**. The panel shows a code; approve it on heylatch.app. The panel receives a key that can only list and download the scripts in your Library. You can revoke it any time on heylatch.app under Settings > API keys.
+1. Open the **Latch** page and choose **Link with Latch**. The panel shows a code; approve it on heylatch.app. The panel receives a key that can only list and download the scripts in your Library and send the panel's report every 15 minutes (versions and installed Latch scripts, see [docs/TELEMETRY.md](docs/TELEMETRY.md)). You can revoke it any time on heylatch.app under Settings > API keys.
 2. Add your license key as `LATCH_LICENSE` under **Configuration → Environment variables** (mark it secret). Your keys are at [heylatch.app/app/keys](https://heylatch.app/app/keys).
 3. On each server's **Latch scripts** tab, install scripts and choose how they update: when you click Update, at the next restart, or right away.
 
@@ -155,7 +155,7 @@ Both kinds of message use a Discord webhook (Discord: Server settings → Integr
 
 - **Game:** the server's **Updates** tab shows the installed and latest MafiaHub versions. Updating stops the server, backs up the runtime, `server.json` and `data/`, installs the new version and starts it again; if anything fails the backup is put back.
 - **Panel:** under **Settings**, choose whether LatchAdmin installs urgent updates by itself (default), every update, or none. Updates install only while no server is running or at a scheduled restart, so players aren't kicked by a panel update.
-- **Urgent releases:** the Latch team can mark a panel or game release urgent; the panel then shows a red banner until you update.
+- **Update cards:** every available panel or game update shows a card at the top of the panel until it's installed: a calm one for regular updates (shown to the people who can install them) and a red one, shown to everyone, when the Latch team marked the release urgent.
 
 ## Options
 
@@ -181,10 +181,10 @@ Everything the panel keeps is in the data folder: `latchadmin.json` (settings an
 
 LatchAdmin is open source so you can check exactly what it does:
 
-- It only connects to `api.heylatch.app`, `api.mafiahub.dev`, GitHub and their download hosts, and the Discord webhooks you add. The list is in [`internal/netx/netx.go`](internal/netx/netx.go) and is enforced on every request and redirect.
+- It only connects to `api.heylatch.app`, `api.mafiahub.dev`, GitHub and their download hosts, and the Discord webhooks you add. The list is in [`internal/netx/netx.go`](internal/netx/netx.go) and is enforced on every request and redirect. The one exception is the MySQL or MariaDB server you enter when you set up a database for HMP Foundations: the panel connects to it directly, only users with every permission can set one up, and link-local addresses (such as cloud metadata services) are refused.
 - **Latch can't reach your panel or your servers.** The panel calls Latch, never the other way round, and no command comes from Latch. Latch scripts are code and run on your server, but only the versions you install (or chose to update automatically).
 - Panel updates install only when their Ed25519 signature checks out against the key built into the binary.
-- What the panel tells Latch (only while an account is linked) is in [docs/TELEMETRY.md](docs/TELEMETRY.md); the panel shows the exact report on its Latch page.
+- What the panel tells Latch is in [docs/TELEMETRY.md](docs/TELEMETRY.md): without an account, only an anonymous version check you can turn off; with a linked account, a short report that the panel shows exactly on its Latch page.
 
 See [SECURITY.md](SECURITY.md) for the full model and how to report a vulnerability.
 

@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.2.0
+
+A cleanup release: many fixes to how servers start, stop and update, a panel that keeps itself up to date on screen, and clearer pages for people with limited permissions.
+
+**Fixed**
+- The in-game notice card could freeze players' notice overlay when a fourth notice arrived while three were on screen. The `latchadmin` resource updates itself to 1.0.1 at the next server start.
+- Pressing Stop during a restart, a game update or a Foundations update is no longer undone when that finishes: the server stays stopped.
+- Turning "Restart after a crash" off now applies to a running server, including a restart that is already counting down. A start from the panel resets the crash count and the wait between crash restarts.
+- Switching panel updates to "off" drops an update that was downloaded on its own. The update card shows the downloaded version instead of a file path, leftover download files are cleaned up, and a panel update waits for running jobs and doesn't let new ones start.
+- A failed version check no longer makes the latest versions disappear; the error is shown instead.
+- A server install that fails half-way cleans up after itself, so trying again works. If the game installs but Foundations fails, the server is still added and Foundations can be installed from its Resources tab.
+- Removing a resource now stops it by its real name, so a resource whose folder name differs doesn't keep running.
+- Resource performance no longer switches itself off when the server is busy and answers slowly.
+- With in-game notices turned off while a server runs, the resource stops quietly instead of logging a key error every minute. Announcements explain that notices start with the server's next start.
+- Names with non-English letters are counted in characters, not bytes, so a 40-letter Turkish name is accepted.
+- A status message that is turned off now shows its servers as offline in Discord instead of keeping the last player count.
+- Changing a server's port also writes it to `server.json`.
+- Removing a server cleans up everything kept for it (logs, alerts, status messages, user access) and waits for running jobs.
+- A second Ctrl+C while the panel shuts down stops it at once.
+- Today's console log showed 0 B in the log list on Windows.
+
+**Changed**
+- Pages keep themselves current: update progress started by the schedule or by someone else, the Latch link, Foundations, Discord alerts and status messages refresh on their own, and a note in the header says when the panel can't be reached.
+- Stop and Restart ask first on a running server, naming the players who would be disconnected. Removing the server token and turning off someone's two-factor sign-in ask first too.
+- People only see the controls they can use: configuration is read-only without "edit configuration", the update policy needs "server settings", "Check now" needs "update the panel", and the Users menu appears only for accounts you are allowed to change.
+- Console logs moved to the Console tab and HMP Foundations to the Resources tab, next to the permissions they need.
+- Dates, times and durations follow the panel language in all 8 languages, and every Activity entry has a readable name.
+- Restart warnings allow up to 5 times, and the page says so. Texts that said new uploads or scripts apply right away now say they start at the next restart.
+- Version numbers are compared in order everywhere, so a newer local version is never offered an older "update".
+
 ## 0.1.5
 
 **Fixed**

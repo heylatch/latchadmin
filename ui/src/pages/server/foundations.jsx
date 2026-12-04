@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useState } from "react"
 import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
 import { ArrowUpRightIcon, CircleAlertIcon, DatabaseIcon, DownloadIcon, LayersIcon, LinkIcon, PencilIcon } from "lucide-react"
@@ -9,11 +9,13 @@ import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle }
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
-import { ErrorNote } from "@/components/common"
+import { ErrorNote, JobLost } from "@/components/common"
 import { DatabaseFields, databaseRequest, emptyDatabase } from "@/components/database-fields"
 import { useApi } from "@/hooks/use-api"
+import { useJob } from "@/hooks/use-job"
 import { api } from "@/lib/api"
 import { useCan } from "@/lib/session"
+import { newer } from "@/lib/version"
 
 function DatabaseDialog({ server, onClose, onSaved }) {
   const { t } = useTranslation()
@@ -60,13 +62,6 @@ function DatabaseDialog({ server, onClose, onSaved }) {
   )
 }
 
-function olderThan(a, b) {
-  const x = a.split(".").map(Number)
-  const y = b.split(".").map(Number)
-  for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0)
-  return false
-}
-
 // FoundationsCard: HMP Foundations (github.com/arcane-mp/foundations) on an Arcane MP server, installed and
 // updated as one pack, and the database it needs.
 export function FoundationsCard({ server, reload }) {
@@ -74,36 +69,26 @@ export function FoundationsCard({ server, reload }) {
   const can = useCan()
   // Polled, because the folder can change outside the panel (a git pull in a linked checkout).
   const status = useApi(() => api.foundations(server.id), [server.id], { poll: 30000 })
-  const [job, setJob] = useState(null)
   const [dialog, setDialog] = useState(false)
   const s = status.data
-  const busy = job && !job.finished
-
-  useEffect(() => {
-    if (!job || job.finished) return
-    const timer = setTimeout(async () => {
-      const next = await api.job(job.id).catch(() => null)
-      if (next) setJob(next)
-      if (next?.finished) {
-        status.reload()
-        reload()
-        if (next.error) toast.error(next.error)
-        else toast.success(t("found.done", { version: next.result?.version }))
-      }
-    }, 1000)
-    return () => clearTimeout(timer)
-  }, [job, status, reload, t])
+  // Follows installs started here or by someone else (server.job), never other kinds of job.
+  const { job, busy, lost, start } = useJob(server.job?.kind === "foundations" ? server.job : null, (done) => {
+    status.reload()
+    reload()
+    if (done.error) toast.error(done.error)
+    else toast.success(t("found.done", { version: done.result?.version }))
+  })
 
   async function install() {
     try {
-      setJob(await api.installFoundations(server.id))
+      start(await api.installFoundations(server.id))
     } catch (err) {
       toast.error(err.message)
     }
   }
 
   // Only an older install is outdated: a checkout can be ahead of the latest release.
-  const outdated = s?.installed && s?.latest && olderThan(s.installed, s.latest)
+  const outdated = s?.installed && s?.latest && newer(s.latest, s.installed)
   const linked = s?.linked?.length > 0
   const running = server.status.state === "running" || server.status.state === "starting"
   return (
@@ -139,12 +124,13 @@ export function FoundationsCard({ server, reload }) {
                 </p>
               </div>
               {can("resources.manage") && !linked && (!s.installed || outdated) && (
-                <Button onClick={install} disabled={busy || !s.latest}>
+                <Button onClick={install} disabled={busy || !s.latest || Boolean(server.job)}>
                   {busy ? <Spinner /> : <DownloadIcon aria-hidden="true" />}
                   {s.installed ? t("found.update") : t("found.install")}
                 </Button>
               )}
             </div>
+            {lost && <JobLost />}
             {busy && <p className="text-sm text-muted-foreground" aria-live="polite">{t(`found.stage.${job.stage}`, { defaultValue: t("found.working") })}{running ? ` ${t("found.restarts")}` : ""}</p>}
 
             {linked && (

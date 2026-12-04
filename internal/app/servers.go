@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/heylatch/latchadmin/internal/dbsetup"
 	"github.com/heylatch/latchadmin/internal/foundations"
@@ -40,10 +41,55 @@ type NewServer struct {
 }
 
 func validName(n string) error {
-	if n = strings.TrimSpace(n); n == "" || len(n) > 60 {
+	if n = strings.TrimSpace(n); n == "" || utf8.RuneCountInString(n) > 60 {
 		return errors.New("name must be 1 to 60 characters")
 	}
 	return nil
+}
+
+// within reports whether path is dir or inside it. Both are clean, and compared as the installing map stores
+// them (lower case).
+func within(path, dir string) bool {
+	if path == dir {
+		return true
+	}
+	if !strings.HasSuffix(dir, string(filepath.Separator)) {
+		dir += string(filepath.Separator)
+	}
+	return strings.HasPrefix(path, dir)
+}
+
+// installClash reports a folder that is, holds or is inside one an install job is writing to; a.mu must be held.
+func (a *App) installClash(dir string) error {
+	key := strings.ToLower(dir)
+	for other := range a.installing {
+		if within(key, other) || within(other, key) {
+			return errors.New("an install into this folder (or one inside or around it) is running")
+		}
+	}
+	return nil
+}
+
+// emptyOrMissing reports whether dir doesn't exist yet or holds nothing.
+func emptyOrMissing(dir string) (missing, empty bool) {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return true, true
+	}
+	return false, err == nil && len(entries) == 0
+}
+
+// undoInstall removes what a failed install wrote, so the same folder can be tried again: the folder itself if the
+// install created it, otherwise everything in it (it was empty).
+func undoInstall(dir string, created bool) {
+	if created {
+		_ = os.RemoveAll(dir)
+		return
+	}
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		_ = os.RemoveAll(filepath.Join(dir, e.Name()))
+	}
 }
 
 // InstallServer downloads a game into an empty folder and adds the server when done.
@@ -67,9 +113,9 @@ func (a *App) InstallServer(in NewServer, db *dbsetup.Conn, user string, onCreat
 		a.installing = map[string]bool{}
 	}
 	key := strings.ToLower(dir)
-	if a.installing[key] {
+	if err := a.installClash(dir); err != nil {
 		a.mu.Unlock()
-		return nil, errors.New("an install into this folder is already running")
+		return nil, err
 	}
 	a.installing[key] = true
 	a.mu.Unlock()
@@ -90,25 +136,21 @@ func (a *App) InstallServer(in NewServer, db *dbsetup.Conn, user string, onCreat
 		unreserve()
 		return nil, fmt.Errorf("%s has no public release to install yet; add an existing server instead", g.Label)
 	}
-	return a.Jobs.Start("install", "", func(ctx context.Context, j *Job) (any, error) {
+	j, err := a.Jobs.Start("install", "", func(ctx context.Context, j *Job) (res any, err error) {
 		defer unreserve()
 		j.Set("download", 0, 0)
+		// Until the server is added, a failure takes back what was written, so Retry finds the folder as it was.
+		// A folder that wasn't empty is never touched (Install refuses it).
+		created, empty := emptyOrMissing(dir)
+		added := false
+		defer func() {
+			if err != nil && !added && empty {
+				undoInstall(dir, created)
+			}
+		}()
 		v, err := release.Install(ctx, g, dir, in.Port, release.Options{Version: latest, Examples: in.Examples, Token: strings.TrimSpace(in.Token), Progress: func(p release.Progress) { j.Set(p.Stage, p.Done, p.Total) }})
 		if err != nil {
 			return nil, err
-		}
-		var fres *foundations.Result
-		if in.Foundations && g.ID == foundations.Game {
-			j.Set("foundations", 0, 0)
-			rel, err := latestFoundations(ctx)
-			if err != nil {
-				return nil, err
-			}
-			r, err := foundations.Install(ctx, dir, rel, func(string) {})
-			if err != nil {
-				return nil, fmt.Errorf("the server is installed, but Foundations failed: %w", err)
-			}
-			fres = &r
 		}
 		sv := store.Server{ID: store.NewID(), Name: strings.TrimSpace(in.Name), Game: g.ID, Dir: dir, Port: in.Port, Version: v, Created: time.Now().UTC(), AutoRestart: true, GameUpdate: "manual"}
 		if lic := strings.TrimSpace(in.License); lic != "" {
@@ -123,19 +165,36 @@ func (a *App) InstallServer(in NewServer, db *dbsetup.Conn, user string, onCreat
 				return nil, err
 			}
 		}
+		// Added before Foundations: if Foundations fails, the server is still there and usable.
 		if err := a.Store.Update(func(st *store.State) error { st.Servers = append(st.Servers, sv); return nil }); err != nil {
 			return nil, err
 		}
+		added = true
+		j.setServer(sv.ID)
 		a.Store.Audit(user, "server.install", sv.Name, map[string]string{"game": g.ID, "version": v, "dir": dir})
 		if onCreated != nil {
 			onCreated(sv.ID)
 		}
 		out := map[string]any{"serverId": sv.ID, "version": v}
-		if fres != nil {
-			out["foundations"] = fres.Version
+		if in.Foundations && g.ID == foundations.Game {
+			j.Set("foundations", 0, 0)
+			rel, err := latestFoundations(ctx)
+			var r foundations.Result
+			if err == nil {
+				r, err = foundations.Install(ctx, dir, rel, func(string) {})
+			}
+			if err != nil {
+				return out, fmt.Errorf("the server was added, but Foundations failed: %w. Install it from the server's Resources tab", err)
+			}
+			out["foundations"] = r.Version
 		}
 		return out, nil
 	})
+	if err != nil {
+		unreserve()
+		return nil, err
+	}
+	return j, nil
 }
 
 // ImportPreview is what LatchAdmin found in an existing server folder.
@@ -212,6 +271,12 @@ func (a *App) ImportServer(dir, name, game, exe, user string) (store.Server, err
 		return store.Server{}, err
 	}
 	if err := a.folderClash(p.Dir); err != nil {
+		return store.Server{}, err
+	}
+	a.mu.Lock()
+	err = a.installClash(p.Dir)
+	a.mu.Unlock()
+	if err != nil {
 		return store.Server{}, err
 	}
 	env, _ := readEnvFiles(p.Dir)
@@ -465,6 +530,18 @@ func SetToken(dir, token string) error {
 		_ = os.Remove(p + ".bak") // the backup still holds the token that was just removed
 	}
 	return nil
+}
+
+// SetConfigPort writes the port into server.json (made if missing; the server fills in the rest), keeping the
+// previous file as server.json.bak.
+func SetConfigPort(dir string, port int) error {
+	m, err := readConfigMap(dir)
+	if err != nil {
+		return err
+	}
+	m["port"] = port
+	pretty, _ := json.MarshalIndent(m, "", "  ")
+	return saveWithBackup(filepath.Join(dir, "server.json"), pretty)
 }
 
 // WriteConfig validates and saves server.json, keeping the previous one as server.json.bak.

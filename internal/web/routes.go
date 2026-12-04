@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/heylatch/latchadmin/internal/app"
 	"github.com/heylatch/latchadmin/internal/auth"
@@ -670,10 +671,11 @@ func (s *Server) panelSettings(w http.ResponseWriter, r *http.Request, u ctxUser
 	if err := decode(r, &in); err != nil {
 		return err
 	}
+	checkChanged, policyChanged := false, false
 	if err := s.App.Store.Update(func(st *store.State) error {
 		if in.PanelName != nil {
 			n := strings.TrimSpace(*in.PanelName)
-			if n == "" || len(n) > 60 {
+			if n == "" || utf8.RuneCountInString(n) > 60 {
 				return fail(400, "badName", "Panel name must be 1 to 60 characters.")
 			}
 			st.Settings.PanelName = n
@@ -681,12 +683,14 @@ func (s *Server) panelSettings(w http.ResponseWriter, r *http.Request, u ctxUser
 		if in.SelfUpdate != nil {
 			switch *in.SelfUpdate {
 			case "off", "urgent", "all":
+				policyChanged = st.Settings.SelfUpdate != *in.SelfUpdate
 				st.Settings.SelfUpdate = *in.SelfUpdate
 			default:
 				return badRequest(errors.New("unknown update policy"))
 			}
 		}
 		if in.CheckLatch != nil {
+			checkChanged = st.Settings.CheckLatch != *in.CheckLatch
 			st.Settings.CheckLatch = *in.CheckLatch
 		}
 		if in.PublicURL != nil {
@@ -704,6 +708,12 @@ func (s *Server) panelSettings(w http.ResponseWriter, r *http.Request, u ctxUser
 		return err
 	}
 	s.App.Store.Audit(u.Username, "settings.update", "", nil)
+	if policyChanged {
+		s.App.SelfUpdatePolicyChanged() // an update downloaded on its own goes if the new policy wouldn't take it
+	}
+	if checkChanged {
+		s.App.CheckSoon() // versions from the newly chosen source
+	}
 	return s.panel(w, r, u)
 }
 
@@ -723,21 +733,33 @@ func (s *Server) panelUpdate(w http.ResponseWriter, r *http.Request, u ctxUser) 
 	if pu.Dev {
 		return fail(400, "dev", "This is a development build; it doesn't update itself.")
 	}
-	if pu.Pending == "" {
+	version := pu.Pending
+	if version == "" {
 		if pu.Info.Latest == "" || app.Compare(pu.Info.Latest, pu.Current) <= 0 {
 			return fail(400, "upToDate", "LatchAdmin is up to date.")
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
-		defer cancel()
-		if err := s.App.PrepareSelfUpdate(ctx, pu.Info.Latest); err != nil {
-			return err
-		}
+		version = pu.Info.Latest
 	}
-	s.App.Store.Audit(u.Username, "panel.update", pu.Info.Latest, map[string]string{"now": fmt.Sprint(in.Now)})
+	if in.Now && s.App.Jobs.Busy() {
+		return fail(409, "jobsRunning", "An install or update is running. Install the panel update when it has finished.")
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+	defer cancel()
+	// Asked for by a user: a later change of the update policy doesn't drop it.
+	if err := s.App.PrepareSelfUpdate(ctx, version, true); err != nil {
+		return err
+	}
+	s.App.Store.Audit(u.Username, "panel.update", version, map[string]string{"now": fmt.Sprint(in.Now)})
 	if in.Now || !s.App.Running() {
-		s.App.ApplyNow(context.Background())
-		writeJSON(w, 202, map[string]string{"status": "restarting"})
-		return nil
+		err := s.App.ApplyNow(context.Background())
+		if err == nil {
+			writeJSON(w, 202, map[string]string{"status": "restarting"})
+			return nil
+		}
+		// A job started meanwhile: the update stays queued for a quiet moment.
+		if in.Now {
+			return fail(409, "jobsRunning", "An install or update is running. The panel update is queued; install it when that has finished.")
+		}
 	}
 	writeJSON(w, 200, map[string]string{"status": "queued"})
 	return nil
@@ -947,18 +969,70 @@ func (s *Server) patchServer(w http.ResponseWriter, r *http.Request, u ctxUser) 
 	if err != nil {
 		return err
 	}
+	// Everything is checked before anything changes.
+	var name string
+	if in.Name != nil {
+		if name = strings.TrimSpace(*in.Name); name == "" || utf8.RuneCountInString(name) > 60 {
+			return fail(400, "badName", "Name must be 1 to 60 characters.")
+		}
+	}
+	if in.Port != nil && (*in.Port < 1 || *in.Port > 65535) {
+		return fail(400, "badPort", "Port must be between 1 and 65535.")
+	}
+	var restarts []string
+	if in.Restarts != nil {
+		if len(*in.Restarts) > 12 {
+			return fail(400, "tooMany", "At most 12 daily restarts.")
+		}
+		seen := map[string]bool{}
+		for _, t := range *in.Restarts {
+			if !hmRe.MatchString(t) {
+				return fail(400, "badTime", "Restart times use 24-hour HH:MM.")
+			}
+			if !seen[t] {
+				seen[t] = true
+				restarts = append(restarts, t)
+			}
+		}
+		sort.Strings(restarts)
+	}
+	if in.GameUpdate != nil && *in.GameUpdate != "manual" && *in.GameUpdate != "restart" {
+		return badRequest(errors.New("unknown game update policy"))
+	}
+	var warnings []int
+	if in.Warnings != nil {
+		seen := map[int]bool{}
+		warnings = []int{}
+		for _, m := range *in.Warnings {
+			if m < 1 || m > 60 {
+				return fail(400, "badWarning", "Restart warnings are 1 to 60 minutes before the restart.")
+			}
+			if !seen[m] {
+				seen[m] = true
+				warnings = append(warnings, m)
+			}
+		}
+		if len(warnings) > 5 {
+			return fail(400, "tooMany", "At most 5 restart warnings.")
+		}
+		sort.Sort(sort.Reverse(sort.IntSlice(warnings)))
+	}
+	if in.NoticeLang != nil && *in.NoticeLang != "en" && *in.NoticeLang != "tr" {
+		return badRequest(errors.New("notice language must be en or tr"))
+	}
+	// The server reads its port from server.json: change it there first, so the panel and the server agree (as
+	// saving server.json updates the panel's copy).
+	portChanged := in.Port != nil && *in.Port != sv.Port
+	if portChanged {
+		if err := app.SetConfigPort(sv.Dir, *in.Port); err != nil {
+			return badRequest(err)
+		}
+	}
 	if err := s.App.Store.UpdateServer(sv.ID, func(x *store.Server) error {
 		if in.Name != nil {
-			n := strings.TrimSpace(*in.Name)
-			if n == "" || len(n) > 60 {
-				return fail(400, "badName", "Name must be 1 to 60 characters.")
-			}
-			x.Name = n
+			x.Name = name
 		}
 		if in.Port != nil {
-			if *in.Port < 1 || *in.Port > 65535 {
-				return fail(400, "badPort", "Port must be between 1 and 65535.")
-			}
 			x.Port = *in.Port
 		}
 		if in.AutoStart != nil {
@@ -968,59 +1042,28 @@ func (s *Server) patchServer(w http.ResponseWriter, r *http.Request, u ctxUser) 
 			x.AutoRestart = *in.AutoRestart
 		}
 		if in.Restarts != nil {
-			if len(*in.Restarts) > 12 {
-				return fail(400, "tooMany", "At most 12 daily restarts.")
-			}
-			seen := map[string]bool{}
-			var list []string
-			for _, t := range *in.Restarts {
-				if !hmRe.MatchString(t) {
-					return fail(400, "badTime", "Restart times use 24-hour HH:MM.")
-				}
-				if !seen[t] {
-					seen[t] = true
-					list = append(list, t)
-				}
-			}
-			sort.Strings(list)
-			x.Restarts = list
+			x.Restarts = restarts
 		}
 		if in.GameUpdate != nil {
-			if *in.GameUpdate != "manual" && *in.GameUpdate != "restart" {
-				return badRequest(errors.New("unknown game update policy"))
-			}
 			x.GameUpdate = *in.GameUpdate
 		}
 		if in.NoticesOff != nil {
 			x.NoticesOff = *in.NoticesOff
 		}
 		if in.Warnings != nil {
-			seen := map[int]bool{}
-			list := []int{}
-			for _, m := range *in.Warnings {
-				if m < 1 || m > 60 {
-					return fail(400, "badWarning", "Restart warnings are 1 to 60 minutes before the restart.")
-				}
-				if !seen[m] {
-					seen[m] = true
-					list = append(list, m)
-				}
-			}
-			if len(list) > 5 {
-				return fail(400, "tooMany", "At most 5 restart warnings.")
-			}
-			sort.Sort(sort.Reverse(sort.IntSlice(list)))
-			x.RestartWarnings = list
+			x.RestartWarnings = warnings
 		}
 		if in.NoticeLang != nil {
-			if *in.NoticeLang != "en" && *in.NoticeLang != "tr" {
-				return badRequest(errors.New("notice language must be en or tr"))
-			}
 			x.NoticeLang = *in.NoticeLang
 		}
 		return nil
 	}); err != nil {
 		return err
+	}
+	if portChanged {
+		if st := s.App.Proc(sv.ID).Status().State; st != supervisor.Stopped && st != supervisor.Crashed {
+			s.App.Proc(sv.ID).Panelf("Port changed to %d in server.json; it applies from the next start", *in.Port)
+		}
 	}
 	s.App.Store.Audit(u.Username, "server.settings", sv.Name, nil)
 	return s.getServer(w, r, u)
@@ -1160,10 +1203,15 @@ func (s *Server) logFiles(w http.ResponseWriter, r *http.Request, _ ctxUser) err
 	if err != nil {
 		return err
 	}
-	entries, _ := os.ReadDir(s.App.Proc(sv.ID).LogDir())
+	dir := s.App.Proc(sv.ID).LogDir()
+	entries, _ := os.ReadDir(dir)
 	out := []map[string]any{}
 	for i := len(entries) - 1; i >= 0; i-- {
-		if info, err := entries[i].Info(); err == nil && strings.HasSuffix(info.Name(), ".log") {
+		if !strings.HasSuffix(entries[i].Name(), ".log") {
+			continue
+		}
+		// Stat, not the directory listing: Windows doesn't update the listed size of a file that is still open.
+		if info, err := os.Stat(filepath.Join(dir, entries[i].Name())); err == nil {
 			out = append(out, map[string]any{"name": info.Name(), "size": info.Size()})
 		}
 	}
@@ -1251,14 +1299,7 @@ func (s *Server) resourceAction(w http.ResponseWriter, r *http.Request, u ctxUse
 	}
 	p := s.App.Proc(sv.ID)
 	running := p.Status().State == supervisor.Running
-	name := folder
-	if list, err := resources.List(sv.Dir); err == nil {
-		for _, res := range list {
-			if res.Folder == folder && res.Name != "" {
-				name = res.Name
-			}
-		}
-	}
+	name := resourceName(sv.Dir, folder)
 	switch action {
 	case "enable":
 		if err := resources.SetEnabled(sv.Dir, folder, true); err != nil {
@@ -1290,15 +1331,30 @@ func (s *Server) resourceAction(w http.ResponseWriter, r *http.Request, u ctxUse
 	return nil
 }
 
+// resourceName is the name the server knows a resource by: its package.json name, else its folder.
+func resourceName(dir, folder string) string {
+	if list, err := resources.List(dir); err == nil {
+		for _, res := range list {
+			if res.Folder == folder && res.Name != "" {
+				return res.Name
+			}
+		}
+	}
+	return folder
+}
+
 func (s *Server) removeResource(w http.ResponseWriter, r *http.Request, u ctxUser) error {
 	sv, err := s.server(r)
 	if err != nil {
 		return err
 	}
 	folder := r.PathValue("folder")
+	if !resources.ValidFolder(folder) {
+		return errNotFound
+	}
 	p := s.App.Proc(sv.ID)
 	if p.Status().State == supervisor.Running {
-		_ = p.Send("stop " + folder)
+		_ = p.Send("stop " + resourceName(sv.Dir, folder))
 	}
 	dst, err := resources.Remove(sv.Dir, folder)
 	if err != nil {
@@ -1781,6 +1837,11 @@ func (s *Server) BridgeHandler() http.Handler {
 			return
 		}
 		notices, err := s.App.BridgePoll(r.Context(), key)
+		if errors.Is(err, app.ErrNoticesOff) {
+			// Not a bad key: the bridge stops asking quietly instead of complaining every minute.
+			http.Error(w, "notices are off", http.StatusGone)
+			return
+		}
 		if err != nil {
 			if r.Context().Err() == nil {
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -1900,7 +1961,7 @@ func (s *Server) saveWebhook(w http.ResponseWriter, r *http.Request, u ctxUser) 
 	}
 	id := r.PathValue("wid")
 	in.Name = strings.TrimSpace(in.Name)
-	if in.Name == "" || len(in.Name) > 60 {
+	if in.Name == "" || utf8.RuneCountInString(in.Name) > 60 {
 		return fail(400, "badName", "Name must be 1 to 60 characters.")
 	}
 	if in.Lang != "tr" {

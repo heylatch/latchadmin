@@ -176,8 +176,8 @@ func (a *App) BuildReport() latch.Report {
 			servers = append(servers, sv.Clone())
 		}
 	})
-	if len(r.Name) > 60 {
-		r.Name = r.Name[:60]
+	if name := []rune(r.Name); len(name) > 60 {
+		r.Name = string(name[:60])
 	}
 	r.Servers = []latch.ReportServer{}
 	for _, sv := range servers {
@@ -223,11 +223,16 @@ func (a *App) report(ctx context.Context) {
 		return
 	}
 	raw, _ := json.Marshal(r)
+	check := false
 	_ = a.Store.Update(func(st *store.State) error {
 		st.Latch.LastReportAt, st.Latch.LastReport = time.Now().UTC(), raw
+		check = st.Settings.CheckLatch
 		return nil
 	})
-	a.setManifest(m)
+	// With the Latch version check off, versions come from MafiaHub and GitHub only.
+	if check {
+		a.setManifest(m)
+	}
 }
 
 // ---------- Scripts ----------
@@ -325,8 +330,7 @@ func (a *App) InstallScript(ctx context.Context, serverID, scriptID, user string
 
 // resourceName is the name the server knows a resource by: its package.json name, else the folder.
 func resourceName(dir, folder string) string {
-	for id, r := range latch.Installed(dir) {
-		_ = id
+	for _, r := range latch.Installed(dir) {
 		if r.Folder == folder && r.Name != "" {
 			return r.Name
 		}

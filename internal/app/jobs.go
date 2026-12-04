@@ -2,6 +2,10 @@ package app
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"log"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -38,15 +42,22 @@ func (j *Job) Snapshot() Job {
 }
 
 type Jobs struct {
-	mu   sync.Mutex
-	jobs map[string]*Job
+	mu     sync.Mutex
+	jobs   map[string]*Job
+	closed bool // the panel is shutting down or installing its own update
 }
+
+var errClosing = errors.New("LatchAdmin is shutting down or installing an update; try again when it's back")
 
 func newJobs() *Jobs { return &Jobs{jobs: map[string]*Job{}} }
 
 // Start runs fn in the background. Only one job per server at a time.
 func (js *Jobs) Start(kind, serverID string, fn func(ctx context.Context, j *Job) (any, error)) (*Job, error) {
 	js.mu.Lock()
+	if js.closed {
+		js.mu.Unlock()
+		return nil, errClosing
+	}
 	for id, j := range js.jobs {
 		s := j.Snapshot()
 		if s.Finished && time.Since(s.Started) > time.Hour {
@@ -62,7 +73,18 @@ func (js *Jobs) Start(kind, serverID string, fn func(ctx context.Context, j *Job
 	js.jobs[j.ID] = j
 	js.mu.Unlock()
 	go func() {
-		res, err := fn(context.Background(), j)
+		var res any
+		var err error
+		func() {
+			// A bug in one job must not take the whole panel (and every game server) down with it.
+			defer func() {
+				if r := recover(); r != nil {
+					log.Printf("job %s (%s) panicked: %v\n%s", j.ID, kind, r, debug.Stack())
+					err = fmt.Errorf("the %s job failed unexpectedly: %v", kind, r)
+				}
+			}()
+			res, err = fn(context.Background(), j)
+		}()
 		j.mu.Lock()
 		j.Finished, j.Result = true, res
 		if err != nil {
@@ -78,6 +100,26 @@ func (js *Jobs) Get(id string) (*Job, bool) {
 	defer js.mu.Unlock()
 	j, ok := js.jobs[id]
 	return j, ok
+}
+
+// setServer ties a job to the server it created (an install, once the server is added).
+func (j *Job) setServer(id string) {
+	j.mu.Lock()
+	j.ServerID = id
+	j.mu.Unlock()
+}
+
+// close refuses new jobs; reopen allows them again.
+func (js *Jobs) close() {
+	js.mu.Lock()
+	js.closed = true
+	js.mu.Unlock()
+}
+
+func (js *Jobs) reopen() {
+	js.mu.Lock()
+	js.closed = false
+	js.mu.Unlock()
 }
 
 // Busy reports whether any job is still running.

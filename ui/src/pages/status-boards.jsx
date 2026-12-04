@@ -406,7 +406,8 @@ function BoardCard({ board, servers, onEdit, onDelete, onChanged }) {
 
 export function StatusBoards({ servers }) {
   const { t } = useTranslation()
-  const query = useApi(api.boards)
+  // Polled, so "last update" and delivery errors stay current.
+  const query = useApi(api.boards, [], { poll: 60000 })
   const [dialog, setDialog] = useState(null)
   const [removing, setRemoving] = useState(null)
   return (

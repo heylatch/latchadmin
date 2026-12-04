@@ -5,39 +5,56 @@ import { ArrowUpCircleIcon, FolderInputIcon, PlayIcon, PlusIcon, RotateCwIcon, S
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardAction, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
-import { EmptyState, PageHeader, Query, StateBadge } from "@/components/common"
+import { ConfirmButton, EmptyState, PageHeader, Query, StateBadge } from "@/components/common"
 import { api } from "@/lib/api"
 import { formatBytes, formatDuration } from "@/lib/format"
-import { useCan } from "@/lib/session"
+import { useCan, useSession } from "@/lib/session"
+import { newer } from "@/lib/version"
 
 export function ServerControls({ server, onChange, size = "sm" }) {
   const { t } = useTranslation()
   const can = useCan()
   if (!can("server.control")) return null
   const state = server.status.state
-  const run = async (action) => {
-    try {
-      await api.serverAction(server.id, action)
-      toast.success(t(`server.toast.${action}`, { name: server.name }))
-      onChange?.()
-    } catch (err) {
-      toast.error(err.message)
-    }
+  const act = async (action) => {
+    await api.serverAction(server.id, action)
+    toast.success(t(`server.toast.${action}`, { name: server.name }))
+    onChange?.()
   }
+  const run = (action) => act(action).catch((err) => toast.error(err.message))
   const busy = state === "stopping" || state === "updating" || Boolean(server.job)
-  if (state === "running" || state === "starting")
+  if (state === "running" || state === "starting") {
+    // Stopping or restarting a server people play on disconnects them: ask first (not while it's still starting).
+    const players = server.status.players ?? 0
+    const who = players > 0 ? t("server.playersKicked", { count: players }) : t("server.nobodyOnline")
+    const button = (action, Icon, label) =>
+      state === "running" ? (
+        <ConfirmButton
+          variant="outline"
+          size={size}
+          disabled={busy}
+          title={t(`server.${action}Title`, { name: server.name })}
+          description={who}
+          confirmLabel={label}
+          destructive={action === "stop" && players > 0}
+          onConfirm={() => act(action)}
+        >
+          <Icon aria-hidden="true" />
+          {label}
+        </ConfirmButton>
+      ) : (
+        <Button variant="outline" size={size} disabled={busy} onClick={() => run(action)}>
+          <Icon aria-hidden="true" />
+          {label}
+        </Button>
+      )
     return (
       <>
-        <Button variant="outline" size={size} disabled={busy} onClick={() => run("restart")}>
-          <RotateCwIcon aria-hidden="true" />
-          {t("server.restart")}
-        </Button>
-        <Button variant="outline" size={size} disabled={busy} onClick={() => run("stop")}>
-          <SquareIcon aria-hidden="true" />
-          {t("server.stop")}
-        </Button>
+        {button("restart", RotateCwIcon, t("server.restart"))}
+        {button("stop", SquareIcon, t("server.stop"))}
       </>
     )
+  }
   return (
     <Button size={size} disabled={busy} onClick={() => run("start")}>
       <PlayIcon aria-hidden="true" />
@@ -60,7 +77,8 @@ function ServerCard({ server, onChange }) {
   const s = server.status
   const up = s.state === "running" || s.state === "starting"
   const latest = server.update?.latest
-  const outdated = latest && server.version && latest !== server.version
+  const outdated = latest && server.version && newer(latest, server.version)
+  const max = s.maxPlayers || s.health?.maxPlayers
   return (
     <Card className="gap-4">
       <CardHeader>
@@ -81,7 +99,7 @@ function ServerCard({ server, onChange }) {
           <Stat label={t("server.uptime")} value={up ? formatDuration(s.startedAt) : "—"} />
           <Stat label="CPU" value={up && s.cpu != null ? `${Math.round(s.cpu)}%` : "—"} />
           <Stat label={t("server.memory")} value={up && s.memBytes ? formatBytes(s.memBytes) : "—"} />
-          <Stat label={t("server.players")} value={up && s.players != null ? `${s.players}/${s.maxPlayers || "?"}` : "—"} />
+          <Stat label={t("server.players")} value={up && s.players != null ? `${s.players}/${max || "?"}` : "—"} />
         </dl>
         {server.update?.urgent ? (
           <Badge variant="destructive" className="gap-1">
@@ -103,6 +121,38 @@ function ServerCard({ server, onChange }) {
         </Button>
       </CardFooter>
     </Card>
+  )
+}
+
+// NoServers: the empty list. Someone limited to some servers may simply not have been given any yet.
+export function NoServers({ text }) {
+  const { t } = useTranslation()
+  const can = useCan()
+  const { user } = useSession()
+  const all = Boolean(user?.allServers)
+  return (
+    <EmptyState
+      icon={ServerIcon}
+      title={t(all ? "overview.emptyTitle" : "overview.noAccessTitle")}
+      description={!all ? t("overview.noAccessText") : can("server.add") ? (text ?? t("overview.emptyText")) : t("overview.emptyViewer")}
+    >
+      {can("server.add") && (
+        <Button asChild>
+          <Link to="/servers/new?mode=install">
+            <PlusIcon aria-hidden="true" />
+            {t("add.installTitle")}
+          </Link>
+        </Button>
+      )}
+      {can("all") && (
+        <Button variant="outline" asChild>
+          <Link to="/servers/new?mode=import">
+            <FolderInputIcon aria-hidden="true" />
+            {t("add.importTitle")}
+          </Link>
+        </Button>
+      )}
+    </EmptyState>
   )
 }
 
@@ -135,24 +185,7 @@ export default function OverviewPage() {
               ))}
             </div>
           ) : (
-            <EmptyState icon={ServerIcon} title={t("overview.emptyTitle")} description={t(can("server.add") ? "overview.emptyText" : "overview.emptyViewer")}>
-              {can("server.add") && (
-                <>
-                  <Button asChild>
-                    <Link to="/servers/new?mode=install">
-                      <PlusIcon aria-hidden="true" />
-                      {t("add.installTitle")}
-                    </Link>
-                  </Button>
-                  <Button variant="outline" asChild>
-                    <Link to="/servers/new?mode=import">
-                      <FolderInputIcon aria-hidden="true" />
-                      {t("add.importTitle")}
-                    </Link>
-                  </Button>
-                </>
-              )}
-            </EmptyState>
+            <NoServers />
           )
         }
       </Query>

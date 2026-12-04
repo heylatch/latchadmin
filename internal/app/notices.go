@@ -35,6 +35,34 @@ type noticeHub struct {
 	queue map[string][]queuedNotice
 	wake  map[string]chan struct{}
 	seen  map[string]time.Time
+	// armed: the server's current run has the bridge (installed and given a key at start, and not told since
+	// that notices are off).
+	armed map[string]bool
+}
+
+func (h *noticeHub) setArmed(id string, on bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.armed == nil {
+		h.armed = map[string]bool{}
+	}
+	h.armed[id] = on
+}
+
+func (h *noticeHub) isArmed(id string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.armed[id]
+}
+
+// forget drops what is kept for a server removed from the panel.
+func (h *noticeHub) forget(id string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.queue, id)
+	delete(h.wake, id)
+	delete(h.seen, id)
+	delete(h.armed, id)
 }
 
 func (h *noticeHub) wakeChan(id string) chan struct{} {
@@ -95,19 +123,27 @@ func (a *App) NoticesConnected(id string) bool {
 	return time.Since(a.notices.seen[id]) < 45*time.Second
 }
 
+// ErrNoticesOff answers a bridge whose server had notices turned off while it ran: it stops asking until the
+// server's next start (which removes it).
+var ErrNoticesOff = errors.New("in-game notices are off for this server")
+
 // BridgePoll answers the bridge resource: it waits up to 25 seconds for notices for the server whose key this is.
 func (a *App) BridgePoll(ctx context.Context, key string) ([]bridge.Notice, error) {
-	id := ""
+	id, off := "", false
 	for _, sv := range a.Store.Servers() {
-		if sv.BridgeKey == "" || sv.NoticesOff {
+		if sv.BridgeKey == "" {
 			continue
 		}
 		if want := secret.MustOpen(sv.BridgeKey); want != "" && subtle.ConstantTimeCompare([]byte(want), []byte(key)) == 1 {
-			id = sv.ID
+			id, off = sv.ID, sv.NoticesOff
 		}
 	}
 	if id == "" {
 		return nil, errors.New("unknown key")
+	}
+	if off {
+		a.notices.setArmed(id, false) // the bridge stops asking: turning notices on again needs a restart
+		return nil, ErrNoticesOff
 	}
 	mark := func() {
 		a.notices.mu.Lock()
@@ -140,6 +176,7 @@ func (a *App) BridgePoll(ctx context.Context, key string) ([]bridge.Notice, erro
 // that tell the bridge where to ask and with which key.
 func (a *App) prepareBridge(sv store.Server) []string {
 	p := a.Proc(sv.ID)
+	a.notices.setArmed(sv.ID, false)
 	if sv.NoticesOff || a.BridgeURL == "" {
 		if err := bridge.Remove(sv.Dir); err != nil && !errors.Is(err, bridge.ErrNotOurs) {
 			p.Panelf("Couldn't remove the latchadmin resource: %v", err)
@@ -163,6 +200,7 @@ func (a *App) prepareBridge(sv store.Server) []string {
 	} else if changed {
 		p.Panelf("Installed the latchadmin resource %s (in-game announcements and restart warnings)", bridge.Version())
 	}
+	a.notices.setArmed(sv.ID, true)
 	return []string{"LATCHADMIN_BRIDGE_URL=" + a.BridgeURL, "LATCHADMIN_BRIDGE_TOKEN=" + key}
 }
 
@@ -178,6 +216,10 @@ func (a *App) Announce(id, title, text, author string) (bool, error) {
 	}
 	if a.Proc(id).Status().State != supervisor.Running {
 		return false, errors.New("the server isn't running")
+	}
+	if !a.notices.isArmed(id) {
+		// Started with notices off (or they were turned off while it ran): nothing in the game would show it.
+		return false, errors.New("in-game notices start with the server's next start; restart it to use them")
 	}
 	title, text = clean(title, 80), clean(text, 400)
 	if title == "" && text == "" {
@@ -212,18 +254,21 @@ func newNoticeID() string {
 	return hex.EncodeToString(b)
 }
 
-// warned remembers sent restart warnings ("<server>|<restart time>|<minutes>"), so each goes out once.
+// warned remembers sent restart warnings ("<server>|<restart time>|<minutes>"), so each goes out once. Guarded by
+// schedMu.
 var warned = map[string]time.Time{}
 
 // warnRestarts sends restart warnings for scheduled restarts coming up. Called by the scheduler every 30 seconds.
 func (a *App) warnRestarts(now time.Time) {
+	schedMu.Lock()
+	defer schedMu.Unlock()
 	for k, at := range warned {
 		if now.Sub(at) > 2*time.Hour {
 			delete(warned, k)
 		}
 	}
 	for _, sv := range a.Store.Servers() {
-		if sv.NoticesOff || len(sv.Restarts) == 0 || a.Proc(sv.ID).Status().State != supervisor.Running {
+		if sv.NoticesOff || len(sv.Restarts) == 0 || a.Proc(sv.ID).Status().State != supervisor.Running || !a.notices.isArmed(sv.ID) {
 			continue
 		}
 		mins := sv.RestartWarnings

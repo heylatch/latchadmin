@@ -12,6 +12,7 @@ import { api } from "@/lib/api"
 import { formatBytes, formatDuration } from "@/lib/format"
 import { useCan } from "@/lib/session"
 import { cn } from "@/lib/utils"
+import { newer } from "@/lib/version"
 import { ServerControls } from "@/pages/overview"
 import ConfigTab from "@/pages/server/config"
 import ConsoleTab from "@/pages/server/console"
@@ -49,7 +50,7 @@ function StatusStrip({ server }) {
   const s = server.status
   const up = s.state === "running" || s.state === "starting" || s.state === "stopping"
   const latest = server.update?.latest
-  const outdated = latest && server.version && latest !== server.version
+  const outdated = latest && server.version && newer(latest, server.version)
   const players = s.players
   const max = s.maxPlayers || s.health?.maxPlayers
   return (
@@ -129,7 +130,7 @@ export default function ServerPage() {
             </div>
           </div>
           <StatusStrip server={server} />
-          {!server.tokenSet && can("config.view") && (
+          {!server.tokenSet && can("config.edit") && (
             <Alert>
               <TriangleAlertIcon aria-hidden="true" />
               <AlertTitle>{t("token.bannerTitle")}</AlertTitle>
@@ -150,7 +151,7 @@ export default function ServerPage() {
               ))}
             </TabsList>
           </Tabs>
-          <current.el server={server} reload={reload} />
+          <current.el key={id} server={server} reload={reload} />
         </div>
       )}
     </Query>

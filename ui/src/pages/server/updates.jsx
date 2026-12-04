@@ -1,46 +1,37 @@
-import { useEffect, useState } from "react"
 import { Link } from "react-router"
 import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
 import { ArrowUpCircleIcon, CheckCircle2Icon, SirenIcon } from "lucide-react"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
-import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
 import { Progress } from "@/components/ui/progress"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { ConfirmButton, Query } from "@/components/common"
+import { ConfirmButton, JobLost, Query } from "@/components/common"
 import { useApi } from "@/hooks/use-api"
+import { useJob } from "@/hooks/use-job"
 import { api } from "@/lib/api"
 import { useCan } from "@/lib/session"
-import { FoundationsCard } from "@/pages/server/foundations"
 import { formatBytes, formatDateTime } from "@/lib/format"
+import { newer } from "@/lib/version"
 
 export default function UpdatesTab({ server, reload }) {
   const { t } = useTranslation()
   const can = useCan()
   const backups = useApi(() => api.backups(server.id), [server.id])
-  const [job, setJob] = useState(server.job ?? null)
   const latest = server.update?.latest
   const urgent = server.update?.urgent
-  const outdated = latest && server.version && latest !== server.version
+  const outdated = latest && server.version && newer(latest, server.version)
   const running = server.status.state === "running" || server.status.state === "starting"
   const stopped = server.status.state === "stopped" || server.status.state === "crashed"
-
-  useEffect(() => {
-    if (!job || job.finished) return
-    const timer = setTimeout(async () => {
-      const next = await api.job(job.id).catch(() => null)
-      if (next) setJob(next)
-      if (next?.finished) {
-        reload()
-        backups.reload()
-        if (next.error) toast.error(next.error)
-        else toast.success(t("updates.done", { version: next.result?.version }))
-      }
-    }, 1000)
-    return () => clearTimeout(timer)
-  }, [job, reload, backups, t])
+  // Follows updates started here, by the scheduler or by someone else (server.job), never other kinds of job.
+  const { job, busy, lost, start } = useJob(server.job?.kind === "gameUpdate" ? server.job : null, (done) => {
+    reload()
+    backups.reload()
+    if (done.error) toast.error(done.error)
+    else toast.success(t("updates.done", { version: done.result?.version }))
+  })
+  const canPolicy = can("server.settings")
 
   async function setPolicy(v) {
     try {
@@ -51,7 +42,6 @@ export default function UpdatesTab({ server, reload }) {
     }
   }
 
-  const busy = job && !job.finished
   const pct = job?.total ? Math.round((job.done / job.total) * 100) : 0
   return (
     <div className="space-y-6">
@@ -91,6 +81,7 @@ export default function UpdatesTab({ server, reload }) {
           ) : !server.version ? (
             <p className="text-sm text-muted-foreground">{t("updates.unknownVersion")}</p>
           ) : null}
+          {lost && <JobLost />}
           {busy && (
             <div className="space-y-2" aria-live="polite">
               <Progress value={job.stage === "download" ? pct : 100} />
@@ -101,9 +92,9 @@ export default function UpdatesTab({ server, reload }) {
           )}
         </CardContent>
         <CardFooter className="flex-wrap justify-between gap-3">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <span className="text-sm text-muted-foreground">{t("updates.policy")}</span>
-            <Select value={server.gameUpdate || "manual"} onValueChange={setPolicy}>
+            <Select value={server.gameUpdate || "manual"} onValueChange={setPolicy} disabled={!canPolicy}>
               <SelectTrigger size="sm" className="w-64" aria-label={t("updates.policy")}>
                 <SelectValue />
               </SelectTrigger>
@@ -112,21 +103,21 @@ export default function UpdatesTab({ server, reload }) {
                 <SelectItem value="restart">{t("updates.policies.restart")}</SelectItem>
               </SelectContent>
             </Select>
+            {!canPolicy && <span className="text-xs text-muted-foreground">{t("updates.policyNoPerm")}</span>}
           </div>
           {latest && (outdated || !server.version) && (
             <ConfirmButton
-              disabled={busy}
+              disabled={busy || Boolean(server.job)}
               title={t("updates.confirmTitle", { version: latest })}
               description={t(running ? "updates.confirmRunning" : "updates.confirmStopped")}
               confirmLabel={t("updates.update")}
-              onConfirm={async () => setJob(await api.serverAction(server.id, "update", { Version: latest }))}
+              onConfirm={async () => start(await api.serverAction(server.id, "update", { Version: latest }))}
             >
               {t("updates.updateTo", { version: latest })}
             </ConfirmButton>
           )}
         </CardFooter>
       </Card>
-      {server.game === "arcane-mp" && can("resources.manage") && <FoundationsCard server={server} reload={reload} />}
       {server.gameUpdate === "restart" && !server.restarts?.length && (
         <p className="text-sm text-muted-foreground">
           {t("updates.needsSchedule")}{" "}

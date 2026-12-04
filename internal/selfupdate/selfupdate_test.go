@@ -4,6 +4,8 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -28,5 +30,41 @@ func TestCompare(t *testing.T) {
 		if got := Compare(c.a, c.b); got != c.want {
 			t.Errorf("Compare(%s,%s)=%d", c.a, c.b, got)
 		}
+	}
+}
+
+func TestCleanOldRemovesDownloads(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "latchadmin.exe")
+	keep := []string{"latchadmin.exe", "latchadmin.exe.newer", "other.exe.new-123"}
+	gone := []string{"latchadmin.exe.old", "latchadmin.exe.new", "latchadmin.exe.new-123", "latchadmin.exe.new-abc"}
+	for _, n := range append(append([]string{}, keep...), gone...) {
+		if err := os.WriteFile(filepath.Join(dir, n), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cleanOld(exe)
+	for _, n := range keep {
+		if _, err := os.Stat(filepath.Join(dir, n)); err != nil {
+			t.Errorf("%s was removed", n)
+		}
+	}
+	for _, n := range gone {
+		if _, err := os.Stat(filepath.Join(dir, n)); err == nil {
+			t.Errorf("%s was left", n)
+		}
+	}
+}
+
+func TestSwapRemovesTamperedDownload(t *testing.T) {
+	next := filepath.Join(t.TempDir(), "latchadmin.exe.new-1")
+	if err := os.WriteFile(next, []byte("changed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Swap(next, []byte("not the hash")); err == nil {
+		t.Fatal("a file with the wrong hash was swapped in")
+	}
+	if _, err := os.Stat(next); err == nil {
+		t.Fatal("the refused download was left on disk")
 	}
 }

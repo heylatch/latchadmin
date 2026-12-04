@@ -240,18 +240,6 @@ func (l *Limiter) prune(key string, now time.Time) []time.Time {
 	return h
 }
 
-// Blocked reports whether key has used up its tries, and for how long.
-func (l *Limiter) Blocked(key string) (bool, time.Duration) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	now := time.Now()
-	h := l.prune(key, now)
-	if len(h) >= l.max {
-		return true, l.window - now.Sub(h[0])
-	}
-	return false, 0
-}
-
 // Take counts an attempt and reports whether it may go ahead. Checking and counting happen under one lock, so a
 // burst of parallel requests can't all slip past the limit before the first failure is recorded. Call Refund when
 // the attempt succeeds.
@@ -278,19 +266,4 @@ func (l *Limiter) Refund(key string) {
 			l.hits[key] = h
 		}
 	}
-}
-
-// Fail records a failure.
-func (l *Limiter) Fail(key string) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	now := time.Now()
-	l.hits[key] = append(l.prune(key, now), now)
-}
-
-// Reset forgets key (after a success).
-func (l *Limiter) Reset(key string) {
-	l.mu.Lock()
-	delete(l.hits, key)
-	l.mu.Unlock()
 }

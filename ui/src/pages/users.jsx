@@ -301,21 +301,21 @@ export default function UsersPage() {
   const groups = useApi(api.permissions)
   const [dialog, setDialog] = useState(null)
   const [removing, setRemoving] = useState(null)
+  const [resetting, setResetting] = useState(null)
   const serverName = useMemo(() => Object.fromEntries((servers.data ?? []).map((s) => [s.id, s.name])), [servers.data])
   if (!can("panel.users")) return <Navigate to="/" replace />
 
-  // Someone without "all" can't change a user who has it (the server refuses too).
-  const editable = (u) => u.id !== me.id && (!u.permissions.includes("all") || me.permissions.includes("all"))
+  // Mirrors the server's rule: you may only change someone whose permissions and servers you hold yourself.
+  const canServer = (id) => me.allServers || me.servers?.includes(id)
+  const outranks = (u) =>
+    u.permissions.every((p) => hasPerm(me.permissions, p)) && (u.allServers || u.permissions.includes("all") ? Boolean(me.allServers) : (u.servers ?? []).every(canServer))
+  const editable = (u) => u.id !== me.id && outranks(u)
   const permCount = (u) => (u.permissions.includes("all") ? null : u.permissions.length)
 
   async function resetTotp(u) {
-    try {
-      await api.updateUser(u.id, { ResetTOTP: true })
-      toast.success(t("users.totpReset"))
-      users.reload()
-    } catch (err) {
-      toast.error(err.message)
-    }
+    await api.updateUser(u.id, { ResetTOTP: true })
+    toast.success(t("users.totpReset"))
+    users.reload()
   }
 
   return (
@@ -384,7 +384,7 @@ export default function UsersPage() {
                               <KeyRoundIcon aria-hidden="true" />
                               {t("users.setPassword")}
                             </DropdownMenuItem>
-                            {u.totp && <DropdownMenuItem onSelect={() => resetTotp(u)}>{t("users.resetTotp")}</DropdownMenuItem>}
+                            {u.totp && <DropdownMenuItem onSelect={() => setResetting(u)}>{t("users.resetTotp")}</DropdownMenuItem>}
                             <DropdownMenuSeparator />
                             <DropdownMenuItem variant="destructive" onSelect={() => setRemoving(u)}>
                               <Trash2Icon aria-hidden="true" />
@@ -405,6 +405,15 @@ export default function UsersPage() {
       {dialog && !dialog.reset && groups.data && (
         <UserDialog user={dialog.user} groups={groups.data} servers={servers.data ?? []} onClose={() => setDialog(null)} onSaved={users.reload} />
       )}
+      <ConfirmDialog
+        open={Boolean(resetting)}
+        onOpenChange={(o) => !o && setResetting(null)}
+        title={t("users.resetTotpTitle", { name: resetting?.username })}
+        description={t("users.resetTotpText")}
+        confirmLabel={t("users.resetTotp")}
+        destructive
+        onConfirm={() => resetTotp(resetting)}
+      />
       <ConfirmDialog
         open={Boolean(removing)}
         onOpenChange={(o) => !o && setRemoving(null)}

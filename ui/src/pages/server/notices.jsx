@@ -15,6 +15,8 @@ import { api } from "@/lib/api"
 import { useCan } from "@/lib/session"
 
 const CHOICES = [30, 15, 10, 5, 3, 1]
+// The panel keeps at most this many warnings per server.
+const MAX_WARNINGS = 5
 
 // NoticesCard: in-game announcements and restart warnings (the latchadmin resource) for one server.
 export function NoticesCard({ server, reload }) {
@@ -28,7 +30,8 @@ export function NoticesCard({ server, reload }) {
   const running = server.status.state === "running"
   const dirty = form.enabled !== n.enabled || form.lang !== (n.lang || "en") || [...form.warnings].sort().join() !== (n.warnings ?? []).map(String).sort().join()
   const editable = can("server.settings")
-  const status = !n.enabled ? null : !running ? { tone: "outline", text: t("notices.statusStopped") } : n.connected ? { tone: "success", text: t("notices.statusOn") } : { tone: "warning", text: t("notices.statusWaiting") }
+  const starting = server.status.state === "starting"
+  const status = !n.enabled ? null : starting ? { tone: "warning", text: t("notices.statusWaiting") } : !running ? { tone: "outline", text: t("notices.statusStopped") } : n.connected ? { tone: "success", text: t("notices.statusOn") } : { tone: "warning", text: t("notices.statusWaiting") }
 
   async function save(e) {
     e.preventDefault()
@@ -81,12 +84,18 @@ export function NoticesCard({ server, reload }) {
                 <FieldLabel>{t("notices.warnings")}</FieldLabel>
                 <ToggleGroup type="multiple" variant="outline" size="sm" value={form.warnings} onValueChange={(v) => set("warnings", v)} disabled={!editable} className="flex-wrap justify-start">
                   {CHOICES.map((m) => (
-                    <ToggleGroupItem key={m} value={String(m)} className="min-w-14 tabular-nums data-[state=on]:border-foreground data-[state=on]:bg-foreground data-[state=on]:text-background">
+                    <ToggleGroupItem
+                      key={m}
+                      value={String(m)}
+                      disabled={!form.warnings.includes(String(m)) && form.warnings.length >= MAX_WARNINGS}
+                      className="min-w-14 tabular-nums data-[state=on]:border-foreground data-[state=on]:bg-foreground data-[state=on]:text-background">
                       {t("notices.minutes", { count: m })}
                     </ToggleGroupItem>
                   ))}
                 </ToggleGroup>
-                <FieldDescription>{server.restarts?.length ? t("notices.warningsHelp", { times: server.restarts.join(", ") }) : t("notices.noRestarts")}</FieldDescription>
+                <FieldDescription>
+                  {server.restarts?.length ? t("notices.warningsHelp", { times: server.restarts.join(", ") }) : t("notices.noRestarts")} {t("notices.warningsMax", { max: MAX_WARNINGS })}
+                </FieldDescription>
               </Field>
               <Field>
                 <FieldLabel htmlFor="nt-lang">{t("notices.lang")}</FieldLabel>

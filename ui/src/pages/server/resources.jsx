@@ -1,7 +1,7 @@
 import { useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
-import { BoxIcon, EllipsisIcon, LockIcon, PlayIcon, PowerIcon, PowerOffIcon, RotateCwIcon, SquareIcon, Trash2Icon, UploadIcon } from "lucide-react"
+import { BoxIcon, EllipsisIcon, LockIcon, PlayIcon, PowerIcon, PowerOffIcon, RotateCwIcon, SearchIcon, SquareIcon, Trash2Icon, UploadIcon } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
@@ -12,8 +12,9 @@ import { ConfirmDialog, EmptyState, Query } from "@/components/common"
 import { useApi } from "@/hooks/use-api"
 import { api } from "@/lib/api"
 import { useCan } from "@/lib/session"
+import { FoundationsCard } from "@/pages/server/foundations"
 
-export default function ResourcesTab({ server }) {
+export default function ResourcesTab({ server, reload }) {
   const { t } = useTranslation()
   const can = useCan()
   const query = useApi(() => api.resources(server.id), [server.id], { poll: 15000 })
@@ -40,7 +41,8 @@ export default function ResourcesTab({ server }) {
     setUploading(true)
     try {
       const res = await api.uploadResource(server.id, f)
-      toast.success(t("resources.uploaded", { name: res.folder }))
+      // An upload isn't loaded by the running server: it starts with the next (re)start.
+      toast.success(t(running ? "resources.uploadedLive" : "resources.uploaded", { name: res.folder }))
       query.reload()
     } catch (err) {
       toast.error(err.message)
@@ -51,6 +53,7 @@ export default function ResourcesTab({ server }) {
 
   return (
     <div className="space-y-4">
+      {server.game === "arcane-mp" && can("resources.manage") && <FoundationsCard server={server} reload={reload} />}
       <div className="flex flex-wrap items-center gap-3">
         <Input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder={t("resources.search")} className="h-8 max-w-xs" aria-label={t("resources.search")} />
         <p className="text-sm text-muted-foreground">{t(running ? "resources.liveHint" : "resources.offHint")}</p>
@@ -69,6 +72,14 @@ export default function ResourcesTab({ server }) {
           const f = filter.toLowerCase()
           const rows = list.filter((r) => !f || r.folder.toLowerCase().includes(f) || (r.name ?? "").toLowerCase().includes(f))
           if (!list.length) return <EmptyState icon={BoxIcon} title={t("resources.emptyTitle")} description={t("resources.emptyText")} />
+          if (!rows.length)
+            return (
+              <EmptyState icon={SearchIcon} title={t("resources.noMatch", { query: filter })}>
+                <Button variant="outline" size="sm" onClick={() => setFilter("")}>
+                  {t("resources.clearSearch")}
+                </Button>
+              </EmptyState>
+            )
           return (
             <div className="rounded-xl border">
               <Table>

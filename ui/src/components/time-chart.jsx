@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next"
 import { Area, AreaChart, CartesianGrid, Line, LineChart, XAxis, YAxis } from "recharts"
 import { ChartContainer, ChartLegend, ChartLegendContent, ChartTooltip, ChartTooltipContent } from "@/components/ui/chart"
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { locale } from "@/lib/format"
 import { cn } from "@/lib/utils"
 
 // Fixed categorical order: a server keeps its color (by its position in the panel), whatever is filtered.
@@ -12,11 +13,11 @@ export const RANGES = ["1h", "6h", "24h", "7d"]
 
 function tickTime(t, range) {
   const d = new Date(t * 1000)
-  if (range === "7d") return d.toLocaleDateString(undefined, { weekday: "short", day: "numeric" })
-  return d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })
+  if (range === "7d") return d.toLocaleDateString(locale(), { weekday: "short", day: "numeric" })
+  return d.toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" })
 }
 
-const fullTime = (t) => new Date(t * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })
+const fullTime = (t) => new Date(t * 1000).toLocaleString(locale(), { dateStyle: "medium", timeStyle: "short" })
 
 // TimeChart draws one measure over time. One series: a soft area, no legend (the title names it).
 // Several: lines with a legend. Missing values are gaps (server stopped), never zero.
