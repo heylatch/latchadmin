@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
-import { ArrowUpRightIcon, CircleAlertIcon, DatabaseIcon, DownloadIcon, LayersIcon, PencilIcon } from "lucide-react"
+import { ArrowUpRightIcon, CircleAlertIcon, DatabaseIcon, DownloadIcon, LayersIcon, LinkIcon, PencilIcon } from "lucide-react"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -60,12 +60,20 @@ function DatabaseDialog({ server, onClose, onSaved }) {
   )
 }
 
+function olderThan(a, b) {
+  const x = a.split(".").map(Number)
+  const y = b.split(".").map(Number)
+  for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0)
+  return false
+}
+
 // FoundationsCard: HMP Foundations (github.com/arcane-mp/foundations) on an Arcane MP server, installed and
 // updated as one pack, and the database it needs.
 export function FoundationsCard({ server, reload }) {
   const { t } = useTranslation()
   const can = useCan()
-  const status = useApi(() => api.foundations(server.id), [server.id])
+  // Polled, because the folder can change outside the panel (a git pull in a linked checkout).
+  const status = useApi(() => api.foundations(server.id), [server.id], { poll: 30000 })
   const [job, setJob] = useState(null)
   const [dialog, setDialog] = useState(false)
   const s = status.data
@@ -94,7 +102,9 @@ export function FoundationsCard({ server, reload }) {
     }
   }
 
-  const outdated = s?.installed && s?.latest && s.installed !== s.latest
+  // Only an older install is outdated: a checkout can be ahead of the latest release.
+  const outdated = s?.installed && s?.latest && olderThan(s.installed, s.latest)
+  const linked = s?.linked?.length > 0
   const running = server.status.state === "running" || server.status.state === "starting"
   return (
     <Card>
@@ -125,10 +135,10 @@ export function FoundationsCard({ server, reload }) {
                   {!s.installed ? t("found.notInstalled") : outdated ? t("found.available", { version: s.latest }) : t("found.upToDate", { version: s.installed })}
                 </p>
                 <p className="text-sm text-muted-foreground">
-                  {s.error ? t("found.checkFailed") : !s.installed ? t("found.installHelp", { version: s.latest }) : outdated ? t("found.updateHelp") : t("found.latestHelp")}
+                  {s.error ? t("found.checkFailed") : linked ? t("found.linkedHelp") : !s.installed ? t("found.installHelp", { version: s.latest }) : outdated ? t("found.updateHelp") : t("found.latestHelp")}
                 </p>
               </div>
-              {can("resources.manage") && (!s.installed || outdated) && (
+              {can("resources.manage") && !linked && (!s.installed || outdated) && (
                 <Button onClick={install} disabled={busy || !s.latest}>
                   {busy ? <Spinner /> : <DownloadIcon aria-hidden="true" />}
                   {s.installed ? t("found.update") : t("found.install")}
@@ -136,6 +146,16 @@ export function FoundationsCard({ server, reload }) {
               )}
             </div>
             {busy && <p className="text-sm text-muted-foreground" aria-live="polite">{t(`found.stage.${job.stage}`, { defaultValue: t("found.working") })}{running ? ` ${t("found.restarts")}` : ""}</p>}
+
+            {linked && (
+              <Alert>
+                <LinkIcon aria-hidden="true" />
+                <AlertTitle>{t("found.linkedTitle")}</AlertTitle>
+                <AlertDescription>
+                  <p className="[overflow-wrap:anywhere]">{t("found.linkedText", { count: s.linked.length, folder: s.linkedTo || "…" })}</p>
+                </AlertDescription>
+              </Alert>
+            )}
 
             {s.conflicts.length > 0 && (
               <Alert>
