@@ -91,6 +91,40 @@ func Installed(serverDir string) string {
 	return p.Version
 }
 
+// Linked lists the hmp-* resource folders that are links (symlinks or junctions) to another folder, and where the
+// first one points. That's a development setup where resources/ points into a Foundations checkout; LatchAdmin
+// doesn't replace those, the checkout is updated with git.
+func Linked(serverDir string) (names []string, target string) {
+	dir := filepath.Join(serverDir, "resources")
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name(), "hmp-") {
+			continue
+		}
+		p := filepath.Join(dir, e.Name())
+		info, err := os.Lstat(p)
+		if err != nil || !archive.IsLink(info) {
+			continue
+		}
+		names = append(names, e.Name())
+		if target == "" {
+			if t, err := os.Readlink(p); err == nil {
+				target = filepath.Dir(t)
+			}
+		}
+	}
+	return names, target
+}
+
+// LinkedError is what an update says when resources are links.
+func LinkedError(names []string, target string) error {
+	where := "another folder"
+	if target != "" {
+		where = target
+	}
+	return fmt.Errorf("%d Foundations resources in this server are links to %s (a Foundations checkout). Update that checkout with git; LatchAdmin doesn't replace linked folders", len(names), where)
+}
+
 // overlap lists resources that must not run next to Foundations (from its INSTALL.md).
 var overlap = []string{"hmp-discord", "charselect", "interactables", "breakables", "roles", "house", "housepoints",
 	"audio", "blips", "doors", "emotes", "spells", "progression", "spellupgrades", "duels", "pvp", "blips-dev"}
@@ -148,6 +182,11 @@ func Install(ctx context.Context, serverDir string, rel Release, progress func(s
 	}
 	if err := checkPackage(zr, rel.Version); err != nil {
 		return res, err
+	}
+
+	// Checked before anything moves, so a linked folder halfway through can't leave a mixed install.
+	if names, target := Linked(serverDir); len(names) > 0 {
+		return res, LinkedError(names, target)
 	}
 
 	progress("install")

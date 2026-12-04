@@ -148,6 +148,8 @@ type FoundationsStatus struct {
 	URL       string        `json:"url"`
 	Error     string        `json:"error,omitempty"`
 	Conflicts []string      `json:"conflicts"`
+	Linked    []string      `json:"linked"`   // hmp-* folders that are links into a checkout (not updated here)
+	LinkedTo  string        `json:"linkedTo"` // where the first one points
 	Database  *DatabaseInfo `json:"database"`
 }
 
@@ -159,6 +161,10 @@ func (a *App) FoundationsStatus(ctx context.Context, id string) (FoundationsStat
 	st := FoundationsStatus{Installed: foundations.Installed(sv.Dir), Conflicts: foundations.Conflicts(sv.Dir), Database: databaseInfo(sv)}
 	if st.Conflicts == nil {
 		st.Conflicts = []string{}
+	}
+	st.Linked, st.LinkedTo = foundations.Linked(sv.Dir)
+	if st.Linked == nil {
+		st.Linked = []string{}
 	}
 	if rel, err := latestFoundations(ctx); err != nil {
 		st.Error = err.Error()
@@ -177,6 +183,10 @@ func (a *App) InstallFoundations(id, user string) (*Job, error) {
 	}
 	if sv.Game != foundations.Game {
 		return nil, errors.New("Foundations is for Arcane MP servers")
+	}
+	// Refused before the server is stopped, not after.
+	if names, target := foundations.Linked(sv.Dir); len(names) > 0 {
+		return nil, foundations.LinkedError(names, target)
 	}
 	return a.Jobs.Start("foundations", id, func(ctx context.Context, j *Job) (any, error) {
 		j.Set("check", 0, 0)
