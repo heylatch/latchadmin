@@ -50,6 +50,7 @@ const (
 	ScriptManual  = "manual"  // only when someone clicks Update
 	ScriptRestart = "restart" // install new versions; they take effect at the next server restart
 	ScriptNow     = "now"     // install and restart the resource right away
+	ScriptEmpty   = "empty"   // install; restart the resource once the server is empty
 )
 
 type Server struct {
@@ -63,9 +64,25 @@ type Server struct {
 	Env     []EnvVar  `json:"env"`
 	Created time.Time `json:"createdAt"`
 
-	AutoStart   bool     `json:"autoStart"`   // start with the panel
-	AutoRestart bool     `json:"autoRestart"` // restart after a crash
-	Restarts    []string `json:"restarts"`    // daily restarts, "HH:MM" local time
+	AutoStart   bool `json:"autoStart"`   // start with the panel
+	AutoRestart bool `json:"autoRestart"` // restart after a crash
+	// CrashLimit crashes within CrashWindow minutes stop crash restarts (0 = the defaults, 5 in 15).
+	CrashLimit  int       `json:"crashLimit,omitempty"`
+	CrashWindow int       `json:"crashWindow,omitempty"`
+	Restarts    []Restart `json:"restarts"` // daily restarts
+	// RestartOnce is a one-off restart; it's removed once its time passes.
+	RestartOnce time.Time `json:"restartOnce,omitzero"`
+	// SkipRestart is the scheduled restart (its exact time) that won't run; it's removed once that time passes.
+	SkipRestart time.Time `json:"skipRestart,omitzero"`
+	// RestartMinUptime skips a scheduled restart when the server started less than this many hours before it
+	// (0 = off), so a server just started by hand or after a crash isn't restarted again right away.
+	RestartMinUptime int `json:"restartMinUptime,omitempty"`
+	// RestartWhenEmpty holds a daily restart until the server is empty, for up to EmptyWait hours; then it runs
+	// with the usual warnings.
+	RestartWhenEmpty bool `json:"restartWhenEmpty,omitempty"`
+	// EmptyWait is how many hours anything waits for this server to empty (0 = DefaultEmptyWait): daily restarts
+	// with RestartWhenEmpty, and game and script updates set to apply when it's empty.
+	EmptyWait int `json:"emptyWait,omitempty"`
 	// In-game notices (the latchadmin bridge resource). NoticesOff turns them off; RestartWarnings are minutes
 	// before a scheduled restart (nil = 10, 5 and 1); NoticeLang is the language of the panel's own notice texts.
 	NoticesOff      bool   `json:"noticesOff,omitempty"`
@@ -77,8 +94,56 @@ type Server struct {
 	WasRunning bool `json:"wasRunning"`
 
 	ScriptPolicy map[string]string `json:"scriptPolicy"` // Latch script id → policy
-	// GameUpdate: "manual" or "restart" (install a new game version at the next scheduled restart).
+	// GameUpdate: "manual", "restart" (install a new game version at the next scheduled restart) or "empty"
+	// (install it once the server is empty, or right away when it's stopped).
 	GameUpdate string `json:"gameUpdate"`
+}
+
+// Restart is a daily restart time, local time. Days limits it to some weekdays (0 = Sunday … 6 = Saturday); empty
+// means every day.
+type Restart struct {
+	At   string `json:"at"` // "HH:MM"
+	Days []int  `json:"days,omitempty"`
+}
+
+// On reports whether the restart runs on a weekday.
+func (r Restart) On(d time.Weekday) bool {
+	if len(r.Days) == 0 {
+		return true
+	}
+	for _, x := range r.Days {
+		if x == int(d) {
+			return true
+		}
+	}
+	return false
+}
+
+// MarshalJSON writes an every-day restart as a plain "HH:MM" string, the format LatchAdmin 0.2 used. A panel rolled
+// back to 0.2 reads the file only while every restart runs every day: 0.2 can't read a restart limited to weekdays
+// and won't start with such a file.
+func (r Restart) MarshalJSON() ([]byte, error) {
+	if len(r.Days) == 0 {
+		return json.Marshal(r.At)
+	}
+	type plain Restart
+	return json.Marshal(plain(r))
+}
+
+// UnmarshalJSON reads both forms: "HH:MM" (every day, as older versions wrote it) and {"at":…,"days":[…]}.
+func (r *Restart) UnmarshalJSON(b []byte) error {
+	var at string
+	if json.Unmarshal(b, &at) == nil {
+		*r = Restart{At: at}
+		return nil
+	}
+	type plain Restart
+	var p plain
+	if err := json.Unmarshal(b, &p); err != nil {
+		return err
+	}
+	*r = Restart(p)
+	return nil
 }
 
 type Latch struct {
@@ -96,6 +161,9 @@ type Settings struct {
 	// SelfUpdate: "off", "urgent" (default) or "all". Updates install only while no server is running or at a
 	// scheduled restart, so players are never kicked by a panel update.
 	SelfUpdate string `json:"selfUpdate"`
+	// SelfUpdateWhenEmpty also holds a downloaded update until every running server is empty, for up to a few
+	// hours (see app.selfUpdateNow).
+	SelfUpdateWhenEmpty bool `json:"selfUpdateWhenEmpty,omitempty"`
 	// CheckLatch: read versions from the Latch manifest (anonymous GET). Off = GitHub only, no Latch contact.
 	CheckLatch bool `json:"checkLatch"`
 	// PublicURL is how the panel is reached from outside (https://panel.example.com), for links in notifications.
@@ -113,6 +181,96 @@ type Webhook struct {
 	Enabled    bool      `json:"enabled"`
 	LastSentAt time.Time `json:"lastSentAt"`
 	LastError  string    `json:"lastError,omitempty"`
+}
+
+// Alert rule kinds. They are fixed presets, not a free-form builder.
+const (
+	AlertServerCPU = "serverCpu"  // a server's CPU above Threshold percent of one core
+	AlertServerMem = "serverMem"  // a server's memory above Threshold GB
+	AlertDiskFree  = "diskFree"   // free space below Threshold GB on the panel's drive or a server's drive
+	AlertResource  = "resourceMs" // any resource's script time above Threshold ms per tick
+	AlertHostMem   = "hostMem"    // the machine's memory above Threshold percent
+)
+
+// AlertKinds lists the rules in the order the panel shows them.
+var AlertKinds = []string{AlertServerCPU, AlertServerMem, AlertResource, AlertHostMem, AlertDiskFree}
+
+// AlertRule is one threshold alert for the staff webhooks. It trips once the value stays past Threshold for
+// Minutes, and sends at most one alert per Cooldown minutes.
+type AlertRule struct {
+	Kind      string   `json:"kind"`
+	Enabled   bool     `json:"enabled"`
+	Threshold float64  `json:"threshold"`
+	Minutes   int      `json:"minutes"`
+	Cooldown  int      `json:"cooldown,omitempty"` // minutes; 0 = DefaultAlertCooldown
+	Servers   []string `json:"servers,omitempty"`  // empty = every server (ignored for machine-wide rules)
+}
+
+// DefaultAlertCooldown is the least time, in minutes, between two alerts of one rule for one thing.
+const DefaultAlertCooldown = 30
+
+// CooldownMinutes is the cooldown with the default filled in.
+func (r AlertRule) CooldownMinutes() int {
+	if r.Cooldown <= 0 {
+		return DefaultAlertCooldown
+	}
+	return r.Cooldown
+}
+
+// AlertLimit is the range a rule's numbers may take.
+type AlertLimit struct {
+	Min        float64 `json:"min"`
+	Max        float64 `json:"max"`
+	MinMinutes int     `json:"minMinutes"`
+	MaxMinutes int     `json:"maxMinutes"`
+	PerServer  bool    `json:"perServer"` // the rule can be limited to some servers
+}
+
+// AlertLimits holds the allowed ranges per kind. CPU and resource time need at least a minute: a single sample of
+// either is too noisy to alert on.
+var AlertLimits = map[string]AlertLimit{
+	AlertServerCPU: {Min: 10, Max: 6400, MinMinutes: 1, MaxMinutes: 120, PerServer: true},
+	AlertServerMem: {Min: 0.5, Max: 1024, MinMinutes: 0, MaxMinutes: 120, PerServer: true},
+	AlertDiskFree:  {Min: 1, Max: 100000, MinMinutes: 0, MaxMinutes: 120, PerServer: true},
+	AlertResource:  {Min: 1, Max: 1000, MinMinutes: 1, MaxMinutes: 120, PerServer: true},
+	AlertHostMem:   {Min: 50, Max: 99, MinMinutes: 0, MaxMinutes: 120},
+}
+
+// Cooldown range, in minutes.
+const (
+	MinAlertCooldown = 5
+	MaxAlertCooldown = 1440
+)
+
+// defaultAlertRules are the presets as a new panel has them: all off.
+func defaultAlertRules() []AlertRule {
+	return []AlertRule{
+		{Kind: AlertServerCPU, Threshold: 90, Minutes: 5},
+		{Kind: AlertServerMem, Threshold: 4, Minutes: 1},
+		{Kind: AlertResource, Threshold: 10, Minutes: 5},
+		{Kind: AlertHostMem, Threshold: 90, Minutes: 5},
+		{Kind: AlertDiskFree, Threshold: 5, Minutes: 0},
+	}
+}
+
+// AlertRules returns every preset in display order: the saved rule where there is one, the default otherwise.
+func (s *Store) AlertRules() []AlertRule {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return mergeAlertRules(s.st.AlertRules)
+}
+
+func mergeAlertRules(saved []AlertRule) []AlertRule {
+	out := defaultAlertRules()
+	for i := range out {
+		for _, r := range saved {
+			if r.Kind == out[i].Kind {
+				r.Servers = append([]string(nil), r.Servers...)
+				out[i] = r
+			}
+		}
+	}
+	return out
 }
 
 // StatusBoard is one public Discord message the panel keeps up to date with its servers' status.
@@ -153,11 +311,13 @@ type State struct {
 	Notified map[string]bool `json:"notified,omitempty"`
 	// PlayerRecords is each server's highest player count, for "new record" notices.
 	PlayerRecords map[string]int `json:"playerRecords,omitempty"`
-	Settings      Settings       `json:"settings"`
-	Users         []User         `json:"users"`
-	Sessions      []Session      `json:"sessions"`
-	Servers       []Server       `json:"servers"`
-	Latch         Latch          `json:"latch"`
+	// AlertRules are the threshold alerts; a preset that isn't here uses its default (off).
+	AlertRules []AlertRule `json:"alertRules,omitempty"`
+	Settings   Settings    `json:"settings"`
+	Users      []User      `json:"users"`
+	Sessions   []Session   `json:"sessions"`
+	Servers    []Server    `json:"servers"`
+	Latch      Latch       `json:"latch"`
 }
 
 type Store struct {
@@ -276,10 +436,45 @@ func (s *Store) Servers() []Server {
 	return out
 }
 
+// Default crash-loop limit: crash restarts stop after this many crashes within this many minutes.
+const (
+	DefaultCrashLimit  = 5
+	DefaultCrashWindow = 15
+)
+
+// CrashLimits returns the crash-loop limit with the defaults filled in: crashes, and the window in minutes.
+func (sv Server) CrashLimits() (int, int) {
+	n, m := sv.CrashLimit, sv.CrashWindow
+	if n <= 0 {
+		n = DefaultCrashLimit
+	}
+	if m <= 0 {
+		m = DefaultCrashWindow
+	}
+	return n, m
+}
+
+// DefaultEmptyWait is how many hours work waits for a server to empty when the server has no setting.
+const DefaultEmptyWait = 2
+
+// EmptyWaitHours is how long work waits for the server to empty, with the default filled in.
+func (sv Server) EmptyWaitHours() int {
+	if sv.EmptyWait <= 0 {
+		return DefaultEmptyWait
+	}
+	return sv.EmptyWait
+}
+
 // Clone copies a server, including its slices and map, so it can't be changed through the store.
 func (sv Server) Clone() Server {
 	sv.Env = append([]EnvVar(nil), sv.Env...)
-	sv.Restarts = append([]string(nil), sv.Restarts...)
+	if sv.Restarts != nil {
+		rs := make([]Restart, len(sv.Restarts))
+		for i, r := range sv.Restarts {
+			rs[i] = Restart{At: r.At, Days: append([]int(nil), r.Days...)}
+		}
+		sv.Restarts = rs
+	}
 	if sv.RestartWarnings != nil {
 		sv.RestartWarnings = append([]int{}, sv.RestartWarnings...)
 	}

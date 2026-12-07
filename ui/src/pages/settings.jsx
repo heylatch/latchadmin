@@ -3,7 +3,7 @@ import { useOutletContext } from "react-router"
 import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
 import qrcode from "qrcode-generator"
-import { CheckCircle2Icon, RefreshCwIcon, SirenIcon } from "lucide-react"
+import { CheckCircle2Icon, HourglassIcon, RefreshCwIcon, SirenIcon } from "lucide-react"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
@@ -14,7 +14,7 @@ import { Spinner } from "@/components/ui/spinner"
 import { Switch } from "@/components/ui/switch"
 import { ConfirmButton, ErrorNote, PageHeader, Query } from "@/components/common"
 import { api } from "@/lib/api"
-import { formatRelative, isZeroTime } from "@/lib/format"
+import { formatRelative, formatSoon, isZeroTime } from "@/lib/format"
 import { useCan, useSession } from "@/lib/session"
 import { newer } from "@/lib/version"
 
@@ -73,7 +73,13 @@ function PanelUpdate({ panel, reload }) {
             {t("panelUpdate.upToDate")}
           </p>
         ) : null}
-        {u.pending && <p className="text-sm">{t("panelUpdate.pending", { version: u.pending })}</p>}
+        {u.pending && <p className="text-sm">{t(panel.settings.selfUpdateWhenEmpty ? "panelUpdate.pendingEmpty" : "panelUpdate.pending", { version: u.pending })}</p>}
+        {u.wait && (
+          <p className="flex items-start gap-2 text-sm text-muted-foreground">
+            <HourglassIcon className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+            {t("panelUpdate.wait", { count: u.wait.players, time: formatSoon(u.wait.deadline) })}
+          </p>
+        )}
         <p className="text-xs text-muted-foreground">
           {panel.versions.error
             ? t("panelUpdate.checkFailed", { error: panel.versions.error })
@@ -161,6 +167,13 @@ function PanelSettings({ panel, reload }) {
                 </label>
               ))}
             </RadioGroup>
+          </Field>
+          <Field orientation="horizontal">
+            <FieldContent>
+              <FieldLabel htmlFor="su-empty">{t("panelSettings.whenEmpty")}</FieldLabel>
+              <FieldDescription>{t("panelSettings.whenEmptyHelp")}</FieldDescription>
+            </FieldContent>
+            <Switch id="su-empty" checked={Boolean(panel.settings.selfUpdateWhenEmpty)} disabled={pending} onCheckedChange={(v) => save({ SelfUpdateWhenEmpty: v })} />
           </Field>
           <Field orientation="horizontal">
             <FieldContent>

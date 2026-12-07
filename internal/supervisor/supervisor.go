@@ -68,7 +68,34 @@ type Status struct {
 	// Players and MaxPlayers come from the console "status" command; nil until read.
 	Players    *int `json:"players,omitempty"`
 	MaxPlayers int  `json:"maxPlayers,omitempty"`
+	// CrashLoop is set when crash restarts stopped because the server kept crashing. A start clears it.
+	CrashLoop *CrashLoop `json:"crashLoop,omitempty"`
 }
+
+// CrashLoop says why crash restarts stopped: Crashes crashes within Minutes minutes, the last one At.
+type CrashLoop struct {
+	Crashes int       `json:"crashes"`
+	Minutes int       `json:"minutes"`
+	At      time.Time `json:"at"`
+}
+
+// crashWindow remembers when the server crashed lately, to notice one that keeps crashing.
+type crashWindow struct{ times []time.Time }
+
+// add records a crash at now and returns how many crashes fall within window before it, this one included.
+func (w *crashWindow) add(now time.Time, window time.Duration) int {
+	cut := now.Add(-window)
+	kept := w.times[:0]
+	for _, t := range w.times {
+		if t.After(cut) {
+			kept = append(kept, t)
+		}
+	}
+	w.times = append(kept, now)
+	return len(w.times)
+}
+
+func (w *crashWindow) reset() { w.times = nil }
 
 // Command is a console command the server listed in "help".
 type Command struct {
@@ -88,6 +115,9 @@ type Proc struct {
 	AutoRestart func() bool
 	// CanStart, when set, can refuse a start (the panel is shutting down).
 	CanStart func() error
+	// CrashLimit reports how many crashes within how long stop crash restarts (0 = no limit). Read at each crash,
+	// like AutoRestart.
+	CrashLimit func() (int, time.Duration)
 
 	mu         sync.Mutex
 	cmd        *exec.Cmd
@@ -100,6 +130,7 @@ type Proc struct {
 	restarting bool
 	restartT   *time.Timer
 	backoff    time.Duration
+	crashes    crashWindow // recent crash times; a start clears them
 	// stopGen counts stops asked for by a user. A restart or an update job that stopped the server starts it again
 	// only if no one pressed Stop meanwhile.
 	stopGen uint64
@@ -135,6 +166,10 @@ func (p *Proc) Status() Status {
 		h := *s.Health
 		s.Health = &h
 	}
+	if s.CrashLoop != nil {
+		l := *s.CrashLoop
+		s.CrashLoop = &l
+	}
 	return s
 }
 
@@ -158,6 +193,7 @@ func (p *Proc) SetUpdating(on bool) error {
 		}
 		p.cancelRestart()
 		p.st.State = Updating
+		p.st.CrashLoop = nil
 	} else {
 		// Only leave Updating: the server may already have been started again.
 		if p.st.State != Updating {
@@ -174,7 +210,8 @@ func (p *Proc) SetUpdating(on bool) error {
 	return nil
 }
 
-// Start launches the server. The crash count and back-off start over: this is a start, not a crash restart.
+// Start launches the server. The crash count, the back-off and the crash-loop stop start over: this is a start,
+// not a crash restart.
 func (p *Proc) Start() error {
 	if p.CanStart != nil {
 		if err := p.CanStart(); err != nil {
@@ -190,7 +227,8 @@ func (p *Proc) Start() error {
 	p.cancelRestart()
 	// Claim the start under the lock, so a crash-restart timer or a second click can't launch a second process.
 	p.st.State = Starting
-	p.st.Crashes, p.backoff = 0, 0
+	p.st.Crashes, p.backoff, p.st.CrashLoop = 0, 0, nil
+	p.crashes.reset()
 	p.mu.Unlock()
 	if err := p.launch(); err != nil {
 		p.setState(Stopped)
@@ -273,9 +311,14 @@ func (p *Proc) exited(err error) {
 	if errors.As(err, &ee) {
 		code = ee.ExitCode()
 	}
+	p.handleExit(code, time.Now())
+}
+
+// handleExit records how the process ended and schedules a crash restart if one is due.
+func (p *Proc) handleExit(code int, now time.Time) {
 	p.mu.Lock()
 	wasStopping := p.stopping
-	uptime := time.Since(p.st.StartedAt)
+	uptime := now.Sub(p.st.StartedAt)
 	if p.killer != nil {
 		p.killer.Close()
 	}
@@ -294,6 +337,10 @@ func (p *Proc) exited(err error) {
 	}
 	p.Panelf("Server exited unexpectedly (exit code %d)", code)
 	autoRestart := p.AutoRestart != nil && p.AutoRestart() // read now, not at launch: the setting may have changed
+	limit, window := 0, time.Duration(0)
+	if p.CrashLimit != nil {
+		limit, window = p.CrashLimit()
+	}
 	p.mu.Lock()
 	p.st.Crashes++
 	if uptime > 10*time.Minute || p.backoff == 0 {
@@ -303,12 +350,25 @@ func (p *Proc) exited(err error) {
 	}
 	wait := p.backoff
 	p.st.State = Crashed
+	// A server that quit by itself with code 0 (someone typed "quit" in the console) didn't crash: it's restarted
+	// as before but doesn't count towards the limit.
+	var loop *CrashLoop
+	if code != 0 && limit > 0 {
+		if n := p.crashes.add(now, window); autoRestart && n >= limit {
+			loop = &CrashLoop{Crashes: n, Minutes: int(window / time.Minute), At: now}
+			p.st.CrashLoop = loop
+			autoRestart = false
+		}
+	}
 	if autoRestart {
 		p.scheduleRestart(wait)
 	}
 	cb := p.OnState
 	p.mu.Unlock()
-	if autoRestart {
+	switch {
+	case loop != nil:
+		p.Panelf("Crashed %d times in %d minutes, so it won't be restarted again. Fix the cause, then start it", loop.Crashes, loop.Minutes)
+	case autoRestart:
 		p.Panelf("Restarting in %s", wait.Round(time.Second))
 	}
 	if cb != nil {
@@ -378,6 +438,7 @@ func (p *Proc) halt() error {
 	p.cancelRestart()
 	if p.cmd == nil {
 		crashed := p.st.State == Crashed
+		p.st.CrashLoop = nil
 		p.mu.Unlock()
 		if crashed {
 			p.setState(Stopped) // through setState, so "was running" and the stop event are recorded
@@ -601,9 +662,13 @@ func (p *Proc) healthLoop(port int, done <-chan struct{}) {
 	}
 }
 
-func probe(port int) Health {
+func probe(port int) Health { return Probe(port, 5*time.Second) }
+
+// Probe asks a game port on this machine for its info JSON, giving up after timeout. OK is false when nothing
+// answered or the answer wasn't the info JSON.
+func Probe(port int, timeout time.Duration) Health {
 	h := Health{At: time.Now()}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/", port), nil)
 	res, err := healthClient.Do(req)

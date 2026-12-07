@@ -79,8 +79,8 @@ func (p *Proc) Query(command string, match func(string) (bool, bool), quiet, tim
 
 var playersRe = regexp.MustCompile(`Players:\s*(\d+)\s*/\s*(\d+)`)
 
-// RefreshPlayers reads the player count with "status".
-func (p *Proc) RefreshPlayers() {
+// RefreshPlayers reads the player count with "status". ok is false when the server didn't answer with a count.
+func (p *Proc) RefreshPlayers() (n int, ok bool) {
 	lines, err := p.Query("status", func(l string) (bool, bool) {
 		switch {
 		case strings.Contains(l, "] Server status:"), strings.Contains(l, "]   Name:"), strings.Contains(l, "]   Host:"):
@@ -91,17 +91,20 @@ func (p *Proc) RefreshPlayers() {
 		return false, false
 	}, 500*time.Millisecond, 3*time.Second)
 	if err != nil {
-		return
+		return 0, false
 	}
 	for _, l := range lines {
 		if m := playersRe.FindStringSubmatch(l); m != nil {
-			n, _ := strconv.Atoi(m[1])
+			n, _ = strconv.Atoi(m[1])
 			max, _ := strconv.Atoi(m[2])
+			count := n
 			p.mu.Lock()
-			p.st.Players, p.st.MaxPlayers = &n, max
+			p.st.Players, p.st.MaxPlayers = &count, max
 			p.mu.Unlock()
+			ok = true
 		}
 	}
+	return n, ok
 }
 
 var timestamped = regexp.MustCompile(`^\[\d{2}:\d{2}:\d{2}\]`)

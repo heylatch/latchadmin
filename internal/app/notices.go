@@ -258,7 +258,8 @@ func newNoticeID() string {
 // schedMu.
 var warned = map[string]time.Time{}
 
-// warnRestarts sends restart warnings for scheduled restarts coming up. Called by the scheduler every 30 seconds.
+// warnRestarts sends restart warnings for scheduled and one-off restarts coming up, and for the end of a wait
+// for the server to empty (it restarts then if players are still on). Called by the scheduler every 30 seconds.
 func (a *App) warnRestarts(now time.Time) {
 	schedMu.Lock()
 	defer schedMu.Unlock()
@@ -268,33 +269,40 @@ func (a *App) warnRestarts(now time.Time) {
 		}
 	}
 	for _, sv := range a.Store.Servers() {
-		if sv.NoticesOff || len(sv.Restarts) == 0 || a.Proc(sv.ID).Status().State != supervisor.Running || !a.notices.isArmed(sv.ID) {
+		started := a.runningSince(sv.ID)
+		if sv.NoticesOff || started.IsZero() || !a.notices.isArmed(sv.ID) {
 			continue
 		}
 		mins := sv.RestartWarnings
 		if mins == nil {
 			mins = DefaultRestartWarnings
 		}
-		for _, hm := range sv.Restarts {
-			at, err := time.ParseInLocation("15:04", hm, now.Location())
-			if err != nil {
+		longest := 0
+		for _, m := range mins {
+			longest = max(longest, m)
+		}
+		// The same restarts the scheduler runs: skipped ones get no warning, and neither do daily restarts that
+		// wait for the server to empty (if they wait, the warnings come before the end of the wait instead).
+		until := now.Add(time.Duration(longest)*time.Minute + time.Minute)
+		list := occurrences(sv, now, until, started)
+		if dl := a.waitDeadline(sv.ID); dl.After(now) && !dl.After(until) {
+			list = append(list, Occurrence{At: dl, Kind: RestartWaited})
+		}
+		for _, o := range list {
+			if o.Skip != "" || (o.Kind == RestartScheduled && sv.RestartWhenEmpty) {
 				continue
 			}
-			next := time.Date(now.Year(), now.Month(), now.Day(), at.Hour(), at.Minute(), 0, 0, now.Location())
-			if !next.After(now) {
-				next = next.Add(24 * time.Hour)
-			}
-			left := next.Sub(now)
+			left := o.At.Sub(now)
 			for _, m := range mins {
 				w := time.Duration(m) * time.Minute
-				key := fmt.Sprintf("%s|%d|%d", sv.ID, next.Unix(), m)
+				key := fmt.Sprintf("%s|%d|%d", sv.ID, o.At.Unix(), m)
 				// The scheduler ticks every 30 seconds, so a warning is due within 45 seconds of its time.
 				if left <= w && left > w-45*time.Second && warned[key].IsZero() {
 					warned[key] = now
 					n := bridge.RestartWarning(sv.NoticeLang, int(left.Seconds()))
 					n.ID = newNoticeID()
 					a.notices.push(sv.ID, n)
-					a.Proc(sv.ID).Panelf("Restart warning sent: %d minute(s) to the scheduled restart", m)
+					a.Proc(sv.ID).Panelf("Restart warning sent: %d minute(s) to the restart at %s", m, o.At.Format("15:04"))
 				}
 			}
 		}

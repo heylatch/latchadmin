@@ -1,15 +1,19 @@
 import { Link, Navigate, useOutletContext, useParams } from "react-router"
 import { useTranslation } from "react-i18next"
-import { ArrowUpCircleIcon, CpuIcon, FolderIcon, MemoryStickIcon, NetworkIcon, PackageIcon, SirenIcon, TimerIcon, TriangleAlertIcon, UsersIcon } from "lucide-react"
+import { useState } from "react"
+import { toast } from "sonner"
+import { ArrowUpCircleIcon, CalendarClockIcon, CpuIcon, FolderIcon, MemoryStickIcon, NetworkIcon, OctagonXIcon, PackageIcon, PlayIcon, SirenIcon, TimerIcon, TriangleAlertIcon, UsersIcon } from "lucide-react"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
+import { Spinner } from "@/components/ui/spinner"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Query, StateBadge } from "@/components/common"
+import { WaitBanner } from "@/components/wait-banner"
 import { useApi } from "@/hooks/use-api"
 import { api } from "@/lib/api"
-import { formatBytes, formatDuration } from "@/lib/format"
+import { formatBytes, formatDuration, formatRelative, formatSoon, isZeroTime } from "@/lib/format"
 import { useCan } from "@/lib/session"
 import { cn } from "@/lib/utils"
 import { newer } from "@/lib/version"
@@ -97,6 +101,68 @@ function StatusStrip({ server }) {
   )
 }
 
+// NextRestartLine: when the server restarts next, and whether that one is skipped.
+function NextRestartLine({ server }) {
+  const { t } = useTranslation()
+  const n = server.nextRestart
+  // Restarts only run while the server runs; a crashed one counts when a crash restart is coming.
+  const st = server.status
+  const down = st.state === "stopped" || (st.state === "crashed" && isZeroTime(st.nextStart))
+  if (!n || down) return null
+  const when = (o) => ({ when: formatSoon(o.at), rel: formatRelative(o.at) })
+  let text
+  if (n.skip) {
+    text = t("server.nextSkipped", { when: formatSoon(n.at), reason: t(`server.skipReasons.${n.skip}`) })
+    if (n.then) text += " " + t(n.then.kind === "once" ? "server.thenOnce" : "server.then", when(n.then))
+  } else {
+    text = t(n.kind === "once" ? "server.nextOnce" : "server.nextRestart", when(n))
+  }
+  return (
+    <p className="flex min-w-0 items-center gap-1.5 text-sm text-muted-foreground">
+      <CalendarClockIcon className="size-3.5 shrink-0" aria-hidden="true" />
+      <span className="truncate" title={text}>
+        {text}
+      </span>
+    </p>
+  )
+}
+
+// CrashLoopBanner: crash restarts stopped because the server kept crashing. Starting it clears the mark.
+function CrashLoopBanner({ server, reload }) {
+  const { t } = useTranslation()
+  const can = useCan()
+  const [pending, setPending] = useState(false)
+  const loop = server.status.crashLoop
+  if (server.status.state !== "crashed" || !loop) return null
+  async function start() {
+    setPending(true)
+    try {
+      await api.serverAction(server.id, "start")
+      toast.success(t("server.toast.start", { name: server.name }))
+      reload()
+    } catch (err) {
+      toast.error(err.message)
+    } finally {
+      setPending(false)
+    }
+  }
+  return (
+    <Alert variant="destructive">
+      <OctagonXIcon aria-hidden="true" />
+      <AlertTitle>{t("server.crashLoopTitle", { count: loop.crashes, minutes: loop.minutes })}</AlertTitle>
+      <AlertDescription className="flex flex-wrap items-center justify-between gap-3">
+        <span>{t("server.crashLoopText")}</span>
+        {can("server.control") && (
+          <Button size="sm" variant="outline" disabled={pending || Boolean(server.job)} onClick={start}>
+            {pending ? <Spinner /> : <PlayIcon aria-hidden="true" />}
+            {t("server.start")}
+          </Button>
+        )}
+      </AlertDescription>
+    </Alert>
+  )
+}
+
 export default function ServerPage() {
   const { t } = useTranslation()
   const can = useCan()
@@ -124,12 +190,15 @@ export default function ServerPage() {
                   {server.dir}
                 </span>
               </p>
+              <NextRestartLine server={server} />
             </div>
             <div className="flex shrink-0 flex-wrap items-center gap-2">
               <ServerControls server={server} onChange={reload} />
             </div>
           </div>
           <StatusStrip server={server} />
+          <CrashLoopBanner server={server} reload={reload} />
+          <WaitBanner server={server} reload={reload} />
           {!server.tokenSet && can("config.edit") && (
             <Alert>
               <TriangleAlertIcon aria-hidden="true" />

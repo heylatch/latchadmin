@@ -11,7 +11,7 @@ import (
 )
 
 // collect takes one sample of the machine and of every server. It's light on purpose: a few system calls, and
-// once a minute a quiet "status" and "resmon" to each running server.
+// once a minute a quiet "status" and "resmon" to each running server. The alert rules are checked against it.
 func (a *App) collect(_ context.Context) {
 	now := time.Now()
 	dir := a.DataDir
@@ -38,6 +38,7 @@ func (a *App) collect(_ context.Context) {
 		}
 		a.Metrics.Add(sv.ID, smp)
 	}
+	a.checkAlerts(servers, hs, info, now)
 }
 
 // refreshEvery is how often a running server is asked for its player count and resource table.
@@ -78,7 +79,8 @@ func (a *App) refresh(servers []store.Server, now time.Time) {
 				<-sem
 				wg.Done()
 			}()
-			p.RefreshPlayers()
+			n, ok := p.RefreshPlayers()
+			a.waits.addSample(id, playerSample{At: time.Now(), N: n, OK: ok})
 			a.sampleResources(id, st)
 		}(sv.ID, p, st)
 	}

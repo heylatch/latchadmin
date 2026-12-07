@@ -84,6 +84,12 @@ func (a *App) checkVersions(ctx context.Context) {
 		}
 		a.versions.mu.Unlock()
 	}
+	a.versions.mu.Lock()
+	verr := a.versions.err
+	a.versions.mu.Unlock()
+	if verr != "" {
+		a.loopFailed(LoopVersionCheck, errors.New(verr))
+	}
 	a.considerSelfUpdate(ctx)
 	a.notifyVersions()
 }
@@ -156,6 +162,8 @@ type PanelUpdate struct {
 	Pending string      `json:"pending,omitempty"` // version downloaded and verified, waiting for a quiet moment
 	Policy  string      `json:"policy"`
 	Dev     bool        `json:"dev"`
+	// Wait is set while the downloaded update waits for the running servers to empty.
+	Wait *SelfWait `json:"wait,omitempty"`
 }
 
 // pendingUpdate is a downloaded, verified panel binary. Its path stays inside the panel.
@@ -163,19 +171,22 @@ type pendingUpdate struct {
 	path    string
 	version string
 	hash    []byte
-	manual  bool // queued with "Install now": kept whatever the update policy says
+	manual  bool      // queued with "Install now": kept whatever the update policy says
+	ready   time.Time // when it was downloaded; a wait for empty servers counts from here
 }
 
 func (a *App) PanelUpdate() PanelUpdate {
 	var policy string
-	a.Store.Read(func(st *store.State) { policy = st.Settings.SelfUpdate })
+	var whenEmpty bool
+	a.Store.Read(func(st *store.State) { policy, whenEmpty = st.Settings.SelfUpdate, st.Settings.SelfUpdateWhenEmpty })
 	pending := ""
 	a.mu.Lock()
-	if a.pendingSelf != nil {
-		pending = a.pendingSelf.version
-	}
+	p := a.pendingSelf
 	a.mu.Unlock()
-	return PanelUpdate{Current: buildinfo.Version, Info: a.Product("latchadmin", buildinfo.Version), Pending: pending, Policy: policy, Dev: buildinfo.IsDev()}
+	if p != nil {
+		pending = p.version
+	}
+	return PanelUpdate{Current: buildinfo.Version, Info: a.Product("latchadmin", buildinfo.Version), Pending: pending, Policy: policy, Dev: buildinfo.IsDev(), Wait: a.selfWait(p, whenEmpty, time.Now())}
 }
 
 func (a *App) hasPendingSelf() bool {
@@ -228,7 +239,8 @@ func (a *App) SelfUpdatePolicyChanged() {
 }
 
 // PrepareSelfUpdate downloads and verifies a release and queues it. It is applied when no server is running or at
-// the next scheduled restart, or right away with ApplyNow. manual marks it as asked for by a user, so a policy
+// the next scheduled restart (with "only when empty", once every running server is empty), or right away with
+// ApplyNow. manual marks it as asked for by a user, so a policy
 // change doesn't drop it.
 func (a *App) PrepareSelfUpdate(ctx context.Context, version string, manual bool) error {
 	a.selfMu.Lock()
@@ -245,7 +257,7 @@ func (a *App) PrepareSelfUpdate(ctx context.Context, version string, manual bool
 		return err
 	}
 	a.mu.Lock()
-	a.pendingSelf = &pendingUpdate{path: path, version: version, hash: hash, manual: manual}
+	a.pendingSelf = &pendingUpdate{path: path, version: version, hash: hash, manual: manual, ready: time.Now()}
 	a.mu.Unlock()
 	a.Store.Audit("system", "panel.updateReady", version, nil)
 	return nil

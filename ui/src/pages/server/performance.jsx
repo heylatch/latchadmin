@@ -1,6 +1,6 @@
 import { useState } from "react"
 import { useTranslation } from "react-i18next"
-import { CircleStopIcon, CpuIcon, FlameIcon, MemoryStickIcon, PlayIcon, RadioIcon, TimerIcon, UsersIcon } from "lucide-react"
+import { CircleStopIcon, CpuIcon, FlameIcon, MemoryStickIcon, OctagonXIcon, PlayIcon, RadioIcon, TimerIcon, UsersIcon } from "lucide-react"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Query } from "@/components/common"
 import { ChartCard, hasValues, TimeChart } from "@/components/time-chart"
@@ -11,7 +11,7 @@ import { formatDateTime, formatRelative } from "@/lib/format"
 import { cn } from "@/lib/utils"
 import { gb, pct, RangePicker, Tile, uptimeText, whole } from "@/pages/statistics"
 
-const eventIcon = { start: PlayIcon, ready: RadioIcon, stop: CircleStopIcon, crash: FlameIcon }
+const eventIcon = { start: PlayIcon, ready: RadioIcon, stop: CircleStopIcon, crash: FlameIcon, crashLoop: OctagonXIcon }
 
 function Events({ events }) {
   const { t } = useTranslation()
@@ -28,7 +28,7 @@ function Events({ events }) {
               const Icon = eventIcon[e.kind] ?? RadioIcon
               return (
                 <li key={i} className="flex items-start gap-3 border-b py-2 last:border-0">
-                  <span className={cn("mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-md bg-muted", e.kind === "crash" && "bg-destructive/15 text-destructive")}>
+                  <span className={cn("mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-md bg-muted", (e.kind === "crash" || e.kind === "crashLoop") && "bg-destructive/15 text-destructive")}>
                     <Icon className="size-3.5" aria-hidden="true" />
                   </span>
                   <div className="min-w-0 flex-1">

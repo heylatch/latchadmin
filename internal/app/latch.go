@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -209,12 +210,14 @@ func (a *App) BuildReport() latch.Report {
 func (a *App) report(ctx context.Context) {
 	key := a.key()
 	if key == "" {
+		a.loops.idle(LoopLatchReport, "notLinked")
 		return
 	}
 	r := a.BuildReport()
 	m, err := latch.SendReport(ctx, key, r)
 	if err != nil {
 		a.keyFailed(err)
+		a.loopFailed(LoopLatchReport, err)
 		var ae *latch.APIError
 		if errors.As(err, &ae) && ae.Code == "panelInstanceTaken" {
 			// Our id is registered to another account (a copied data folder): take a fresh one.
@@ -341,7 +344,7 @@ func resourceName(dir, folder string) string {
 // SetScriptPolicy chooses how a script is kept up to date on a server.
 func (a *App) SetScriptPolicy(serverID, scriptID, policy string) error {
 	switch policy {
-	case store.ScriptManual, store.ScriptRestart, store.ScriptNow:
+	case store.ScriptManual, store.ScriptRestart, store.ScriptNow, store.ScriptEmpty:
 	default:
 		return errors.New("unknown policy")
 	}
@@ -358,11 +361,13 @@ func (a *App) SetScriptPolicy(serverID, scriptID, policy string) error {
 func (a *App) autoScripts(ctx context.Context) {
 	key := a.key()
 	if key == "" {
+		a.loops.idle(LoopScriptUpdates, "notLinked")
 		return
 	}
 	items, err := latch.Library(ctx, key)
 	if err != nil {
 		a.keyFailed(err)
+		a.loopFailed(LoopScriptUpdates, err)
 		return
 	}
 	var servers []store.Server
@@ -378,14 +383,20 @@ func (a *App) autoScripts(ctx context.Context) {
 			res, err := a.InstallScript(ctx, sv.ID, it.Script.ID, "auto-update", pol == store.ScriptNow)
 			if err == nil && !res.UpToDate {
 				applies := "@appliesRestart"
-				if pol == store.ScriptNow {
+				switch {
+				case pol == store.ScriptNow:
 					applies = "@appliesNow"
+				case pol == store.ScriptEmpty && a.Proc(sv.ID).Status().State == supervisor.Running:
+					// A stopped server loads it at its next start.
+					a.waitScripts(sv, it.Script.Name, resourceName(sv.Dir, res.Folder))
+					applies = "@appliesEmpty"
 				}
 				a.Notify(notify.Event{Kind: "script.updated", ServerID: sv.ID, Server: sv.Name, Link: "/servers/" + sv.ID + "/scripts", Vars: map[string]string{"script": it.Script.Name, "applies": applies},
 					Fields: []notify.Field{{Label: "f.previous", Value: cur.Latch.Version}, {Label: "f.version", Value: res.Version}}})
 			}
 			if err != nil {
 				a.Proc(sv.ID).Panelf("Automatic update of %s failed: %v", it.Script.Slug, err)
+				a.loopFailed(LoopScriptUpdates, fmt.Errorf("%s on %s: %w", it.Script.Slug, sv.Name, err))
 			}
 		}
 	}

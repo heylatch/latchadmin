@@ -55,6 +55,9 @@ func TestMessage(t *testing.T) {
 	}
 	for _, g := range Groups {
 		for _, ev := range g.Events {
+			if ev == "alert" {
+				continue // one event with a message per rule; see TestAlertMessages
+			}
 			for _, lang := range []string{"en", "tr"} {
 				if texts[lang][ev+".title"] == "" || texts[lang][ev+".text"] == "" {
 					t.Errorf("%s: missing %s text", lang, ev)
@@ -109,5 +112,57 @@ func TestStatusMessage(t *testing.T) {
 	}
 	if ValidButtonURL("http://example.com") || !ValidButtonURL("https://discord.gg/abc") {
 		t.Fatal("button check")
+	}
+}
+
+func TestCrashLoopTexts(t *testing.T) {
+	e := Event{Kind: "server.crash", Server: "Main", Vars: map[string]string{"restart": "@loopStop|crashes=5|minutes=15"}, At: time.Now()}
+	head := Message(e, "en", "Panel", "")["components"].([]map[string]any)[0]["components"].([]map[string]any)[0]["content"].(string)
+	if !strings.Contains(head, "crashed 5 times in 15 minutes") {
+		t.Fatalf("crash head %q", head)
+	}
+	loop := Event{Kind: "server.crashLoop", Server: "Main", Vars: map[string]string{"crashes": "5", "minutes": "15"}, At: time.Now()}
+	tr := Message(loop, "tr", "Panel", "")["components"].([]map[string]any)[0]["components"].([]map[string]any)[0]["content"].(string)
+	if !strings.Contains(tr, "sürekli çöküyor") || !strings.Contains(tr, "15 dakikada 5 kez") {
+		t.Fatalf("tr loop %q", tr)
+	}
+	if !ValidEvent("server.crashLoop") {
+		t.Fatal("crash-loop event not selectable")
+	}
+}
+
+func TestAlertMessagesUseThePhraseAndBothLanguagesHaveEveryText(t *testing.T) {
+	for k := range texts["en"] {
+		if texts["tr"][k] == "" {
+			t.Errorf("tr: missing %s", k)
+		}
+	}
+	for k := range texts["tr"] {
+		if texts["en"][k] == "" {
+			t.Errorf("en: missing %s", k)
+		}
+	}
+	for _, kind := range []string{"serverCpu", "serverMem", "resourceMs", "hostMem", "diskFree"} {
+		for _, p := range []string{"alert." + kind, "alert." + kind + ".ok"} {
+			for _, lang := range []string{"en", "tr"} {
+				if texts[lang][p+".title"] == "" || texts[lang][p+".text"] == "" {
+					t.Errorf("%s: missing %s text", lang, p)
+				}
+			}
+		}
+	}
+	e := Event{Kind: "alert", Phrase: "alert.resourceMs", Server: "Main", Vars: map[string]string{"limit": "10.0 ms", "subject": "chat"},
+		Fields: []Field{{Label: "f.now", Value: "14.2 ms"}, {Label: "f.for", Value: "@minutes|n=5"}}, At: time.Now()}
+	box := Message(e, "en", "Panel", "")["components"].([]map[string]any)[0]["components"].([]map[string]any)
+	head, fields := box[0]["content"].(string), box[1]["content"].(string)
+	if !strings.Contains(head, "### Main: chat is slow") || !strings.Contains(head, `10\.0 ms per tick`) {
+		t.Fatalf("head %q", head)
+	}
+	if !strings.Contains(fields, "**Past the limit for:** 5 min") {
+		t.Fatalf("fields %q", fields)
+	}
+	tr := Message(e, "tr", "Panel", "")["components"].([]map[string]any)[0]["components"].([]map[string]any)
+	if !strings.Contains(tr[1]["content"].(string), "5 dk") {
+		t.Fatalf("tr fields %q", tr[1]["content"])
 	}
 }

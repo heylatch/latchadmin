@@ -1,8 +1,9 @@
 import { Link } from "react-router"
 import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
-import { ArrowUpCircleIcon, CheckCircle2Icon, SirenIcon } from "lucide-react"
+import { ArrowUpCircleIcon, CheckCircle2Icon, HourglassIcon, SirenIcon, TriangleAlertIcon } from "lucide-react"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
+import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
 import { Progress } from "@/components/ui/progress"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
@@ -12,7 +13,7 @@ import { useApi } from "@/hooks/use-api"
 import { useJob } from "@/hooks/use-job"
 import { api } from "@/lib/api"
 import { useCan } from "@/lib/session"
-import { formatBytes, formatDateTime } from "@/lib/format"
+import { formatBytes, formatDateTime, formatSoon } from "@/lib/format"
 import { newer } from "@/lib/version"
 
 export default function UpdatesTab({ server, reload }) {
@@ -81,6 +82,12 @@ export default function UpdatesTab({ server, reload }) {
           ) : !server.version ? (
             <p className="text-sm text-muted-foreground">{t("updates.unknownVersion")}</p>
           ) : null}
+          {server.waiting?.game && !busy && (
+            <p className="flex items-center gap-2 text-sm text-muted-foreground">
+              <HourglassIcon className="size-4 shrink-0" aria-hidden="true" />
+              {t("updates.waiting", { version: server.waiting.game, time: formatSoon(server.waiting.deadline) })}
+            </p>
+          )}
           {lost && <JobLost />}
           {busy && (
             <div className="space-y-2" aria-live="polite">
@@ -92,18 +99,22 @@ export default function UpdatesTab({ server, reload }) {
           )}
         </CardContent>
         <CardFooter className="flex-wrap justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-sm text-muted-foreground">{t("updates.policy")}</span>
-            <Select value={server.gameUpdate || "manual"} onValueChange={setPolicy} disabled={!canPolicy}>
-              <SelectTrigger size="sm" className="w-64" aria-label={t("updates.policy")}>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent position="popper">
-                <SelectItem value="manual">{t("updates.policies.manual")}</SelectItem>
-                <SelectItem value="restart">{t("updates.policies.restart")}</SelectItem>
-              </SelectContent>
-            </Select>
-            {!canPolicy && <span className="text-xs text-muted-foreground">{t("updates.policyNoPerm")}</span>}
+          <div className="flex flex-col gap-1.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-sm text-muted-foreground">{t("updates.policy")}</span>
+              <Select value={server.gameUpdate || "manual"} onValueChange={setPolicy} disabled={!canPolicy}>
+                <SelectTrigger size="sm" className="w-64" aria-label={t("updates.policy")}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent position="popper">
+                  <SelectItem value="manual">{t("updates.policies.manual")}</SelectItem>
+                  <SelectItem value="restart">{t("updates.policies.restart")}</SelectItem>
+                  <SelectItem value="empty">{t("updates.policies.empty")}</SelectItem>
+                </SelectContent>
+              </Select>
+              {!canPolicy && <span className="text-xs text-muted-foreground">{t("updates.policyNoPerm")}</span>}
+            </div>
+            {server.gameUpdate === "empty" && <p className="max-w-md text-xs text-muted-foreground">{t("updates.emptyHelp", { count: server.emptyWait ?? 2 })}</p>}
           </div>
           {latest && (outdated || !server.version) && (
             <ConfirmButton
@@ -118,13 +129,19 @@ export default function UpdatesTab({ server, reload }) {
           )}
         </CardFooter>
       </Card>
-      {server.gameUpdate === "restart" && !server.restarts?.length && (
-        <p className="text-sm text-muted-foreground">
-          {t("updates.needsSchedule")}{" "}
-          <Link to={`/servers/${server.id}/settings`} className="underline underline-offset-4">
-            {t("updates.setSchedule")}
-          </Link>
-        </p>
+      {server.warnings?.includes("noRestartForUpdates") && (
+        <Alert>
+          <TriangleAlertIcon aria-hidden="true" />
+          <AlertTitle>{t("updates.needsSchedule")}</AlertTitle>
+          <AlertDescription className="flex flex-wrap items-center justify-between gap-3">
+            <span>{t("serverSettings.noRestartForUpdates")}</span>
+            {can("server.settings") && (
+              <Button size="sm" variant="outline" asChild>
+                <Link to={`/servers/${server.id}/settings`}>{t("updates.setSchedule")}</Link>
+              </Button>
+            )}
+          </AlertDescription>
+        </Alert>
       )}
       <section className="space-y-3">
         <div>

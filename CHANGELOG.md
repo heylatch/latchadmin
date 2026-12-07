@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.3.0
+
+**Added**
+- Wait until the server is empty: game updates, Latch script updates and daily restarts can wait until nobody is playing, up to a limit you set. When the time runs out, players get the usual restart countdown. A card shows how many are still on and when the wait ends, with "Apply now". Panel updates can also wait until every running server is empty (at most 6 hours, 1 hour for urgent releases).
+- Diagnostics page: the panel's background tasks and their last errors, free disk space, and for each server the game port (same in the panel and `server.json`, shared with another server, answering, free while stopped), the server token, in-game notices and the resource monitor. Copy-ready firewall commands for Windows and Linux, and a support summary without folder paths, user names or secrets.
+- Alert rules for staff Discord channels: server CPU, server memory, slow resources, machine memory and free disk space, each with a limit, how long it must last, a cooldown and the servers it applies to. A "back to normal" message follows when it recovers.
+- Crash loop limit: after 5 crashes in 15 minutes (adjustable per server) LatchAdmin stops restarting the server, says so on the server page and sends a "Crash loop" alert. Starting it again resets the count.
+- Flexible restarts: pick the weekdays for each daily restart time, add a one-off restart (at a time or in N minutes), skip only the next restart, and skip a restart when the server started recently. The server page shows when the next restart is, and the panel warns when updates are set to wait for a restart but there are no restart times.
+
+**Fixed**
+- In-game announcements and restart warnings now reach players on Kingdoms Connected and Mafia 2 Online too, not only Arcane MP. The `latchadmin` resource updates itself to 1.0.2 at the next server start.
+- Restart messages on Discord say why the server restarted (daily, one-off, when empty, at the end of a wait, or by hand).
+
+**Note**
+- A daily restart limited to some weekdays is stored in a new format. If you go back to 0.2.x, set those restarts to every day first.
+
 ## 0.2.0
 
 A cleanup release: many fixes to how servers start, stop and update, a panel that keeps itself up to date on screen, and clearer pages for people with limited permissions.
