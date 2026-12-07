@@ -62,12 +62,17 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/audit", s.api("panel.activity", s.audit))
 	m.HandleFunc("GET /api/browse", s.api(perms.All, s.browse)) // lists the whole disk: only for full access
 	m.HandleFunc("GET /api/stats", s.api(signedIn, s.stats))
+	// Diagnostics shows the machine's state and every background task's errors, like the rest of the panel's
+	// settings; servers are listed only as far as the user can see them.
+	m.HandleFunc("GET /api/diagnostics", s.api("panel.settings", s.diagnostics))
 	// Discord notifications
 	m.HandleFunc("GET /api/webhooks", s.api("panel.settings", s.listWebhooks))
 	m.HandleFunc("POST /api/webhooks", s.api("panel.settings", s.saveWebhook))
 	m.HandleFunc("PATCH /api/webhooks/{wid}", s.api("panel.settings", s.saveWebhook))
 	m.HandleFunc("DELETE /api/webhooks/{wid}", s.api("panel.settings", s.deleteWebhook))
 	m.HandleFunc("POST /api/webhooks/{wid}/test", s.api("panel.settings", s.testWebhook))
+	m.HandleFunc("GET /api/alerts", s.api("panel.settings", s.listAlerts))
+	m.HandleFunc("PUT /api/alerts", s.api("panel.settings", s.saveAlerts))
 	m.HandleFunc("GET /api/status-boards", s.api("panel.settings", s.listBoards))
 	m.HandleFunc("POST /api/status-boards", s.api("panel.settings", s.saveBoard))
 	m.HandleFunc("PATCH /api/status-boards/{bid}", s.api("panel.settings", s.saveBoard))
@@ -84,6 +89,11 @@ func (s *Server) routes() {
 	m.HandleFunc("PATCH /api/servers/{id}", s.api("server.settings", s.patchServer))
 	m.HandleFunc("DELETE /api/servers/{id}", s.api("server.remove", s.deleteServer))
 	m.HandleFunc("POST /api/servers/{id}/{action}", s.api(signedIn, s.serverAction)) // permission checked per action
+	m.HandleFunc("POST /api/servers/{id}/restart-once", s.api("server.settings", s.restartOnce))
+	m.HandleFunc("DELETE /api/servers/{id}/restart-once", s.api("server.settings", s.cancelRestartOnce))
+	m.HandleFunc("PUT /api/servers/{id}/skip-restart", s.api("server.settings", s.skipRestart))
+	m.HandleFunc("POST /api/servers/{id}/wait/apply", s.api("server.control", s.applyWait))
+	m.HandleFunc("DELETE /api/servers/{id}/wait", s.api("server.control", s.cancelWait))
 	m.HandleFunc("POST /api/servers/{id}/command", s.api("console.write", s.command))
 	m.HandleFunc("POST /api/servers/{id}/announce", s.api("console.write", s.announce))
 	m.HandleFunc("GET /api/servers/{id}/resmon", s.api(signedIn, s.resmon))
@@ -649,13 +659,17 @@ func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request, me ctxUser) 
 
 // ---------- panel ----------
 
-func (s *Server) panel(w http.ResponseWriter, r *http.Request, _ ctxUser) error {
+func (s *Server) panel(w http.ResponseWriter, r *http.Request, u ctxUser) error {
 	var settings store.Settings
 	var instance string
 	s.App.Store.Read(func(st *store.State) { settings, instance = st.Settings, st.InstanceID })
 	source, checked, verr := s.App.VersionsMeta()
+	pu := s.App.PanelUpdate()
+	if !allServers(u) {
+		pu.Wait = nil // it counts busy servers and players on every server, also ones this user can't see
+	}
 	writeJSON(w, 200, map[string]any{
-		"version": buildinfo.Version, "settings": settings, "instanceId": instance, "update": s.App.PanelUpdate(),
+		"version": buildinfo.Version, "settings": settings, "instanceId": instance, "update": pu,
 		"versions": map[string]any{"source": source, "checkedAt": checked, "error": verr},
 	})
 	return nil
@@ -663,10 +677,11 @@ func (s *Server) panel(w http.ResponseWriter, r *http.Request, _ ctxUser) error 
 
 func (s *Server) panelSettings(w http.ResponseWriter, r *http.Request, u ctxUser) error {
 	var in struct {
-		PanelName  *string
-		SelfUpdate *string
-		CheckLatch *bool
-		PublicURL  *string
+		PanelName           *string
+		SelfUpdate          *string
+		SelfUpdateWhenEmpty *bool
+		CheckLatch          *bool
+		PublicURL           *string
 	}
 	if err := decode(r, &in); err != nil {
 		return err
@@ -688,6 +703,9 @@ func (s *Server) panelSettings(w http.ResponseWriter, r *http.Request, u ctxUser
 			default:
 				return badRequest(errors.New("unknown update policy"))
 			}
+		}
+		if in.SelfUpdateWhenEmpty != nil {
+			st.Settings.SelfUpdateWhenEmpty = *in.SelfUpdateWhenEmpty
 		}
 		if in.CheckLatch != nil {
 			checkChanged = st.Settings.CheckLatch != *in.CheckLatch
@@ -806,6 +824,21 @@ type serverView struct {
 	TokenSet bool                 `json:"tokenSet"`
 	Commands []supervisor.Command `json:"commands"`
 	Notices  noticesView          `json:"notices"`
+	// Restarts shadows store.Server's, which writes every-day restarts as plain strings: the browser always gets
+	// {at, days}, days empty for every day.
+	Restarts    []restartView    `json:"restarts"`
+	NextRestart *app.NextRestart `json:"nextRestart,omitempty"`
+	// NextDaily is the next daily restart, skipped or not: the one "Skip the next restart" applies to.
+	NextDaily *time.Time `json:"nextDaily,omitempty"`
+	// Warnings are setting problems to point out, e.g. "noRestartForUpdates" (see app.UpdateWarnings).
+	Warnings []string `json:"warnings"`
+	// Waiting is what waits for the server to empty: a daily restart, a game update, script reloads.
+	Waiting *app.EmptyWait `json:"waiting,omitempty"`
+}
+
+type restartView struct {
+	At   string `json:"at"`
+	Days []int  `json:"days"`
 }
 
 type noticesView struct {
@@ -835,6 +868,8 @@ func (s *Server) view(sv store.Server, set []string) serverView {
 	}
 	notices := noticesView{Enabled: !sv.NoticesOff, Connected: s.App.NoticesConnected(sv.ID), Version: bridge.Version(), Warnings: warnings, Lang: lang}
 	sv.BridgeKey = "" // the bridge's key never leaves the panel
+	sv.CrashLimit, sv.CrashWindow = sv.CrashLimits()
+	sv.EmptyWait = sv.EmptyWaitHours()
 	v := serverView{Server: sv, Status: s.App.Proc(sv.ID).Status(), Update: s.App.Product(sv.Game, sv.Version), Notices: notices}
 	if g, ok := games.ByID(sv.Game); ok {
 		v.GameName = g.Label
@@ -856,6 +891,19 @@ func (s *Server) view(sv store.Server, set []string) serverView {
 		v.Env = append(v.Env, ev)
 	}
 	v.Server.Env = nil
+	v.Restarts = make([]restartView, 0, len(sv.Restarts))
+	for _, r := range sv.Restarts {
+		v.Restarts = append(v.Restarts, restartView{At: r.At, Days: append([]int{}, r.Days...)})
+	}
+	v.NextRestart = s.App.NextRestart(sv)
+	if t, ok := app.NextScheduled(sv, time.Now()); ok {
+		v.NextDaily = &t
+	}
+	v.Warnings = app.UpdateWarnings(sv)
+	if v.Warnings == nil {
+		v.Warnings = []string{}
+	}
+	v.Waiting = s.App.Waiting(sv.ID)
 	v.Commands = s.App.Proc(sv.ID).Commands()
 	v.TokenSet = app.TokenSet(sv.Dir)
 	if j := s.App.Jobs.Active(sv.ID); j != nil {
@@ -956,7 +1004,12 @@ func (s *Server) patchServer(w http.ResponseWriter, r *http.Request, u ctxUser) 
 		Port        *int
 		AutoStart   *bool
 		AutoRestart *bool
-		Restarts    *[]string
+		CrashLimit  *int
+		CrashWindow *int
+		Restarts    *[]store.Restart // each "HH:MM" or {"at","days"}
+		MinUptime   *int             // hours; skip a scheduled restart this soon after a start (0 = off)
+		WhenEmpty   *bool            // daily restarts wait for the server to empty
+		EmptyWait   *int             // hours anything waits for the server to empty
 		GameUpdate  *string
 		NoticesOff  *bool
 		Warnings    *[]int
@@ -979,24 +1032,26 @@ func (s *Server) patchServer(w http.ResponseWriter, r *http.Request, u ctxUser) 
 	if in.Port != nil && (*in.Port < 1 || *in.Port > 65535) {
 		return fail(400, "badPort", "Port must be between 1 and 65535.")
 	}
-	var restarts []string
+	var restarts []store.Restart
 	if in.Restarts != nil {
-		if len(*in.Restarts) > 12 {
-			return fail(400, "tooMany", "At most 12 daily restarts.")
+		var err error
+		if restarts, err = cleanRestarts(*in.Restarts); err != nil {
+			return err
 		}
-		seen := map[string]bool{}
-		for _, t := range *in.Restarts {
-			if !hmRe.MatchString(t) {
-				return fail(400, "badTime", "Restart times use 24-hour HH:MM.")
-			}
-			if !seen[t] {
-				seen[t] = true
-				restarts = append(restarts, t)
-			}
-		}
-		sort.Strings(restarts)
 	}
-	if in.GameUpdate != nil && *in.GameUpdate != "manual" && *in.GameUpdate != "restart" {
+	if in.MinUptime != nil && (*in.MinUptime < 0 || *in.MinUptime > 12) {
+		return fail(400, "badMinUptime", "Hours since start must be between 0 and 12.")
+	}
+	if in.CrashLimit != nil && (*in.CrashLimit < 2 || *in.CrashLimit > 20) {
+		return fail(400, "badCrashLimit", "Crashes before giving up must be between 2 and 20.")
+	}
+	if in.CrashWindow != nil && (*in.CrashWindow < 5 || *in.CrashWindow > 120) {
+		return fail(400, "badCrashWindow", "The crash window must be between 5 and 120 minutes.")
+	}
+	if in.EmptyWait != nil && (*in.EmptyWait < 1 || *in.EmptyWait > 12) {
+		return fail(400, "badEmptyWait", "Waiting for an empty server must be 1 to 12 hours.")
+	}
+	if in.GameUpdate != nil && *in.GameUpdate != "manual" && *in.GameUpdate != "restart" && *in.GameUpdate != "empty" {
 		return badRequest(errors.New("unknown game update policy"))
 	}
 	var warnings []int
@@ -1041,8 +1096,27 @@ func (s *Server) patchServer(w http.ResponseWriter, r *http.Request, u ctxUser) 
 		if in.AutoRestart != nil {
 			x.AutoRestart = *in.AutoRestart
 		}
+		if in.CrashLimit != nil {
+			x.CrashLimit = *in.CrashLimit
+		}
+		if in.CrashWindow != nil {
+			x.CrashWindow = *in.CrashWindow
+		}
 		if in.Restarts != nil {
 			x.Restarts = restarts
+			// A skip is for the next daily restart; once the times change it may point at nothing, so it goes.
+			if next, ok := app.NextScheduled(*x, time.Now()); !ok || !next.Equal(x.SkipRestart) {
+				x.SkipRestart = time.Time{}
+			}
+		}
+		if in.MinUptime != nil {
+			x.RestartMinUptime = *in.MinUptime
+		}
+		if in.WhenEmpty != nil {
+			x.RestartWhenEmpty = *in.WhenEmpty
+		}
+		if in.EmptyWait != nil {
+			x.EmptyWait = *in.EmptyWait
 		}
 		if in.GameUpdate != nil {
 			x.GameUpdate = *in.GameUpdate
@@ -1066,6 +1140,168 @@ func (s *Server) patchServer(w http.ResponseWriter, r *http.Request, u ctxUser) 
 		}
 	}
 	s.App.Store.Audit(u.Username, "server.settings", sv.Name, nil)
+	return s.getServer(w, r, u)
+}
+
+// cleanRestarts checks daily restart times: at most 12, "HH:MM", weekdays 0 (Sunday) to 6. A time given twice is
+// kept once, and a restart on all 7 days is stored as every day.
+func cleanRestarts(in []store.Restart) ([]store.Restart, error) {
+	if len(in) > 12 {
+		return nil, fail(400, "tooMany", "At most 12 daily restarts.")
+	}
+	out := []store.Restart{}
+	seen := map[string]bool{}
+	for _, r := range in {
+		if !hmRe.MatchString(r.At) {
+			return nil, fail(400, "badTime", "Restart times use 24-hour HH:MM.")
+		}
+		on := map[int]bool{}
+		var days []int
+		for _, d := range r.Days {
+			if d < 0 || d > 6 {
+				return nil, fail(400, "badDay", "Weekdays are 0 (Sunday) to 6 (Saturday).")
+			}
+			if !on[d] {
+				on[d] = true
+				days = append(days, d)
+			}
+		}
+		if len(days) == 7 {
+			days = nil
+		}
+		sort.Ints(days)
+		if !seen[r.At] {
+			seen[r.At] = true
+			out = append(out, store.Restart{At: r.At, Days: days})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].At < out[j].At })
+	return out, nil
+}
+
+// restartOnce sets the server's one-off restart: at the next HH:MM (today or tomorrow) or in N minutes.
+func (s *Server) restartOnce(w http.ResponseWriter, r *http.Request, u ctxUser) error {
+	var in struct {
+		At string
+		In int
+	}
+	if err := decode(r, &in); err != nil {
+		return err
+	}
+	sv, err := s.server(r)
+	if err != nil {
+		return err
+	}
+	now := time.Now()
+	var at time.Time
+	switch {
+	case in.At != "" && in.In != 0:
+		return badRequest(errors.New("give a time or minutes, not both"))
+	case in.At != "":
+		if !hmRe.MatchString(in.At) {
+			return fail(400, "badTime", "Restart times use 24-hour HH:MM.")
+		}
+		hm, _ := time.Parse("15:04", in.At)
+		at = time.Date(now.Year(), now.Month(), now.Day(), hm.Hour(), hm.Minute(), 0, 0, now.Location())
+		if !at.After(now) {
+			at = at.AddDate(0, 0, 1)
+		}
+	default:
+		if in.In < 5 || in.In > 1440 {
+			return fail(400, "badMinutes", "A one-off restart is 5 to 1440 minutes from now.")
+		}
+		// Up to the next whole minute, so it shows as a plain time.
+		at = now.Add(time.Duration(in.In) * time.Minute)
+		if t := at.Truncate(time.Minute); !t.Equal(at) {
+			at = t.Add(time.Minute)
+		}
+	}
+	if err := s.App.Store.UpdateServer(sv.ID, func(x *store.Server) error {
+		x.RestartOnce = at
+		return nil
+	}); err != nil {
+		return err
+	}
+	s.App.Store.Audit(u.Username, "server.restartOnce", sv.Name, map[string]string{"at": at.Format("2006-01-02 15:04")})
+	return s.getServer(w, r, u)
+}
+
+func (s *Server) cancelRestartOnce(w http.ResponseWriter, r *http.Request, u ctxUser) error {
+	sv, err := s.server(r)
+	if err != nil {
+		return err
+	}
+	if !sv.RestartOnce.IsZero() {
+		if err := s.App.Store.UpdateServer(sv.ID, func(x *store.Server) error {
+			x.RestartOnce = time.Time{}
+			return nil
+		}); err != nil {
+			return err
+		}
+		s.App.Store.Audit(u.Username, "server.restartOnceRemove", sv.Name, map[string]string{"at": sv.RestartOnce.Format("2006-01-02 15:04")})
+	}
+	return s.getServer(w, r, u)
+}
+
+// skipRestart turns "Skip the next restart" on (for the next daily restart as of now) or off.
+func (s *Server) skipRestart(w http.ResponseWriter, r *http.Request, u ctxUser) error {
+	var in struct{ Skip bool }
+	if err := decode(r, &in); err != nil {
+		return err
+	}
+	sv, err := s.server(r)
+	if err != nil {
+		return err
+	}
+	var at time.Time
+	if in.Skip {
+		next, ok := app.NextScheduled(sv, time.Now())
+		if !ok {
+			return fail(400, "noRestart", "This server has no daily restart to skip.")
+		}
+		at = next
+	}
+	if at.Equal(sv.SkipRestart) {
+		return s.getServer(w, r, u)
+	}
+	if err := s.App.Store.UpdateServer(sv.ID, func(x *store.Server) error {
+		x.SkipRestart = at
+		return nil
+	}); err != nil {
+		return err
+	}
+	if in.Skip {
+		s.App.Store.Audit(u.Username, "server.skipRestart", sv.Name, map[string]string{"at": at.Format("2006-01-02 15:04")})
+	} else {
+		s.App.Store.Audit(u.Username, "server.skipRestartOff", sv.Name, map[string]string{"at": sv.SkipRestart.Format("2006-01-02 15:04")})
+	}
+	return s.getServer(w, r, u)
+}
+
+// applyWait does what waits for the server to empty right away: it restarts the server (installing a waiting game
+// update) or reloads the waiting scripts. A stopped server just gets its game update. Installing a game update
+// takes updates.game, as the Update button does.
+func (s *Server) applyWait(w http.ResponseWriter, r *http.Request, u ctxUser) error {
+	sv, err := s.server(r)
+	if err != nil {
+		return err
+	}
+	if err := s.App.ApplyWait(context.Background(), sv.ID, u.Username, perms.Has(u.Permissions, "updates.game")); err != nil {
+		return badRequest(err)
+	}
+	return s.getServer(w, r, u)
+}
+
+// cancelWait stops waiting for the server to empty: a waiting restart is skipped and updates wait for the next
+// restart instead.
+func (s *Server) cancelWait(w http.ResponseWriter, r *http.Request, u ctxUser) error {
+	sv, err := s.server(r)
+	if err != nil {
+		return err
+	}
+	if err := s.App.CancelWait(sv.ID, u.Username); err != nil {
+		return badRequest(err)
+	}
 	return s.getServer(w, r, u)
 }
 
@@ -2067,5 +2303,149 @@ func (s *Server) testWebhook(w http.ResponseWriter, r *http.Request, u ctxUser) 
 		return badRequest(err)
 	}
 	writeJSON(w, 200, map[string]bool{"ok": true})
+	return nil
+}
+
+// ---------- Alert rules ----------
+
+// alertNames are the rules' names in error messages.
+var alertNames = map[string]string{
+	store.AlertServerCPU: "Server CPU",
+	store.AlertServerMem: "Server memory",
+	store.AlertResource:  "Resource time",
+	store.AlertHostMem:   "Machine memory",
+	store.AlertDiskFree:  "Free disk space",
+}
+
+// allServers reports whether a user sees every server. Alert rules watch the whole machine, so only such users
+// change them.
+func allServers(u ctxUser) bool { return u.AllServers || perms.Has(u.Permissions, perms.All) }
+
+func (s *Server) listAlerts(w http.ResponseWriter, r *http.Request, u ctxUser) error {
+	rules := s.App.Store.AlertRules()
+	for i := range rules {
+		if rules[i].Servers == nil {
+			rules[i].Servers = []string{}
+		}
+		if rules[i].Cooldown <= 0 {
+			rules[i].Cooldown = store.DefaultAlertCooldown
+		}
+	}
+	// Users who don't see every server don't learn which hidden servers a rule watches: their ids are left out, and
+	// a rule that watches only hidden servers says so instead of looking like "All servers".
+	type ruleView struct {
+		store.AlertRule
+		Servers    []string `json:"servers"` // always a list, [] for every server
+		HiddenOnly bool     `json:"hiddenOnly,omitempty"`
+	}
+	views := make([]ruleView, len(rules))
+	for i, x := range rules {
+		v := ruleView{AlertRule: x, Servers: x.Servers}
+		if !allServers(u) && len(x.Servers) > 0 {
+			v.Servers = []string{}
+			for _, id := range x.Servers {
+				if u.CanServer(id) {
+					v.Servers = append(v.Servers, id)
+				}
+			}
+			v.HiddenOnly = len(v.Servers) == 0
+		}
+		views[i] = v
+	}
+	active := []app.ActiveAlert{}
+	for _, a := range s.App.ActiveAlerts() {
+		if a.ServerID == "" || u.CanServer(a.ServerID) {
+			active = append(active, a)
+		}
+	}
+	writeJSON(w, 200, map[string]any{"rules": views, "limits": store.AlertLimits, "active": active, "canEdit": allServers(u),
+		"cooldown": map[string]int{"min": store.MinAlertCooldown, "max": store.MaxAlertCooldown, "default": store.DefaultAlertCooldown}})
+	return nil
+}
+
+// cleanAlertRule checks one rule's numbers against its preset's limits and keeps only servers that exist.
+func cleanAlertRule(x store.AlertRule, exists func(id string) bool) (store.AlertRule, error) {
+	l, ok := store.AlertLimits[x.Kind]
+	if !ok {
+		return x, fail(400, "badKind", "Unknown or repeated alert rule.")
+	}
+	name := alertNames[x.Kind]
+	if x.Threshold < l.Min || x.Threshold > l.Max {
+		return x, fail(400, "badThreshold", fmt.Sprintf("%s: the limit must be between %g and %g.", name, l.Min, l.Max))
+	}
+	if x.Minutes < l.MinMinutes || x.Minutes > l.MaxMinutes {
+		return x, fail(400, "badMinutes", fmt.Sprintf("%s: the time must be %d to %d minutes.", name, l.MinMinutes, l.MaxMinutes))
+	}
+	if x.Cooldown != 0 && (x.Cooldown < store.MinAlertCooldown || x.Cooldown > store.MaxAlertCooldown) {
+		return x, fail(400, "badCooldown", fmt.Sprintf("%s: the quiet time must be %d to %d minutes.", name, store.MinAlertCooldown, store.MaxAlertCooldown))
+	}
+	var servers []string
+	if l.PerServer {
+		for _, id := range x.Servers {
+			if exists(id) && !slices.Contains(servers, id) {
+				servers = append(servers, id)
+			}
+		}
+		if len(x.Servers) > 0 && len(servers) == 0 {
+			return x, fail(400, "noServers", name+": choose at least one server, or all of them.")
+		}
+	}
+	x.Servers = servers
+	return x, nil
+}
+
+// saveAlerts replaces the alert rules. Every preset may be sent; ones left out keep what they had.
+func (s *Server) saveAlerts(w http.ResponseWriter, r *http.Request, u ctxUser) error {
+	var in struct{ Rules []store.AlertRule }
+	if err := decode(r, &in); err != nil {
+		return err
+	}
+	if !allServers(u) {
+		return fail(403, "allServers", "Alert rules cover the whole machine, so changing them needs access to every server.")
+	}
+	var rules []store.AlertRule
+	seen := map[string]bool{}
+	exists := func(id string) bool { _, ok := s.App.Store.Server(id); return ok }
+	for _, x := range in.Rules {
+		if seen[x.Kind] {
+			return fail(400, "badKind", "Unknown or repeated alert rule.")
+		}
+		seen[x.Kind] = true
+		rule, err := cleanAlertRule(x, exists)
+		if err != nil {
+			return err
+		}
+		rules = append(rules, rule)
+	}
+	var enabled []string
+	if err := s.App.Store.Update(func(st *store.State) error {
+		merged := st.AlertRules
+		for _, nr := range rules {
+			i := slices.IndexFunc(merged, func(r store.AlertRule) bool { return r.Kind == nr.Kind })
+			if i >= 0 {
+				merged[i] = nr
+			} else {
+				merged = append(merged, nr)
+			}
+		}
+		st.AlertRules = merged
+		for _, r := range merged {
+			if r.Enabled {
+				enabled = append(enabled, r.Kind)
+			}
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	s.App.Store.Audit(u.Username, "alerts.update", "", map[string]string{"enabled": strings.Join(enabled, ",")})
+	return s.listAlerts(w, r, u)
+}
+
+func (s *Server) diagnostics(w http.ResponseWriter, r *http.Request, u ctxUser) error {
+	// Each check has its own short timeout; this bounds the page as a whole.
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	writeJSON(w, 200, s.App.Diagnose(ctx, u.CanServer, allServers(u)))
 	return nil
 }

@@ -37,11 +37,16 @@
   }
 
   Events.on("latchadmin:notice", function (notice) {
+    // The server sends a JSON string; older bridges and some games hand over an object.
+    if (typeof notice === "string") {
+      try { notice = JSON.parse(notice); } catch (e) { return; }
+    }
     if (!notice || typeof notice !== "object") return;
     open();
     if (view < 0) {
       // No web view on this client: fall back to the game's own notification if there is one.
-      try { if (typeof Game !== "undefined" && Game.notify) Game.notify(String(notice.title || "") + (notice.text ? " - " + notice.text : "")); } catch (e) {}
+      // Kingdoms Connected has no Game.notify; there the notice is just skipped.
+      try { if (typeof Game !== "undefined" && typeof Game.notify === "function") Game.notify(String(notice.title || "") + (notice.text ? " - " + notice.text : "")); } catch (e) {}
       return;
     }
     if (ready) deliver(notice);

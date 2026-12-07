@@ -15,6 +15,7 @@ import {
   ServerIcon,
   SettingsIcon,
   SirenIcon,
+  StethoscopeIcon,
   SunIcon,
   UsersIcon,
 } from "lucide-react"
@@ -100,6 +101,7 @@ function Nav({ servers }) {
           {can("panel.activity") && item("/activity", t("nav.activity"), ActivityIcon)}
           {can("panel.settings") && item("/notifications", t("nav.notifications"), BellIcon)}
           {can("panel.users") && item("/users", t("nav.users"), UsersIcon)}
+          {can("panel.settings") && item("/diagnostics", t("nav.diagnostics"), StethoscopeIcon)}
           {item("/settings", t("nav.settings"), SettingsIcon)}
         </SidebarMenu>
       </SidebarGroup>

@@ -54,10 +54,16 @@ type App struct {
 	boardMu     sync.Mutex // one status board update at a time, so a board never gets two messages
 	resmon      resmonStore
 	notices     noticeHub
+	waits       waitHub // player counts, and work waiting for servers to empty
+	alerts      alertHub
+	loops       loopTracker
+	started     time.Time
 	// BridgeURL is the loopback address the latchadmin bridge resource asks for notices. Set by main.
 	BridgeURL string
 	// Restart is called after a self-update is swapped in. Set by main.
 	Restart func(exe string)
+	// PanelPort is the port the web panel listens on (a game server can't use it). Set by main.
+	PanelPort int
 }
 
 func New(dataDir string) (*App, error) {
@@ -71,7 +77,7 @@ func New(dataDir string) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
-	a := &App{Store: st, DataDir: dataDir, procs: map[string]*supervisor.Proc{}, Jobs: newJobs(), Logf: log.Printf, Metrics: metrics.Open(filepath.Join(dataDir, "metrics.json.gz")), notes: make(chan notify.Event, 200)}
+	a := &App{Store: st, DataDir: dataDir, procs: map[string]*supervisor.Proc{}, Jobs: newJobs(), Logf: log.Printf, Metrics: metrics.Open(filepath.Join(dataDir, "metrics.json.gz")), notes: make(chan notify.Event, 200), started: time.Now()}
 	return a, nil
 }
 
@@ -94,6 +100,14 @@ func (a *App) Proc(id string) *supervisor.Proc {
 	p := supervisor.New(id, filepath.Join(a.DataDir, "servers", id, "console"), func() (supervisor.Spec, error) { return a.spec(id) })
 	p.OnState = func(s supervisor.State) { a.onState(id, s) }
 	p.AutoRestart = func() bool { sv, ok := a.Store.Server(id); return ok && sv.AutoRestart }
+	p.CrashLimit = func() (int, time.Duration) {
+		sv, ok := a.Store.Server(id)
+		if !ok {
+			return 0, 0
+		}
+		n, m := sv.CrashLimits()
+		return n, time.Duration(m) * time.Minute
+	}
 	p.CanStart = a.canStart
 	a.procs[id] = p
 	return p
@@ -220,6 +234,11 @@ func (a *App) onState(id string, s supervisor.State) {
 		if !st.NextStart.IsZero() {
 			restart = "@restartIn|in=" + time.Until(st.NextStart).Round(time.Second).String()
 		}
+		loop := st.CrashLoop
+		if loop != nil {
+			restart = fmt.Sprintf("@loopStop|crashes=%d|minutes=%d", loop.Crashes, loop.Minutes)
+			a.Metrics.AddEvent(id, "crashLoop", "")
+		}
 		if sv, ok := a.Store.Server(id); ok {
 			fields := []notify.Field{{Label: "f.exit", Value: st.LastExit}, {Label: "f.game", Value: gameLine(sv)}}
 			if !st.StartedAt.IsZero() {
@@ -228,7 +247,15 @@ func (a *App) onState(id string, s supervisor.State) {
 			if st.Crashes > 1 {
 				fields = append(fields, notify.Field{Label: "f.crashes", Value: fmt.Sprint(st.Crashes)})
 			}
-			a.Notify(notify.Event{Kind: "server.crash", ServerID: id, Server: sv.Name, Link: "/servers/" + id, Vars: map[string]string{"restart": restart}, Fields: fields})
+			crash := notify.Event{Kind: "server.crash", ServerID: id, Server: sv.Name, Link: "/servers/" + id, Vars: map[string]string{"restart": restart}, Fields: fields}
+			if loop != nil {
+				// A channel that also gets the crash-loop alert hears about this crash once, from that alert.
+				crash.Unless = "server.crashLoop"
+				a.Notify(notify.Event{Kind: "server.crashLoop", ServerID: id, Server: sv.Name, Link: "/servers/" + id,
+					Vars:   map[string]string{"crashes": fmt.Sprint(loop.Crashes), "minutes": fmt.Sprint(loop.Minutes)},
+					Fields: []notify.Field{{Label: "f.exit", Value: st.LastExit}, {Label: "f.game", Value: gameLine(sv)}}})
+			}
+			a.Notify(crash)
 		}
 	}
 	a.mu.Lock()
@@ -384,6 +411,15 @@ func (a *App) DeleteServer(id string) error {
 				b.Enabled = false
 			}
 		}
+		for i := range st.AlertRules {
+			r := &st.AlertRules[i]
+			if len(r.Servers) == 0 {
+				continue
+			}
+			if r.Servers = slices.DeleteFunc(r.Servers, func(x string) bool { return x == id }); len(r.Servers) == 0 {
+				r.Enabled = false // same as webhooks: an empty list would mean every server
+			}
+		}
 		delete(st.PlayerRecords, id)
 		for k := range st.Notified {
 			if strings.Contains(k, ":"+id+":") {
@@ -402,6 +438,7 @@ func (a *App) DeleteServer(id string) error {
 	a.Metrics.Forget(id)
 	a.resmon.forget(id)
 	a.notices.forget(id)
+	a.waits.forget(id)
 	a.refreshMu.Lock()
 	delete(a.lastRefresh, id)
 	a.refreshMu.Unlock()
@@ -445,6 +482,10 @@ func (a *App) UpdateGame(id, version, user string) (*Job, error) {
 		v, backup, err := release.Update(ctx, g, sv.Dir, orUnknown(sv.Version), release.Options{Version: version, Progress: func(pr release.Progress) { j.Set(pr.Stage, pr.Done, pr.Total) }})
 		if err != nil {
 			p.Panelf("Update failed: %v", err)
+			a.waits.gameResult(id, version, false)
+			if sv.GameUpdate == "empty" && version != "" {
+				p.Panelf("Game update %s isn't tried again when the server empties. Press Update on the Updates tab to try again.", version)
+			}
 			a.Store.Audit(user, "game.updateFailed", sv.Name, map[string]string{"error": err.Error()})
 			// The error can name folders on this machine; Discord gets a pointer to the console instead.
 			a.Notify(notify.Event{Kind: "game.failed", ServerID: id, Server: sv.Name, Link: "/servers/" + id + "/updates", Fields: []notify.Field{{Label: "f.installed", Value: sv.Version}, {Label: "f.target", Value: version}, {Label: "f.error", Value: "@seeConsole"}}})
@@ -458,6 +499,7 @@ func (a *App) UpdateGame(id, version, user string) (*Job, error) {
 			return nil, err
 		}
 		_ = a.Store.UpdateServer(id, func(s *store.Server) error { s.Version = v; return nil })
+		a.waits.gameResult(id, v, true)
 		a.Store.Audit(user, "game.update", sv.Name, map[string]string{"from": sv.Version, "to": v, "backup": backup.Name})
 		a.Notify(notify.Event{Kind: "game.updated", ServerID: id, Server: sv.Name, Link: "/servers/" + id + "/updates", Vars: map[string]string{"version": v}, Fields: []notify.Field{{Label: "f.previous", Value: orUnknown(sv.Version)}, {Label: "f.version", Value: v}, {Label: "f.backup", Value: backup.Name}}})
 		p.Panelf("Updated to %s. Backup: backups/%s", v, backup.Name)
@@ -508,18 +550,20 @@ func (a *App) RestoreBackup(id, name, user string) error {
 
 // Run starts the background loops. It returns when ctx ends.
 func (a *App) Run(ctx context.Context) {
-	go a.every(ctx, 30*time.Minute, 5*time.Second, a.checkVersions)
-	go a.every(ctx, 15*time.Minute, 20*time.Second, a.report)
-	go a.every(ctx, 30*time.Minute, 2*time.Minute, a.autoScripts)
-	go a.every(ctx, 30*time.Second, 30*time.Second, a.schedule)
-	go a.every(ctx, metrics.Interval, metrics.Interval, a.collect)
+	go a.every(ctx, LoopVersionCheck, 30*time.Minute, 5*time.Second, a.checkVersions)
+	go a.every(ctx, LoopLatchReport, 15*time.Minute, 20*time.Second, a.report)
+	go a.every(ctx, LoopScriptUpdates, 30*time.Minute, 2*time.Minute, a.autoScripts)
+	go a.every(ctx, LoopScheduler, 30*time.Second, 30*time.Second, a.schedule)
+	go a.every(ctx, LoopCollector, metrics.Interval, metrics.Interval, a.collect)
 	go a.deliverLoop(ctx)
-	go a.every(ctx, time.Minute, 20*time.Second, a.updateBoards)
-	go a.every(ctx, 5*time.Minute, 5*time.Minute, func(context.Context) { _ = a.Metrics.Save() })
+	go a.every(ctx, LoopStatusBoards, time.Minute, 20*time.Second, a.updateBoards)
+	go a.every(ctx, LoopMetricsSave, 5*time.Minute, 5*time.Minute, func(context.Context) { a.loopFailed(LoopMetricsSave, a.Metrics.Save()) })
 	<-ctx.Done()
 }
 
-func (a *App) every(ctx context.Context, period, first time.Duration, fn func(context.Context)) {
+// every runs fn every period (the first time after first), noting each run for the Diagnostics page.
+func (a *App) every(ctx context.Context, id string, period, first time.Duration, fn func(context.Context)) {
+	a.loops.register(id, period, first, time.Now())
 	t := time.NewTimer(first)
 	defer t.Stop()
 	for {
@@ -527,14 +571,17 @@ func (a *App) every(ctx context.Context, period, first time.Duration, fn func(co
 		case <-ctx.Done():
 			return
 		case <-t.C:
+			a.loops.begin(id, time.Now())
 			func() {
 				defer func() {
 					if r := recover(); r != nil {
 						a.Logf("background task panicked: %v", r)
+						a.loops.fail(id, fmt.Sprintf("it stopped with an internal error: %v", r), time.Now())
 					}
 				}()
 				fn(ctx)
 			}()
+			a.loops.end(id, time.Now())
 			t.Reset(period)
 		}
 	}
@@ -542,54 +589,103 @@ func (a *App) every(ctx context.Context, period, first time.Duration, fn func(co
 
 // schedMu guards lastFired and warned: the scheduler uses them, and removing a server clears its entries.
 var (
-	schedMu   sync.Mutex
-	lastFired = map[string]string{}
+	schedMu sync.Mutex
+	// lastFired is the time of the restart each server last went through (run or skipped), so it is handled once.
+	lastFired = map[string]time.Time{}
 )
 
-// schedule runs daily restarts. A restart is also when a deferred game or panel update is applied.
+type dueRestart struct {
+	sv store.Server
+	Occurrence
+}
+
+// restartSkipped notes a restart that didn't run, in the console and the activity log.
+func (a *App) restartSkipped(sv store.Server, o Occurrence) {
+	at := o.At.Format("15:04")
+	if o.Skip == SkipRecent {
+		a.Proc(sv.ID).Panelf("Scheduled restart at %s skipped: the server started less than %d hour(s) before it", at, sv.RestartMinUptime)
+	} else {
+		a.Proc(sv.ID).Panelf("Scheduled restart at %s skipped, as asked", at)
+	}
+	a.Store.Audit("scheduler", "server.restartSkipped", sv.Name, map[string]string{"at": at, "reason": o.Skip})
+}
+
+// schedWindow is where the scheduler starts looking for restarts that are due: it ticks every 30 seconds, so a
+// minute back, but never at or before the panel started. A restart that ran (or was skipped) just before a panel
+// restart, such as the one that installed a panel update, isn't run a second time.
+func schedWindow(now, panelStarted time.Time) time.Time {
+	after := now.Add(-time.Minute)
+	if panelStarted.After(after) {
+		return panelStarted.In(now.Location())
+	}
+	return after
+}
+
+// schedule runs daily and one-off restarts, and what waits for a server to empty. A restart is also when a deferred
+// game or panel update is applied.
 func (a *App) schedule(ctx context.Context) {
 	now := time.Now()
 	a.warnRestarts(now)
-	hm := now.Format("15:04")
-	day := now.Format("2006-01-02")
-	var due []store.Server
+	var due []dueRestart
 	schedMu.Lock()
-	a.Store.Read(func(st *store.State) {
-		for _, sv := range st.Servers {
-			for _, r := range sv.Restarts {
-				if r == hm && lastFired[sv.ID] != day+hm {
-					due = append(due, sv)
-					lastFired[sv.ID] = day + hm
+	for _, sv := range a.Store.Servers() {
+		list := occurrences(sv, schedWindow(now, a.started), now, a.runningSince(sv.ID))
+		if len(list) > 0 {
+			o := list[len(list)-1]
+			if !lastFired[sv.ID].Equal(o.At) {
+				lastFired[sv.ID] = o.At
+				if o.Skip != "" {
+					a.restartSkipped(sv, o)
+				} else {
+					due = append(due, dueRestart{sv, o})
 				}
 			}
 		}
-	})
+		// A one-off restart and a skip are used up once their time passes, whether or not the server was running.
+		if (!sv.RestartOnce.IsZero() && !sv.RestartOnce.After(now)) || (!sv.SkipRestart.IsZero() && !sv.SkipRestart.After(now)) {
+			_ = a.Store.UpdateServer(sv.ID, func(x *store.Server) error {
+				if !x.RestartOnce.IsZero() && !x.RestartOnce.After(now) {
+					x.RestartOnce = time.Time{}
+				}
+				if !x.SkipRestart.IsZero() && !x.SkipRestart.After(now) {
+					x.SkipRestart = time.Time{}
+				}
+				return nil
+			})
+		}
+	}
 	schedMu.Unlock()
-	for _, sv := range due {
+	for _, d := range due {
+		sv := d.sv
 		p := a.Proc(sv.ID)
-		if p.Status().State != supervisor.Running {
+		st := p.Status()
+		if st.State != supervisor.Running {
 			continue
 		}
-		p.Panelf("Scheduled restart")
-		fields := []notify.Field{{Label: "f.time", Value: hm}}
-		if pl := p.Status().Players; pl != nil {
+		if d.Kind == RestartScheduled && sv.RestartWhenEmpty && !a.waits.empty(sv.ID, st.StartedAt, now) {
+			a.waitRestart(sv, d.At, now)
+			continue
+		}
+		phrase := ""
+		if d.Kind == RestartOnce {
+			p.Panelf("One-off restart")
+			phrase = "server.restart.once"
+		} else {
+			p.Panelf("Scheduled restart")
+		}
+		fields := []notify.Field{{Label: "f.time", Value: d.At.Format("15:04")}}
+		if pl := st.Players; pl != nil {
 			fields = append(fields, notify.Field{Label: "f.players", Value: fmt.Sprint(*pl)})
 		}
-		a.Notify(notify.Event{Kind: "server.restart", ServerID: sv.ID, Server: sv.Name, Link: "/servers/" + sv.ID, Fields: fields})
-		if a.hasPendingSelf() && !a.Jobs.Busy() {
-			// Every server comes back after the panel restarts.
-			a.applySelfUpdate(ctx)
-			return
+		a.Notify(notify.Event{Kind: "server.restart", Phrase: phrase, ServerID: sv.ID, Server: sv.Name, Link: "/servers/" + sv.ID, Fields: fields})
+		if a.restartNow(ctx, sv, "scheduler", d.Kind == RestartScheduled, true) {
+			return // every server comes back after the panel restarts
 		}
-		if sv.GameUpdate == "restart" {
-			if latest := a.latestGame(sv.Game); latest != "" && sv.Version != "" && compare(latest, sv.Version) > 0 {
-				_, _ = a.UpdateGame(sv.ID, latest, "scheduler")
-				continue
-			}
-		}
-		go func() { _ = p.Restart() }()
 	}
-	if a.hasPendingSelf() && !a.Running() && !a.Jobs.Busy() {
+	if a.runWaits(ctx, now) {
+		return
+	}
+	if !a.Jobs.Busy() && a.selfUpdateDue("", now) {
 		a.applySelfUpdate(ctx)
 	}
 }

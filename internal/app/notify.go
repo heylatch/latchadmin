@@ -46,19 +46,28 @@ func (a *App) deliver(ctx context.Context, e notify.Event) {
 	a.Store.Read(func(st *store.State) {
 		panel = st.Settings.PanelName
 		for _, w := range st.Webhooks {
-			if !w.Enabled || !slices.Contains(w.Events, e.Kind) {
-				continue
+			if wants(w, e) {
+				hooks = append(hooks, w)
 			}
-			if e.ServerID != "" && len(w.Servers) > 0 && !slices.Contains(w.Servers, e.ServerID) {
-				continue
-			}
-			hooks = append(hooks, w)
 		}
 	})
 	for _, w := range hooks {
 		a.SendWebhook(ctx, w, e, panel)
 		time.Sleep(500 * time.Millisecond) // stay well under Discord's per-webhook limit
 	}
+}
+
+// wants reports whether a webhook gets an event: it's on, picked the event (and not the one that replaces it) and
+// covers the server. Machine-wide alerts (machine memory, disk space) go only to webhooks for every server: they
+// describe the whole machine, and a drive's message names every server on it.
+func wants(w store.Webhook, e notify.Event) bool {
+	if !w.Enabled || !slices.Contains(w.Events, e.Kind) || (e.Unless != "" && slices.Contains(w.Events, e.Unless)) {
+		return false
+	}
+	if e.ServerID == "" {
+		return e.Kind != "alert" || len(w.Servers) == 0
+	}
+	return len(w.Servers) == 0 || slices.Contains(w.Servers, e.ServerID)
 }
 
 // SendWebhook posts one event to one webhook and records the outcome.

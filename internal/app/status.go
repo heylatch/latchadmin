@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/heylatch/latchadmin/internal/notify"
@@ -63,14 +64,22 @@ func (a *App) updateBoards(ctx context.Context) {
 	defer a.boardMu.Unlock()
 	var boards []store.StatusBoard
 	a.Store.Read(func(st *store.State) { boards = append(boards, st.StatusBoards...) })
+	on := 0
 	for _, b := range boards {
 		if !b.Enabled {
 			continue
 		}
+		on++
 		if b.LastError != "" && time.Since(b.LastTryAt) < boardRetry {
 			continue
 		}
-		_ = a.sendBoard(ctx, b, false, false)
+		if err := a.sendBoard(ctx, b, false, false); err != nil {
+			// The webhook address holds its token: the error is redacted like the board's own.
+			a.loopFailed(LoopStatusBoards, fmt.Errorf("%s: %s", b.Title, notify.Redact(err.Error())))
+		}
+	}
+	if on == 0 {
+		a.loops.idle(LoopStatusBoards, "noBoards")
 	}
 }
 

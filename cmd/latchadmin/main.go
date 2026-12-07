@@ -50,6 +50,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("LatchAdmin can't start: %v", err)
 	}
+	a.PanelPort = *port
 	srv := web.New(a, ui.FS())
 	interactive := setupTerminal()
 	color = (interactive || os.Getenv("FORCE_COLOR") != "") && os.Getenv("NO_COLOR") == ""

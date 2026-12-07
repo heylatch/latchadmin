@@ -51,3 +51,35 @@ export function formatDuration(from) {
 }
 
 export const isZeroTime = (v) => !v || String(v).startsWith("0001")
+
+// panelClock reads the wall-clock time a server-sent time carries in its own UTC offset, which is the panel
+// machine's time zone. Restart times are set in that zone, so they're shown in it too, not in the browser's.
+function panelClock(v) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::\d{2}(?:\.\d+)?)?(Z|([+-])(\d{2}):(\d{2}))$/.exec(String(v))
+  if (!m) return null
+  const offset = m[6] === "Z" ? 0 : (m[7] === "-" ? -1 : 1) * (Number(m[8]) * 60 + Number(m[9]))
+  return { wall: new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]))), offset }
+}
+
+// formatSoon is a time in the coming week, in the panel machine's time: just the time today, otherwise with the
+// weekday ("Tue 04:00").
+export function formatSoon(v) {
+  if (isZeroTime(v)) return "—"
+  const c = panelClock(v)
+  if (!c) {
+    const d = new Date(v)
+    if (d.toDateString() === new Date().toDateString()) return formatTime(d)
+    return d.toLocaleString(locale(), { weekday: "short", hour: "2-digit", minute: "2-digit" })
+  }
+  const opts = { hour: "2-digit", minute: "2-digit", timeZone: "UTC" }
+  const today = new Date(Date.now() + c.offset * 60000).toISOString().slice(0, 10)
+  if (c.wall.toISOString().slice(0, 10) === today) return c.wall.toLocaleTimeString(locale(), opts)
+  return c.wall.toLocaleString(locale(), { weekday: "short", ...opts })
+}
+
+// weekdays are 0 (Sunday) to 6 in the panel's language, starting the week on Monday.
+export function weekdays(style = "short") {
+  const f = new Intl.DateTimeFormat(locale(), { weekday: style, timeZone: "UTC" })
+  // 2024-01-07 was a Sunday.
+  return [1, 2, 3, 4, 5, 6, 0].map((d) => ({ day: d, label: f.format(new Date(Date.UTC(2024, 0, 7 + d))) }))
+}

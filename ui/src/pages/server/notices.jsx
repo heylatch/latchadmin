@@ -94,7 +94,7 @@ export function NoticesCard({ server, reload }) {
                   ))}
                 </ToggleGroup>
                 <FieldDescription>
-                  {server.restarts?.length ? t("notices.warningsHelp", { times: server.restarts.join(", ") }) : t("notices.noRestarts")} {t("notices.warningsMax", { max: MAX_WARNINGS })}
+                  {server.restarts?.length ? t("notices.warningsHelp", { times: server.restarts.map((r) => r.at).join(", ") }) : t("notices.noRestarts")} {t("notices.warningsMax", { max: MAX_WARNINGS })}
                 </FieldDescription>
               </Field>
               <Field>

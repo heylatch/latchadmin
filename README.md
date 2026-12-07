@@ -6,7 +6,9 @@
 
 **Servers**
 - Install a server from the official MafiaHub release in seconds (only the server files are downloaded, not the game client), or add a server folder you already have without changing any file in it.
-- Start, stop and restart. Crash restarts with back-off and daily scheduled restarts.
+- Start, stop and restart. Crash restarts with back-off and daily scheduled restarts. A server that keeps crashing (5 times in 15 minutes by default, set per server under **Settings → Restart after a crash**) isn't restarted again until someone starts it, and the panel shows why.
+- Restart schedule under **Settings → Daily restarts**: each time can run every day or only on chosen weekdays. Add a one-off restart (at a time, or in 5 to 1440 minutes), skip only the next scheduled restart (written to the activity log), and skip a scheduled restart when the server started less than N hours before it (0 to 12, off by default). The server page shows when the next restart is and whether it's skipped. One-off restarts get the same in-game warnings as scheduled ones.
+- Wait for an empty server: daily restarts can wait until no one is playing (**Settings → Daily restarts → Wait until the server is empty**, up to 1 to 12 hours, 2 by default, off by default). Empty means two player counts of 0 in a row from the once-a-minute player check. If players are still on when the wait runs out, the server restarts then, after the usual in-game warnings. The server page and the overview show what's waiting and until when, with **Apply now** and **Stop waiting**. Applying a waiting game update takes the game update permission. Restart times are the panel machine's time, and the panel shows them in that time whatever the browser's time zone.
 - Live console with command suggestions taken from your server's own `help`, plus clear and download.
 - Resources: list, enable and disable, upload a .zip, restart one while the server runs.
 - Configuration: environment variables (secrets stored encrypted), `server.json`, resource `data/*.json` and the MafiaHub server token.
@@ -17,20 +19,21 @@
 
 **Updates**
 - Game updates in one click, with a backup first and one-click restore (the last 5 backups are kept).
-- Install new game versions by hand or at the next scheduled restart.
+- Install new game versions by hand, at the next scheduled restart, or when the server is empty (right away if it's stopped; after the server's wait limit, with a warned restart). If updates wait for a restart but the server has no daily restarts, the panel warns you.
 - LatchAdmin updates itself from signed GitHub releases.
 
 **Latch scripts**
 - Link your [Latch](https://heylatch.app) account and install the scripts you bought on each server.
-- Keep them up to date by hand, at the next restart, or right away.
+- Keep them up to date by hand, at the next restart, when the server is empty (the resource is reloaded once no one is playing), or right away.
 
 **Watching**
 - Statistics for every server and the machine: players, CPU, memory, uptime and crashes, from 1 hour to 7 days.
-- Discord alerts for your staff: crashes, restarts, game and panel updates, script updates, player records.
-- Announcements and restart warnings on players' screens: write a message in the panel and it shows at the top of every player's screen, and before each scheduled restart players get a countdown (10, 5 and 1 minutes by default). LatchAdmin keeps a small `latchadmin` resource in the server for this.
+- Discord alerts for your staff: crashes, crash loops, restarts, game and panel updates, script updates, player records, and alert rules for high CPU or memory, a slow resource, machine memory and low disk space.
+- Announcements and restart warnings on players' screens: write a message in the panel and it shows at the top of every player's screen, and before each scheduled or one-off restart players get a countdown (10, 5 and 1 minutes by default). LatchAdmin keeps a small `latchadmin` resource in the server for this. It works on Arcane MP, Kingdoms Connected and Mafia 2 Online.
 - Resource performance: the script time, memory and slow ticks of every resource, from the server's own resource monitor.
 - A public status message for your players: which servers are online, how many are playing and how to connect, kept up to date in one Discord message.
 - Activity log of who did what.
+- Diagnostics (**Panel → Diagnostics**, for users who can change panel settings): the panel's version, system, uptime and free disk space; when each background task (scheduler, statistics, version check, Latch report, script updates, status boards) last ran and its last error; and for each server you can see, whether its port in `server.json` matches the panel, another server uses the same port, the game port answers while it runs, the port is free (UDP and TCP) while it's stopped, the MafiaHub server token is set, the in-game notices bridge is connected and the resource monitor works. It also gives copy-ready firewall commands for each server's port and a **Copy for support** button for a plain-text summary without folder paths, user names, tokens or other secrets. The checks run when you open the page or press **Run again**, only on this machine.
 
 **Languages**
 - The panel speaks English, German, Spanish, French, Italian, Portuguese, Russian and Turkish. Discord messages and in-game restart warnings come in English or Turkish.
@@ -124,7 +127,7 @@ To show your server in the in-game server browser, register it on [mafiahub.dev]
 
 1. Open the **Latch** page and choose **Link with Latch**. The panel shows a code; approve it on heylatch.app. The panel receives a key that can only list and download the scripts in your Library and send the panel's report every 15 minutes (versions and installed Latch scripts, see [docs/TELEMETRY.md](docs/TELEMETRY.md)). You can revoke it any time on heylatch.app under Settings > API keys.
 2. Add your license key as `LATCH_LICENSE` under **Configuration → Environment variables** (mark it secret). Your keys are at [heylatch.app/app/keys](https://heylatch.app/app/keys).
-3. On each server's **Latch scripts** tab, install scripts and choose how they update: when you click Update, at the next restart, or right away.
+3. On each server's **Latch scripts** tab, install scripts and choose how they update: when you click Update, at the next restart, when the server is empty, or right away.
 
 ## Users and permissions
 
@@ -149,12 +152,14 @@ Both kinds of message use a Discord webhook (Discord: Server settings → Integr
 
 **Staff alerts.** Under **Notifications → Staff alerts**, pick the events and the servers a channel hears about. Messages carry the event, the server's name and details like versions or player counts, never config, keys or console output. Set **Settings → Public address** to get an "Open in panel" button on each message.
 
+**Alert rules.** Also under **Notifications**, five preset rules post to the webhooks that tick **Alert rules**: a server's CPU above a share of one core, a server's memory above some GB, any resource's script time per tick above some ms (the message names the resource; needs the game's `resmon`), the machine's memory above a percentage, and free space below some GB on the panel's drive or a server's drive (the message names the drive, such as `C:` or `/`, or says "a network drive", never a folder). Each rule has an on/off switch, a limit, how many minutes the value must stay past it, how often it may post at most (default every 30 minutes) and, except machine memory, the servers it covers. A rule sends one alert when it trips and one "back to normal" message once the value has stayed back for a minute; a trip inside the quiet time sends nothing, and neither does its recovery. Resources of one server that trip at the same time share one message that names the slowest three. Machine memory and disk space alerts go only to webhooks that cover every server. Rules are checked with the statistics the panel already collects (CPU and memory every 15 seconds, averaged over the last minute for CPU, resources once a minute), and their state is kept in memory, so a panel restart starts them over. The card also lists the crash-loop limit, which is set per server. Only users with access to every server can change the rules.
+
 **Public server status.** Under **Notifications → Public server status**, add a message for a channel your players can see. Choose the servers, the address players connect to for each one, a short "how to join" text and up to 3 link buttons (Discord invite, website, rules); the dialog shows a preview. The panel posts one message and edits it in place when a server goes up or down or the player count changes (at most once a minute, and at least every 5 minutes so "Updated" stays current). When the panel shuts down, the servers show as offline. It shows only what you chose: never the panel's address, config or console. "Post again at the bottom" moves the message under newer ones in the channel.
 
 ## Updates
 
-- **Game:** the server's **Updates** tab shows the installed and latest MafiaHub versions. Updating stops the server, backs up the runtime, `server.json` and `data/`, installs the new version and starts it again; if anything fails the backup is put back.
-- **Panel:** under **Settings**, choose whether LatchAdmin installs urgent updates by itself (default), every update, or none. Updates install only while no server is running or at a scheduled restart, so players aren't kicked by a panel update.
+- **Game:** the server's **Updates** tab shows the installed and latest MafiaHub versions. Updating stops the server, backs up the runtime, `server.json` and `data/`, installs the new version and starts it again; if anything fails the backup is put back. Set to **When the server is empty**, a new version installs once no one is playing, at once on a stopped server, and with a warned restart when the server's wait limit (**Settings → Daily restarts**) runs out. If that update fails, the same version isn't tried again on its own when the server empties (so a busy server isn't restarted for it over and over); press **Update** to try again, or it goes in with a newer version or a daily restart.
+- **Panel:** under **Settings**, choose whether LatchAdmin installs urgent updates by itself (default), every update, or none. Updates install only while no server is running or at a daily scheduled restart (not a one-off restart or **Apply now**), so players aren't kicked by a panel update. With **Only when every server is empty** on (off by default), a downloaded update also waits until no one is playing on any running server, and installs as soon as they're all empty; after 6 hours (1 hour for an urgent release) it installs by the usual rule again.
 - **Update cards:** every available panel or game update shows a card at the top of the panel until it's installed: a calm one for regular updates (shown to the people who can install them) and a red one, shown to everyone, when the Latch team marked the release urgent.
 
 ## Options
@@ -174,7 +179,7 @@ Everything the panel keeps is in the data folder: `latchadmin.json` (settings an
 
 - **A server exits right after starting on Windows:** install the Visual C++ Redistributable linked above.
 - **"Server will not be announced to masterlist" in the console:** the MafiaHub server token is missing.
-- **Players can't connect:** open the game port for both UDP and TCP, and check that the port in `server.json` matches the one you registered on MafiaHub.
+- **Players can't connect:** open the game port for both UDP and TCP, and check that the port in `server.json` matches the one you registered on MafiaHub. **Panel → Diagnostics** points out port clashes and ports in use, and has the firewall commands for each server.
 - **Forgot your password:** another user with the "manage users" permission can set a new one. If you're the only user, stop the panel, move `latchadmin-data` away and set up again (your servers' files are untouched; add them back with "Use an existing server").
 
 ## Trust

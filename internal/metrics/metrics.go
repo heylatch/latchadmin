@@ -160,6 +160,21 @@ func summarise(list []Sample, t int64) Sample {
 	return out
 }
 
+// Recent returns the raw samples for key since from (unix seconds), oldest first.
+func (s *Store) Recent(key string, from int64) []Sample {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sr := s.Series[key]
+	if sr == nil {
+		return nil
+	}
+	i := len(sr.Raw)
+	for i > 0 && sr.Raw[i-1].T >= from {
+		i--
+	}
+	return append([]Sample(nil), sr.Raw[i:]...)
+}
+
 // Forget drops a removed server's history.
 func (s *Store) Forget(key string) {
 	s.mu.Lock()

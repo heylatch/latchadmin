@@ -14,6 +14,7 @@ import { SessionProvider, useSession } from "@/lib/session"
 import { LoginPage, SetupPage } from "@/pages/auth"
 import ActivityPage from "@/pages/activity"
 import AddServerPage from "@/pages/add-server"
+import DiagnosticsPage from "@/pages/diagnostics"
 import LatchPage from "@/pages/latch"
 import OverviewPage from "@/pages/overview"
 import ServerPage from "@/pages/server/server"
@@ -42,6 +43,7 @@ function App() {
         <Route path="latch" element={<LatchPage />} />
         <Route path="activity" element={<ActivityPage />} />
         <Route path="notifications" element={<NotificationsPage />} />
+        <Route path="diagnostics" element={<DiagnosticsPage />} />
         <Route path="users" element={<UsersPage />} />
         <Route path="settings" element={<SettingsPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />

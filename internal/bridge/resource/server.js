@@ -10,22 +10,62 @@ const KEY = process.env.LATCHADMIN_BRIDGE_TOKEN || "";
 const EVENT = "latchadmin:notice";
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-function players() {
-  try {
-    if (typeof PlayerManager !== "undefined" && typeof PlayerManager.getAll === "function") return PlayerManager.getAll() || [];
-  } catch (e) {}
-  return [];
+// list turns what a game hands back (an array, a collection with forEach, or anything iterable) into an array.
+function list(all) {
+  if (!all) return [];
+  if (Array.isArray(all)) return all;
+  const out = [];
+  if (typeof all.forEach === "function") all.forEach((p) => out.push(p));
+  else if (typeof all[Symbol.iterator] === "function") for (const p of all) out.push(p);
+  return out;
 }
 
-function show(notice) {
-  let count = 0;
-  for (const player of players()) {
+// players finds the connected players; each MafiaHub game keeps them somewhere else. null means this game offers no
+// way to list them.
+function players() {
+  const ways = [
+    // Arcane MP
+    () => (typeof PlayerManager !== "undefined" && typeof PlayerManager.getAll === "function" ? PlayerManager.getAll() : undefined),
+    // Kingdoms Connected
+    () => (typeof Player !== "undefined" && Player.all !== undefined ? (typeof Player.all === "function" ? Player.all() : Player.all) : undefined),
+    // Mafia 2 Online
+    () => (typeof World !== "undefined" && World.players !== undefined ? World.players : undefined),
+  ];
+  for (const way of ways) {
     try {
-      player.emit(EVENT, notice);
+      const all = way();
+      if (all !== undefined && all !== null) return list(all);
+    } catch (e) {}
+  }
+  return null;
+}
+
+// broadcast hands the notice to every player and returns how many got it, or null when the game can't say. The
+// notice goes as a JSON string: every game passes strings through as they are.
+function broadcast(notice) {
+  const payload = JSON.stringify(notice);
+  const all = players();
+  if (typeof Events !== "undefined" && typeof Events.emitAllClients === "function") {
+    try {
+      Events.emitAllClients(EVENT, payload);
+      return all ? all.length : null;
+    } catch (e) {}
+  }
+  let count = 0;
+  for (const player of all || []) {
+    try {
+      player.emit(EVENT, payload);
       count++;
     } catch (e) {}
   }
-  console.log(`${notice.kind === "restart" ? "Restart warning" : "Announcement"} shown to ${count} player${count === 1 ? "" : "s"}`);
+  return count;
+}
+
+function show(notice) {
+  const what = notice.kind === "restart" ? "Restart warning" : "Announcement";
+  const count = broadcast(notice);
+  if (count === null) console.log(`${what} sent to all players`);
+  else console.log(`${what} shown to ${count} player${count === 1 ? "" : "s"}`);
 }
 
 async function listen() {

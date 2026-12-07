@@ -1,13 +1,13 @@
 import { Link, useOutletContext } from "react-router"
 import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
-import { ArrowUpCircleIcon, FolderInputIcon, PlayIcon, PlusIcon, RotateCwIcon, ServerIcon, SirenIcon, SquareIcon } from "lucide-react"
+import { ArrowUpCircleIcon, FolderInputIcon, HourglassIcon, OctagonXIcon, PlayIcon, PlusIcon, RotateCwIcon, ServerIcon, SirenIcon, SquareIcon } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardAction, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
 import { ConfirmButton, EmptyState, PageHeader, Query, StateBadge } from "@/components/common"
 import { api } from "@/lib/api"
-import { formatBytes, formatDuration } from "@/lib/format"
+import { formatBytes, formatDuration, formatSoon } from "@/lib/format"
 import { useCan, useSession } from "@/lib/session"
 import { newer } from "@/lib/version"
 
@@ -112,6 +112,18 @@ function ServerCard({ server, onChange }) {
             {t("server.updateAvailable", { version: latest })}
           </Badge>
         ) : null}
+        {s.state === "crashed" && s.crashLoop && (
+          <Badge variant="destructive" className="gap-1">
+            <OctagonXIcon aria-hidden="true" />
+            {t("server.crashLoopTitle", { count: s.crashLoop.crashes, minutes: s.crashLoop.minutes })}
+          </Badge>
+        )}
+        {server.waiting && (
+          <Badge variant="secondary" className="gap-1 font-normal">
+            <HourglassIcon aria-hidden="true" />
+            {t("wait.badge", { time: formatSoon(server.waiting.deadline) })}
+          </Badge>
+        )}
         {s.state === "crashed" && s.lastExit && <p className="text-sm text-destructive">{t("server.crashedNote", { exit: s.lastExit })}</p>}
       </CardContent>
       <CardFooter className="mt-auto flex-wrap gap-2">

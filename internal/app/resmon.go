@@ -133,3 +133,20 @@ func (a *App) ResourcePerformance(id string, from time.Time, top int) ResourcePe
 	}
 	return out
 }
+
+// resmonSupport tells whether the server's current run (started at started) has resmon: "yes" once a table came
+// back, "no" when the game doesn't have the command, "unknown" until the first try.
+func (a *App) resmonSupport(id string, started time.Time) string {
+	a.resmon.mu.Lock()
+	defer a.resmon.mu.Unlock()
+	if started.IsZero() {
+		return "unknown"
+	}
+	if t, ok := a.resmon.unsupported[id]; ok && t.Equal(started) {
+		return "no"
+	}
+	if pts := a.resmon.points[id]; len(pts) > 0 && pts[len(pts)-1].T >= started.Unix() {
+		return "yes"
+	}
+	return "unknown"
+}

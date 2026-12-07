@@ -20,11 +20,12 @@ import { useApi } from "@/hooks/use-api"
 import { api } from "@/lib/api"
 import { formatRelative, isZeroTime } from "@/lib/format"
 import { useCan } from "@/lib/session"
+import { AlertRules } from "@/pages/alert-rules"
 import { StatusBoards } from "@/pages/status-boards"
 import { cn } from "@/lib/utils"
 
 // Sensible first choice: the events that need attention.
-const DEFAULT_EVENTS = ["server.crash", "game.available", "game.failed", "panel.available", "latch.lost"]
+const DEFAULT_EVENTS = ["server.crash", "alert", "server.crashLoop", "game.available", "game.failed", "panel.available", "latch.lost"]
 
 function WebhookDialog({ hook, groups, servers, onClose, onSaved }) {
   const { t, i18n } = useTranslation()
@@ -307,6 +308,7 @@ export default function NotificationsPage() {
           }
         </Query>
       </section>
+      <AlertRules servers={servers.data ?? []} webhooks={query.data?.webhooks ?? []} />
       <StatusBoards servers={servers.data ?? []} />
       <p className="text-xs text-muted-foreground">{t("notify.privacy")}</p>
       {dialog && query.data && <WebhookDialog hook={dialog.hook} groups={query.data.groups} servers={servers.data ?? []} onClose={() => setDialog(null)} onSaved={query.reload} />}

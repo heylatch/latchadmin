@@ -84,6 +84,20 @@ export default function ScriptsTab({ server }) {
           </AlertDescription>
         </Alert>
       )}
+      {server.warnings?.includes("noRestartForScripts") && (
+        <Alert>
+          <TriangleAlertIcon aria-hidden="true" />
+          <AlertTitle>{t("updates.needsSchedule")}</AlertTitle>
+          <AlertDescription className="flex flex-wrap items-center justify-between gap-3">
+            <span>{t("serverSettings.noRestartForScripts")}</span>
+            {can("server.settings") && (
+              <Button size="sm" variant="outline" asChild>
+                <Link to={`/servers/${server.id}/settings`}>{t("updates.setSchedule")}</Link>
+              </Button>
+            )}
+          </AlertDescription>
+        </Alert>
+      )}
       <Query query={libraryQuery}>
         {(rows) =>
           !rows?.length ? (
@@ -132,7 +146,7 @@ export default function ScriptsTab({ server }) {
                               <SelectValue />
                             </SelectTrigger>
                             <SelectContent position="popper">
-                              {["manual", "restart", "now"].map((p) => (
+                              {["manual", "restart", "empty", "now"].map((p) => (
                                 <SelectItem key={p} value={p}>
                                   {t(`scripts.policies.${p}`)}
                                 </SelectItem>
