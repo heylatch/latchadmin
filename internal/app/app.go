@@ -479,7 +479,7 @@ func (a *App) UpdateGame(id, version, user string) (*Job, error) {
 		}
 		defer p.SetUpdating(false)
 		p.Panelf("Updating %s %s → %s", g.Label, sv.Version, version)
-		v, backup, err := release.Update(ctx, g, sv.Dir, orUnknown(sv.Version), release.Options{Version: version, Progress: func(pr release.Progress) { j.Set(pr.Stage, pr.Done, pr.Total) }})
+		v, backup, err := release.Update(ctx, g, sv.Dir, orUnknown(sv.Version), release.Options{Version: version, Keep: sv.KeepVersions, Progress: func(pr release.Progress) { j.Set(pr.Stage, pr.Done, pr.Total) }})
 		if err != nil {
 			p.Panelf("Update failed: %v", err)
 			a.waits.gameResult(id, version, false)
@@ -520,30 +520,86 @@ func orUnknown(v string) string {
 	return v
 }
 
-// RestoreBackup puts a game backup back. The server must be stopped.
-func (a *App) RestoreBackup(id, name, user string) error {
+// SwitchVersion installs a game version kept in backups/ (see release.Switch). A running server is stopped and
+// started again, unless someone presses Stop meanwhile. withData also puts back server.json and data/ as they were
+// when that version was replaced. Switching to a version older than the latest turns automatic game updates off,
+// or the next restart would install the latest again.
+func (a *App) SwitchVersion(id, name string, withData bool, user string) (*Job, error) {
 	sv, ok := a.Store.Server(id)
 	if !ok {
-		return store.ErrNotFound
+		return nil, store.ErrNotFound
 	}
-	p := a.Proc(id)
-	if err := p.SetUpdating(true); err != nil {
-		return err
+	target := release.BackupVersion(sv.Dir, name)
+	if target == "" {
+		return nil, errors.New("that version isn't kept anymore")
 	}
-	defer p.SetUpdating(false)
-	if err := release.Restore(sv.Dir, name); err != nil {
-		return err
+	if target == sv.Version && !withData {
+		return nil, errors.New("that version is already installed")
 	}
-	v := release.BackupVersion(sv.Dir, name)
-	_ = a.Store.UpdateServer(id, func(s *store.Server) error {
-		if v != "" && v != "unknown" {
-			s.Version = v
+	var extra []string
+	if sv.Exe != "" {
+		extra = append(extra, filepath.Base(sv.Exe))
+	}
+	if g, ok := games.ByID(sv.Game); ok {
+		extra = append(extra, g.ExeNames()...)
+	}
+	return a.Jobs.Start("gameUpdate", id, func(ctx context.Context, j *Job) (any, error) {
+		p := a.Proc(id)
+		gen := p.StopGen()
+		wasUp := p.Status().State == supervisor.Running || p.Status().State == supervisor.Starting
+		if wasUp {
+			j.Set("stop", 0, 0)
+			_ = p.Halt()
 		}
-		return nil
+		if err := p.SetUpdating(true); err != nil {
+			return nil, err
+		}
+		defer p.SetUpdating(false)
+		j.Set("switch", 0, 0)
+		p.Panelf("Switching %s → %s", orUnknown(sv.Version), target)
+		kept, v, err := release.Switch(sv.Dir, name, orUnknown(sv.Version), extra, sv.KeepVersions, withData)
+		if err != nil {
+			p.Panelf("Switching failed: %v", err)
+			_ = p.SetUpdating(false)
+			if wasUp {
+				if serr := a.startAgain(id, p, gen); serr != nil {
+					p.Panelf("Couldn't start the server again: %v", serr)
+				}
+			}
+			return nil, err
+		}
+		manual := false
+		latest := a.latestGame(sv.Game)
+		_ = a.Store.UpdateServer(id, func(s *store.Server) error {
+			if v != "unknown" {
+				s.Version = v
+			}
+			if s.GameUpdate != "" && s.GameUpdate != "manual" && latest != "" && validVersion.MatchString(v) && compare(latest, v) > 0 {
+				s.GameUpdate, manual = "manual", true
+			}
+			return nil
+		})
+		a.Store.Audit(user, "game.switch", sv.Name, map[string]string{"from": orUnknown(sv.Version), "to": v, "kept": kept.Name})
+		p.Panelf("Switched to %s. %s is kept in backups/%s", v, orUnknown(sv.Version), kept.Name)
+		if manual {
+			p.Panelf("Automatic game updates are off now, so the next restart doesn't install %s again", latest)
+		}
+		_ = p.SetUpdating(false)
+		res := map[string]any{"version": v, "kept": kept.Name, "updatesOff": manual}
+		if wasUp {
+			if err := a.startAgain(id, p, gen); err != nil {
+				return res, err
+			}
+		}
+		return res, nil
 	})
-	a.Store.Audit(user, "game.restore", sv.Name, map[string]string{"backup": name})
-	p.Panelf("Restored backup %s", name)
-	return nil
+}
+
+// SetKeepVersions changes how many game versions a server keeps, deleting the oldest ones over the new limit.
+func (a *App) SetKeepVersions(id string, n int) {
+	if sv, ok := a.Store.Server(id); ok {
+		release.Prune(sv.Dir, n)
+	}
 }
 
 // ---------- Scheduler ----------
