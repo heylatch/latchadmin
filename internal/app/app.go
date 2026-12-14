@@ -595,8 +595,13 @@ func (a *App) SwitchVersion(id, name string, withData bool, user string) (*Job, 
 	})
 }
 
-// SetKeepVersions changes how many game versions a server keeps, deleting the oldest ones over the new limit.
+// SetKeepVersions changes how many game versions a server keeps, deleting the oldest ones over the new limit. While
+// an update or switch runs on the server nothing is deleted (it may be using a backup); the next update or switch
+// applies the new limit.
 func (a *App) SetKeepVersions(id string, n int) {
+	if a.Jobs.Active(id) != nil {
+		return
+	}
 	if sv, ok := a.Store.Server(id); ok {
 		release.Prune(sv.Dir, n)
 	}

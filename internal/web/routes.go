@@ -1055,6 +1055,10 @@ func (s *Server) patchServer(w http.ResponseWriter, r *http.Request, u ctxUser) 
 	if in.GameUpdate != nil && *in.GameUpdate != "manual" && *in.GameUpdate != "restart" && *in.GameUpdate != "empty" {
 		return badRequest(errors.New("unknown game update policy"))
 	}
+	// Fewer kept versions deletes backups, so it needs the game updates permission too, not only server settings.
+	if in.Keep != nil && !perms.Has(u.Permissions, "updates.game") {
+		return fail(403, "forbidden", "Changing how many versions are kept needs the Game updates permission.")
+	}
 	if in.Keep != nil && (*in.Keep < release.MinKeep || *in.Keep > release.MaxKeep) {
 		return fail(400, "badKeep", fmt.Sprintf("Keep %d to %d versions.", release.MinKeep, release.MaxKeep))
 	}
