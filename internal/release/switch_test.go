@@ -105,3 +105,25 @@ func TestPruneProtects(t *testing.T) {
 		t.Fatalf("left %v", left)
 	}
 }
+
+// Only the newest backup of a version is kept: switching back and forth doesn't fill the list with copies.
+func TestPruneOnePerVersion(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "Server.exe"), "x")
+	var names []string
+	for _, v := range []string{"1", "2", "1"} {
+		b, err := makeBackup(dir, v, []string{"Server.exe"}, 10, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		names = append(names, b.Name)
+		time.Sleep(1100 * time.Millisecond)
+	}
+	left := map[string]bool{}
+	for _, b := range Backups(dir) {
+		left[b.Name] = true
+	}
+	if len(left) != 2 || left[names[0]] || !left[names[1]] || !left[names[2]] {
+		t.Fatalf("left %v", left)
+	}
+}

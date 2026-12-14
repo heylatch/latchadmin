@@ -283,17 +283,21 @@ const (
 // Prune deletes all but the newest keep backups.
 func Prune(dir string, keep int) { pruneBackups(dir, keep, "") }
 
-// pruneBackups deletes all but the newest keep backups. protect is never deleted (the version being switched to).
+// pruneBackups keeps the newest backup of each version and, of those, the newest keep. protect is never deleted
+// (the version being switched to).
 func pruneBackups(dir string, keep int, protect string) {
 	if keep <= 0 {
 		keep = DefaultKeep
 	}
 	kept := 0
+	seen := map[string]bool{}
 	for _, b := range Backups(dir) {
 		if b.Name == protect {
+			seen[b.Version] = true
 			continue
 		}
-		if kept < keep {
+		if !seen[b.Version] && kept < keep {
+			seen[b.Version] = true
 			kept++
 			continue
 		}
