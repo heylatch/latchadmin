@@ -118,7 +118,7 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/servers/{id}/data/{file}", s.api("config.view", s.getData))
 	m.HandleFunc("PUT /api/servers/{id}/data/{file}", s.api("config.edit", s.putData))
 	m.HandleFunc("GET /api/servers/{id}/backups", s.api("updates.game", s.backups))
-	m.HandleFunc("POST /api/servers/{id}/backups/{name}/restore", s.api("updates.game", s.restore))
+	m.HandleFunc("POST /api/servers/{id}/backups/{name}/switch", s.api("updates.game", s.switchVersion))
 	m.HandleFunc("GET /api/jobs/{id}", s.api(signedIn, s.job))
 	// Latch
 	m.HandleFunc("GET /api/latch", s.api(signedIn, s.latchStatus))
@@ -1011,6 +1011,7 @@ func (s *Server) patchServer(w http.ResponseWriter, r *http.Request, u ctxUser) 
 		WhenEmpty   *bool            // daily restarts wait for the server to empty
 		EmptyWait   *int             // hours anything waits for the server to empty
 		GameUpdate  *string
+		Keep        *int // game versions kept in backups/
 		NoticesOff  *bool
 		Warnings    *[]int
 		NoticeLang  *string
@@ -1053,6 +1054,13 @@ func (s *Server) patchServer(w http.ResponseWriter, r *http.Request, u ctxUser) 
 	}
 	if in.GameUpdate != nil && *in.GameUpdate != "manual" && *in.GameUpdate != "restart" && *in.GameUpdate != "empty" {
 		return badRequest(errors.New("unknown game update policy"))
+	}
+	// Fewer kept versions deletes backups, so it needs the game updates permission too, not only server settings.
+	if in.Keep != nil && !perms.Has(u.Permissions, "updates.game") {
+		return fail(403, "forbidden", "Changing how many versions are kept needs the Game updates permission.")
+	}
+	if in.Keep != nil && (*in.Keep < release.MinKeep || *in.Keep > release.MaxKeep) {
+		return fail(400, "badKeep", fmt.Sprintf("Keep %d to %d versions.", release.MinKeep, release.MaxKeep))
 	}
 	var warnings []int
 	if in.Warnings != nil {
@@ -1121,6 +1129,9 @@ func (s *Server) patchServer(w http.ResponseWriter, r *http.Request, u ctxUser) 
 		if in.GameUpdate != nil {
 			x.GameUpdate = *in.GameUpdate
 		}
+		if in.Keep != nil {
+			x.KeepVersions = *in.Keep
+		}
 		if in.NoticesOff != nil {
 			x.NoticesOff = *in.NoticesOff
 		}
@@ -1138,6 +1149,9 @@ func (s *Server) patchServer(w http.ResponseWriter, r *http.Request, u ctxUser) 
 		if st := s.App.Proc(sv.ID).Status().State; st != supervisor.Stopped && st != supervisor.Crashed {
 			s.App.Proc(sv.ID).Panelf("Port changed to %d in server.json; it applies from the next start", *in.Port)
 		}
+	}
+	if in.Keep != nil {
+		s.App.SetKeepVersions(sv.ID, *in.Keep)
 	}
 	s.App.Store.Audit(u.Username, "server.settings", sv.Name, nil)
 	return s.getServer(w, r, u)
@@ -1798,15 +1812,21 @@ func (s *Server) backups(w http.ResponseWriter, r *http.Request, _ ctxUser) erro
 	return nil
 }
 
-func (s *Server) restore(w http.ResponseWriter, r *http.Request, u ctxUser) error {
+// switchVersion installs a kept game version (stopping and starting the server around it) as a job.
+func (s *Server) switchVersion(w http.ResponseWriter, r *http.Request, u ctxUser) error {
+	var in struct{ WithData bool }
+	if err := decode(r, &in); err != nil {
+		return err
+	}
 	sv, err := s.server(r)
 	if err != nil {
 		return err
 	}
-	if err := s.App.RestoreBackup(sv.ID, r.PathValue("name"), u.Username); err != nil {
+	j, err := s.App.SwitchVersion(sv.ID, r.PathValue("name"), in.WithData, u.Username)
+	if err != nil {
 		return badRequest(err)
 	}
-	writeJSON(w, 200, map[string]bool{"ok": true})
+	writeJSON(w, 200, j.Snapshot())
 	return nil
 }
 

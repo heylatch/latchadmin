@@ -85,6 +85,8 @@ type Options struct {
 	// Token: the server token from the MafiaHub panel (lists the server in the in-game browser).
 	Token    string
 	Progress func(Progress)
+	// Keep is how many game versions to keep in backups/ (0 = DefaultKeep).
+	Keep int
 }
 
 // open fetches the zip directory and finds the release's root folder and runtime files.
@@ -219,7 +221,7 @@ func Update(ctx context.Context, g games.Game, dir, current string, opt Options)
 	if opt.Progress != nil {
 		opt.Progress(Progress{Stage: "backup"})
 	}
-	b, err := makeBackup(dir, current, names)
+	b, err := makeBackup(dir, current, names, opt.Keep, "")
 	if err != nil {
 		return "", Backup{}, fmt.Errorf("backup failed, nothing was changed: %w", err)
 	}
@@ -240,7 +242,7 @@ func Update(ctx context.Context, g games.Game, dir, current string, opt Options)
 	return versionOf(root), b, nil
 }
 
-func makeBackup(dir, version string, runtime []string) (Backup, error) {
+func makeBackup(dir, version string, runtime []string, keep int, protect string) (Backup, error) {
 	stamp := time.Now().UTC().Format("20060102-150405")
 	b := Backup{Name: "pre-" + version + "-" + stamp, Version: version, CreatedAt: time.Now().UTC()}
 	dst := filepath.Join(dir, backupDir, b.Name)
@@ -266,18 +268,134 @@ func makeBackup(dir, version string, runtime []string) (Backup, error) {
 	if err := os.WriteFile(filepath.Join(dst, "backup.json"), meta, 0o644); err != nil {
 		return b, err
 	}
-	pruneBackups(dir, keepBackups)
+	pruneBackups(dir, keep, protect)
 	return b, nil
 }
 
-const keepBackups = 5
+// DefaultKeep is how many game versions a server keeps in backups/ when it has no setting; MinKeep and MaxKeep bound
+// the setting (each backup holds a full runtime and data/).
+const (
+	DefaultKeep = 5
+	MinKeep     = 2
+	MaxKeep     = 10
+)
 
-// pruneBackups deletes all but the newest keep backups (each holds a full runtime and data/).
-func pruneBackups(dir string, keep int) {
-	list := Backups(dir)
-	for i := keep; i < len(list); i++ {
-		_ = os.RemoveAll(filepath.Join(dir, backupDir, list[i].Name))
+// Prune deletes all but the newest keep backups.
+func Prune(dir string, keep int) { pruneBackups(dir, keep, "") }
+
+// pruneBackups keeps the newest backup of each version and, of those, the newest keep. protect is never deleted
+// (the version being switched to).
+func pruneBackups(dir string, keep int, protect string) {
+	if keep <= 0 {
+		keep = DefaultKeep
 	}
+	kept := 0
+	seen := map[string]bool{}
+	for _, b := range Backups(dir) {
+		if b.Name == protect {
+			seen[b.Version] = true
+			continue
+		}
+		if !seen[b.Version] && kept < keep {
+			seen[b.Version] = true
+			kept++
+			continue
+		}
+		_ = os.RemoveAll(filepath.Join(dir, backupDir, b.Name))
+	}
+}
+
+// Switch installs the game version kept in backup name. The running version goes to backups/ first, so switching
+// back is one more Switch. Only the game's own files change; server.json and data/ come back from the backup too only
+// when withData is set. extra names more runtime files (the server binary of an imported server). The server must
+// be stopped. It returns the backup of the version that was replaced and the version now installed.
+func Switch(dir, name, current string, extra []string, keep int, withData bool) (Backup, string, error) {
+	target, err := readBackup(dir, name)
+	if err != nil {
+		return Backup{}, "", err
+	}
+	var files []string
+	for _, rel := range target.Files {
+		if _, err := archive.CleanName(rel); err != nil {
+			return Backup{}, "", err
+		}
+		if rel != "server.json" || withData {
+			files = append(files, rel)
+		}
+	}
+	src := filepath.Join(dir, backupDir, name)
+	cur, err := makeBackup(dir, current, currentRuntime(dir, target.Files, extra), 0, name)
+	if err != nil {
+		return Backup{}, "", fmt.Errorf("backup failed, nothing was changed: %w", err)
+	}
+	put := func() error {
+		for _, rel := range files {
+			if err := copyFile(filepath.Join(src, filepath.FromSlash(rel)), filepath.Join(dir, filepath.FromSlash(rel))); err != nil {
+				return fmt.Errorf("%s: %w", rel, err)
+			}
+		}
+		if withData {
+			if _, err := os.Stat(filepath.Join(src, "data")); err == nil {
+				return copyTree(filepath.Join(src, "data"), filepath.Join(dir, "data"))
+			}
+		}
+		return nil
+	}
+	if err := put(); err != nil {
+		// Half-switched: put the version that was running back.
+		_ = Restore(dir, cur.Name)
+		return cur, "", fmt.Errorf("switching to %s: %w (the previous version was put back)", target.Version, err)
+	}
+	pruneBackups(dir, keep, name)
+	return cur, target.Version, nil
+}
+
+func readBackup(dir, name string) (Backup, error) {
+	if _, err := archive.CleanName(name); err != nil || strings.ContainsAny(name, `/\`) {
+		return Backup{}, errors.New("bad backup name")
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, backupDir, name, "backup.json"))
+	if err != nil {
+		return Backup{}, errors.New("that version isn't kept anymore")
+	}
+	var b Backup
+	if err := json.Unmarshal(raw, &b); err != nil || b.Name != name {
+		return Backup{}, errors.New("that backup can't be read")
+	}
+	return b, nil
+}
+
+// currentRuntime lists the game's files in dir: the files a backup of another version holds (the runtime has the
+// same names from one release to the next), the known runtime companions and the server binary. Only files that are
+// there and sit directly in dir count; server.json is added by makeBackup.
+func currentRuntime(dir string, known, extra []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(name string) {
+		if name == "" || name == "server.json" || seen[name] || strings.ContainsAny(name, `/\`) {
+			return
+		}
+		if info, err := os.Lstat(filepath.Join(dir, name)); err != nil || !info.Mode().IsRegular() {
+			return
+		}
+		seen[name] = true
+		out = append(out, name)
+	}
+	for _, n := range known {
+		add(n)
+	}
+	for _, n := range extra {
+		add(n)
+	}
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		n := e.Name()
+		if strings.HasPrefix(n, "crashpad_handler") || strings.HasPrefix(n, "libnode.") {
+			add(n)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // Backups lists the backups in dir, newest first.

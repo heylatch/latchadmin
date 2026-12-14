@@ -97,6 +97,8 @@ type Server struct {
 	// GameUpdate: "manual", "restart" (install a new game version at the next scheduled restart) or "empty"
 	// (install it once the server is empty, or right away when it's stopped).
 	GameUpdate string `json:"gameUpdate"`
+	// KeepVersions is how many replaced game versions stay in backups/ to switch back to (0 = release.DefaultKeep).
+	KeepVersions int `json:"keepVersions,omitempty"`
 }
 
 // Restart is a daily restart time, local time. Days limits it to some weekdays (0 = Sunday … 6 = Saturday); empty

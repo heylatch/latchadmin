@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.1
+
+**Added**
+- Switch between game versions: the Updates tab lists the versions this server has had, and "Switch to" puts one back. The server stops and starts again around it, and the version you leave is kept too, so you can switch back. Your current `server.json` and `data/` stay unless you also choose to put back the ones from that time. Switching to a version older than the latest turns automatic game updates off, so the next restart doesn't install the latest again.
+- Choose how many versions each server keeps (2 to 10, 5 by default). Only the newest copy of each version is kept.
+
+**Changed**
+- "Restore" on the Updates tab is replaced by "Switch to", which keeps the running version instead of overwriting it.
+
 ## 0.3.0
 
 **Added**
