@@ -28,13 +28,15 @@ type DatabaseSetup struct {
 }
 
 // PrepareDatabase creates or checks a database for a framework and returns the login the game server will use.
-func (a *App) PrepareDatabase(ctx context.Context, f *frameworks.Framework, in DatabaseSetup) (dbsetup.Conn, error) {
+// serverName makes the default names of a new database and user ("spellbox_main_server"), so two servers on one
+// MySQL never share them by accident.
+func (a *App) PrepareDatabase(ctx context.Context, f *frameworks.Framework, in DatabaseSetup, serverName string) (dbsetup.Conn, error) {
 	switch in.Mode {
 	case "create":
 		if err := in.Conn.Validate(false); err != nil {
 			return dbsetup.Conn{}, err
 		}
-		return dbsetup.Create(ctx, in.Conn, orDefault(in.Database, f.DBName), orDefault(in.User, f.DBUser))
+		return dbsetup.Create(ctx, in.Conn, orDefault(in.Database, dbsetup.DefaultName(f.DBName, serverName)), orDefault(in.User, dbsetup.DefaultName(f.DBUser, serverName)))
 	case "existing":
 		if err := in.Conn.Validate(true); err != nil {
 			return dbsetup.Conn{}, err
@@ -87,6 +89,10 @@ func (a *App) SetDatabase(id string, f *frameworks.Framework, c dbsetup.Conn, us
 	}
 	if _, err := FrameworkFor(f.ID, sv.Game); err != nil {
 		return err
+	}
+	// An install or update may be replacing sb-core right now.
+	if a.Jobs.Active(id) != nil {
+		return errBusy
 	}
 	var err error
 	if f.DBFile != "" {
@@ -155,17 +161,21 @@ type latestEntry struct {
 var latestCache sync.Map // framework id → *latestEntry
 
 // latestFramework asks GitHub at most every 30 minutes per framework (its API allows 60 calls an hour without a
-// key), and again after 2 minutes when the last check failed.
+// key), and again after 2 minutes when the last check failed. The check doesn't end with the caller's request (a
+// closed browser tab must not be remembered as "GitHub can't be reached"); it has its own time limit.
 func latestFramework(ctx context.Context, f *frameworks.Framework) (frameworks.Release, error) {
 	v, _ := latestCache.LoadOrStore(f.ID, &latestEntry{})
 	e := v.(*latestEntry)
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if time.Since(e.at) < 30*time.Minute && (e.err == nil || time.Since(e.at) < 2*time.Minute) {
+	if !e.at.IsZero() && time.Since(e.at) < 30*time.Minute && (e.err == nil || time.Since(e.at) < 2*time.Minute) {
 		return e.rel, e.err
 	}
-	e.rel, e.err = f.Latest(ctx)
-	e.at = time.Now()
+	rel, err := f.Latest(context.WithoutCancel(ctx))
+	if err != nil && ctx.Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+		return rel, err // the caller's own deadline: not GitHub's answer
+	}
+	e.rel, e.err, e.at = rel, err, time.Now()
 	return e.rel, e.err
 }
 
@@ -182,6 +192,7 @@ type FrameworkStatus struct {
 	DatabaseFile string        `json:"databaseFile"` // where the login is kept ("" = the server's secret variables)
 	Installed    string        `json:"installed"`
 	Latest       string        `json:"latest"`
+	Outdated     bool          `json:"outdated"` // installed and older than latest ("0.3.0-beta.1" is older than "0.3.0")
 	URL          string        `json:"url"`
 	Error        string        `json:"error,omitempty"`
 	Conflicts    []string      `json:"conflicts"`
@@ -226,6 +237,7 @@ func (a *App) Frameworks(ctx context.Context, id string) ([]FrameworkStatus, err
 				out[i].Error = err.Error()
 			} else {
 				out[i].Latest, out[i].URL = rel.Version, rel.URL
+				out[i].Outdated = out[i].Installed != "" && frameworks.Compare(rel.Version, out[i].Installed) > 0
 			}
 		}()
 	}
@@ -264,6 +276,9 @@ func (a *App) InstallFramework(id, fwID, user string) (*Job, error) {
 		return nil, err
 	}
 	// Refused before the server is stopped, not after.
+	if err := f.LinkedResources(sv.Dir); err != nil {
+		return nil, err
+	}
 	if names, target := f.Linked(sv.Dir); len(names) > 0 {
 		return nil, f.LinkedError(names, target)
 	}
@@ -287,15 +302,27 @@ func (a *App) InstallFramework(id, fwID, user string) (*Job, error) {
 		if err := p.SetUpdating(true); err != nil {
 			return nil, err
 		}
+		// Also if the install panics: a server left "updating" can't be started from the panel.
+		defer func() { _ = p.SetUpdating(false) }()
 		res, err := f.Install(ctx, sv.Dir, rel, func(stage string) { j.Set(stage, 0, 0) })
 		_ = p.SetUpdating(false)
+		for _, line := range res.Recovered {
+			p.Panelf("%s", line)
+		}
 		if err != nil {
 			p.Panelf("%s %s failed: %v", f.Name, rel.Version, err)
 		} else {
 			p.Panelf("%s", installNote(f, res))
 			a.Store.Audit(user, "framework.install", sv.Name, map[string]string{"framework": f.ID, "from": res.Previous, "to": res.Version})
 		}
-		if wasUp {
+		if len(res.NotInRelease) > 0 {
+			p.Panelf("%s", notInReleaseNote(f, res))
+		}
+		// A failed install puts the old version back, and the server can start on it. If that didn't work out,
+		// its resources are a mix: it stays stopped until the owner has looked.
+		if wasUp && errors.Is(err, frameworks.ErrNotRestored) {
+			p.Panelf("Not starting the server again: its %s resources are not as they were (see above)", f.Name)
+		} else if wasUp {
 			if serr := a.startAgain(id, p, gen); serr != nil && err == nil {
 				err = serr
 			}
@@ -313,7 +340,15 @@ func installNote(f *frameworks.Framework, res frameworks.Result) string {
 	if len(res.Kept) > 0 {
 		s += " Kept from the old version: " + strings.Join(res.Kept, ", ") + "."
 	}
+	if res.Backup != "" {
+		s += " The old resources are in backups/" + res.Backup + "."
+	}
 	return s
+}
+
+// notInReleaseNote names the folders with the framework's prefix that the release doesn't have (left in place).
+func notInReleaseNote(f *frameworks.Framework, res frameworks.Result) string {
+	return fmt.Sprintf("Not part of %s %s: %s. Remove them if they were part of an older release; LatchAdmin left them where they are.", f.Name, res.Version, strings.Join(res.NotInRelease, ", "))
 }
 
 func orDefault(v, def string) string {
@@ -323,8 +358,8 @@ func orDefault(v, def string) string {
 	return v
 }
 
-// rivalInstalled refuses f when another framework for the same game already has resources in serverDir. Updating a
-// framework that is already there is always allowed.
+// rivalInstalled refuses f when another framework for the same game is installed in serverDir (its core folder is
+// there). Updating a framework that is already there is always allowed.
 func rivalInstalled(f *frameworks.Framework, serverDir string) error {
 	if f.Present(serverDir) {
 		return nil
