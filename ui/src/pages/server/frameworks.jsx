@@ -9,7 +9,7 @@ import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle }
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
-import { ConfirmDialog, ErrorNote, JobLost } from "@/components/common"
+import { ErrorNote, JobLost } from "@/components/common"
 import { DatabaseFields, databaseRequest, emptyDatabase } from "@/components/database-fields"
 import { useApi } from "@/hooks/use-api"
 import { useJob } from "@/hooks/use-job"
@@ -83,13 +83,12 @@ function BetaBadge({ fw }) {
 }
 
 // FrameworkCard: one ready-made framework (HMP Foundations, Spell-Box) on an Arcane MP server, installed and
-// updated as one pack, and the database it needs. With `compact`, it's a single row with an Install button behind a
-// confirmation, for the framework that isn't the one this server runs.
+// updated as one pack, and the database it needs. With `compact`, it's a single line for a framework that can't be
+// installed because the server runs another one (one framework per server).
 function FrameworkCard({ server, reload, fw: s, list, compact, onChanged }) {
   const { t } = useTranslation()
   const can = useCan()
   const [dialog, setDialog] = useState(false)
-  const [confirm, setConfirm] = useState(false)
   const kind = `framework.${s.id}`
   // Follows installs started here or by someone else (server.job), never other kinds of job.
   const { job, busy, lost, start } = useJob(server.job?.kind === kind ? server.job : null, (done) => {
@@ -124,20 +123,6 @@ function FrameworkCard({ server, reload, fw: s, list, compact, onChanged }) {
             <p className="text-sm text-muted-foreground">{t("found.otherRuns", { other: otherInstalled?.name ?? "" })}</p>
           </div>
         </div>
-        {can("resources.manage") && (
-          <Button variant="outline" size="sm" onClick={() => setConfirm(true)} disabled={!s.latest || Boolean(server.job)}>
-            <DownloadIcon aria-hidden="true" />
-            {t("found.install")}
-          </Button>
-        )}
-        <ConfirmDialog
-          open={confirm}
-          onOpenChange={setConfirm}
-          title={t("found.confirmTitle", { name: s.name, version: s.latest })}
-          description={t("found.confirmText", { name: s.name, other: otherInstalled?.name ?? "" })}
-          confirmLabel={t("found.install")}
-          onConfirm={async () => start(await api.installFramework(server.id, s.id))}
-        />
       </div>
     )
   }
@@ -197,7 +182,7 @@ function FrameworkCard({ server, reload, fw: s, list, compact, onChanged }) {
                       : t("found.latestHelp")}
             </p>
           </div>
-          {can("resources.manage") && !linked && (!s.installed || outdated) && (
+          {can("resources.manage") && !linked && (s.installed ? outdated : others.length === 0) && (
             <Button onClick={install} disabled={busy || !s.latest || Boolean(server.job)}>
               {busy ? <Spinner /> : <DownloadIcon aria-hidden="true" />}
               {s.installed ? t("found.update") : t("found.install")}
