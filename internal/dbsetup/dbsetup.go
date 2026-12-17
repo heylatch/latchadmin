@@ -93,8 +93,8 @@ func Test(ctx context.Context, c Conn) error {
 }
 
 // Create uses an administrator login to create the database (utf8mb4) and a user with a new random password and
-// rights on that database only. If the user already exists it gets the new password. The returned Conn is the new
-// user's login.
+// rights on that database only. It refuses a database or a user that already exists: another server may use them,
+// and changing that user's password would lock it out. The returned Conn is the new user's login.
 func Create(ctx context.Context, admin Conn, database, user string) (Conn, error) {
 	if !nameRe.MatchString(database) {
 		return Conn{}, errors.New("the database name may use letters, numbers and underscores (up to 32)")
@@ -112,6 +112,16 @@ func Create(ctx context.Context, admin Conn, database, user string) (Conn, error
 	if err := db.PingContext(ctx); err != nil {
 		return Conn{}, explain(err)
 	}
+	// Checked first, so the owner gets a clear answer before anything is created. The CREATE statements below
+	// (without IF NOT EXISTS) refuse them too, if one appears in between.
+	var n int
+	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME = ?", database).Scan(&n); err == nil && n > 0 {
+		return Conn{}, ErrDatabaseExists{database}
+	}
+	// mysql.user can't be read by every administrator login; CREATE USER below still refuses an existing user.
+	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM mysql.user WHERE User = ?", user).Scan(&n); err == nil && n > 0 {
+		return Conn{}, ErrUserExists{user}
+	}
 	password := randomPassword()
 	// Identifiers and the password are checked above (letters, numbers, underscores), so quoting them is safe;
 	// MySQL doesn't take placeholders in these statements.
@@ -119,25 +129,101 @@ func Create(ctx context.Context, admin Conn, database, user string) (Conn, error
 	if isLocal(admin.Host) {
 		hosts = []string{"localhost", "127.0.0.1", "::1"}
 	}
-	stmts := []string{"CREATE DATABASE IF NOT EXISTS `" + database + "` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"}
-	for _, h := range hosts {
-		stmts = append(stmts,
-			fmt.Sprintf("CREATE USER IF NOT EXISTS '%s'@'%s' IDENTIFIED BY '%s'", user, h, password),
-			fmt.Sprintf("ALTER USER '%s'@'%s' IDENTIFIED BY '%s'", user, h, password),
-			fmt.Sprintf("GRANT ALL PRIVILEGES ON `%s`.* TO '%s'@'%s'", database, user, h),
-		)
+	// Whatever this call created is taken back if a later step fails, so a retry starts clean.
+	createdDB := false
+	var createdUsers []string
+	undo := func() {
+		bg, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		for _, h := range createdUsers {
+			_, _ = db.ExecContext(bg, fmt.Sprintf("DROP USER '%s'@'%s'", user, h))
+		}
+		if createdDB {
+			_, _ = db.ExecContext(bg, "DROP DATABASE `"+database+"`")
+		}
 	}
-	stmts = append(stmts, "FLUSH PRIVILEGES")
-	for _, q := range stmts {
-		if _, err := db.ExecContext(ctx, q); err != nil {
+	if _, err := db.ExecContext(ctx, "CREATE DATABASE `"+database+"` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"); err != nil {
+		return Conn{}, explainCreate(err, database, user)
+	}
+	createdDB = true
+	for _, h := range hosts {
+		if _, err := db.ExecContext(ctx, fmt.Sprintf("CREATE USER '%s'@'%s' IDENTIFIED BY '%s'", user, h, password)); err != nil {
+			undo()
+			return Conn{}, explainCreate(err, database, user)
+		}
+		createdUsers = append(createdUsers, h)
+		if _, err := db.ExecContext(ctx, fmt.Sprintf("GRANT ALL PRIVILEGES ON `%s`.* TO '%s'@'%s'", database, user, h)); err != nil {
+			undo()
 			return Conn{}, explain(err)
 		}
 	}
+	if _, err := db.ExecContext(ctx, "FLUSH PRIVILEGES"); err != nil {
+		undo()
+		return Conn{}, explain(err)
+	}
 	out := Conn{Host: admin.Host, Port: admin.Port, User: user, Password: password, Database: database}
 	if err := Test(ctx, out); err != nil {
-		return Conn{}, fmt.Errorf("the database was created, but the new user can't sign in: %w", err)
+		undo()
+		return Conn{}, fmt.Errorf("the new user couldn't sign in (%w), so the database and user were removed again", err)
 	}
 	return out, nil
+}
+
+// ErrDatabaseExists: Create was asked for a database name that is already taken.
+type ErrDatabaseExists struct{ Name string }
+
+func (e ErrDatabaseExists) Error() string {
+	return fmt.Sprintf("a database named %s already exists. Pick another name, or choose \"Use an existing database\" to use that one", e.Name)
+}
+
+// ErrUserExists: Create was asked for a user name that is already taken.
+type ErrUserExists struct{ Name string }
+
+func (e ErrUserExists) Error() string {
+	return fmt.Sprintf("a database user named %s already exists, maybe used by another server. Pick another user name, or choose \"Use an existing database\" and enter that user's login", e.Name)
+}
+
+// explainCreate is explain, with the answers for a name that is already taken.
+func explainCreate(err error, database, user string) error {
+	var me *mysql.MySQLError
+	if errors.As(err, &me) {
+		switch me.Number {
+		case 1007:
+			return ErrDatabaseExists{database}
+		case 1396:
+			return ErrUserExists{user}
+		}
+	}
+	return explain(err)
+}
+
+// maxName is the longest database and user name Create takes (MySQL user names stop at 32 characters).
+const maxName = 32
+
+// DefaultName is a database or user name for one server: base, an underscore and the server's name in lower case
+// with anything but letters and numbers turned into underscores ("spellbox" and "Main Server" make
+// "spellbox_main_server"), cut to 32 characters.
+func DefaultName(base, server string) string {
+	var b strings.Builder
+	under := false
+	for _, r := range strings.ToLower(server) {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
+			b.WriteRune(r)
+			under = false
+		} else if !under && b.Len() > 0 {
+			b.WriteByte('_')
+			under = true
+		}
+	}
+	slug := strings.TrimRight(b.String(), "_")
+	if slug == "" {
+		return base
+	}
+	out := base + "_" + slug
+	if len(out) > maxName {
+		out = strings.TrimRight(out[:maxName], "_")
+	}
+	return out
 }
 
 // blockedHost refuses link-local addresses (169.254.0.0/16, fe80::/10), where cloud providers serve instance
