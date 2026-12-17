@@ -12,6 +12,8 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+
+	"github.com/heylatch/latchadmin/internal/fsx"
 )
 
 // ErrUnsafe is returned for an entry with an absolute path, "..", a drive letter or a link.
@@ -212,6 +214,7 @@ func writeEntry(f *zip.File, out string, budget int64) (int64, error) {
 		perm = 0o755
 	}
 	tmp := out + ".latchadmin-tmp"
+	fsx.ClearReadOnly(tmp) // left by an extract that was cut short
 	w, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, perm)
 	if err != nil {
 		return 0, err
@@ -227,7 +230,9 @@ func writeEntry(f *zip.File, out string, budget int64) (int64, error) {
 		os.Remove(tmp)
 		return n, err
 	}
-	if err := os.Rename(tmp, out); err != nil {
+	// A read-only file can't be replaced on Windows, and a virus scanner may hold the new one for a moment.
+	fsx.ClearReadOnly(out)
+	if err := fsx.Rename(tmp, out); err != nil {
 		os.Remove(tmp)
 		return n, err
 	}

@@ -19,6 +19,7 @@ import (
 
 	"github.com/heylatch/latchadmin/internal/dbsetup"
 	"github.com/heylatch/latchadmin/internal/frameworks"
+	"github.com/heylatch/latchadmin/internal/fsx"
 	"github.com/heylatch/latchadmin/internal/games"
 	"github.com/heylatch/latchadmin/internal/release"
 	"github.com/heylatch/latchadmin/internal/resources"
@@ -81,16 +82,42 @@ func emptyOrMissing(dir string) (missing, empty bool) {
 }
 
 // undoInstall removes what a failed install wrote, so the same folder can be tried again: the folder itself if the
-// install created it, otherwise everything in it (it was empty).
-func undoInstall(dir string, created bool) {
-	if created {
-		_ = os.RemoveAll(dir)
-		return
+// install created it, otherwise everything in it (it was empty). A file a virus scanner or another program holds
+// is tried again for a few seconds; the files still there after that are returned.
+func undoInstall(dir string, created bool) []string {
+	for i := 0; ; i++ {
+		if created {
+			_ = os.RemoveAll(dir)
+		} else {
+			entries, _ := os.ReadDir(dir)
+			for _, e := range entries {
+				_ = os.RemoveAll(filepath.Join(dir, e.Name()))
+			}
+		}
+		// An empty folder left behind is fine: Install accepts it.
+		left := filesIn(dir, 5)
+		if len(left) == 0 || i == 5 {
+			return left
+		}
+		time.Sleep(time.Duration(250*(i+1)) * time.Millisecond)
 	}
-	entries, _ := os.ReadDir(dir)
-	for _, e := range entries {
-		_ = os.RemoveAll(filepath.Join(dir, e.Name()))
-	}
+}
+
+// filesIn lists up to max files under dir, relative to it.
+func filesIn(dir string, max int) []string {
+	var out []string
+	_ = filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		if len(out) == max {
+			return filepath.SkipAll
+		}
+		rel, _ := filepath.Rel(dir, p)
+		out = append(out, filepath.ToSlash(rel))
+		return nil
+	})
+	return out
 }
 
 // InstallServer downloads a game into an empty folder and adds the server when done.
@@ -153,13 +180,17 @@ func (a *App) InstallServer(in NewServer, db *dbsetup.Conn, user string, onCreat
 		added := false
 		defer func() {
 			if err != nil && !added && empty {
-				undoInstall(dir, created)
+				if left := undoInstall(dir, created); len(left) > 0 {
+					// Retry refuses a folder that isn't empty, so say what is in the way.
+					err = fmt.Errorf("%w. What the install wrote couldn't all be removed (%s): another program may have it open. Close it or delete the folder %s, then try again", err, strings.Join(left, ", "), dir)
+				}
 			}
 		}()
-		v, err := release.Install(ctx, g, dir, in.Port, release.Options{Version: latest, Examples: in.Examples, Token: strings.TrimSpace(in.Token), Progress: func(p release.Progress) { j.Set(p.Stage, p.Done, p.Total) }})
+		inst, err := release.Install(ctx, g, dir, in.Port, release.Options{Version: latest, Examples: in.Examples, Token: strings.TrimSpace(in.Token), Progress: func(p release.Progress) { j.Set(p.Stage, p.Done, p.Total) }})
 		if err != nil {
 			return nil, err
 		}
+		v := inst.Version
 		sv := store.Server{ID: store.NewID(), Name: strings.TrimSpace(in.Name), Game: g.ID, Dir: dir, Port: in.Port, Version: v, Created: time.Now().UTC(), AutoRestart: true, GameUpdate: "manual"}
 		if lic := strings.TrimSpace(in.License); lic != "" {
 			sealed, err := secret.Seal(lic)
@@ -184,6 +215,10 @@ func (a *App) InstallServer(in NewServer, db *dbsetup.Conn, user string, onCreat
 			onCreated(sv.ID)
 		}
 		out := map[string]any{"serverId": sv.ID, "version": v}
+		if inst.ExamplesNote != "" {
+			out["examplesNote"] = inst.ExamplesNote
+			a.Proc(sv.ID).Panelf("The example resources weren't added: %s", inst.ExamplesNote)
+		}
 		if fw != nil {
 			j.Set("framework", 0, 0)
 			rel, err := latestFramework(ctx, fw)
@@ -597,7 +632,12 @@ func saveWithBackup(path string, data []byte) error {
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	fsx.ClearReadOnly(path) // Windows can't replace a read-only file
+	if err := fsx.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return fsx.InUse(filepath.Base(path), err)
+	}
+	return nil
 }
 
 // DataFiles lists the JSON files in data/ (per-resource configs).

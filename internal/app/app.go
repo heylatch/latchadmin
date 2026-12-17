@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/heylatch/latchadmin/internal/auth"
+	"github.com/heylatch/latchadmin/internal/frameworks"
 	"github.com/heylatch/latchadmin/internal/games"
 	"github.com/heylatch/latchadmin/internal/metrics"
 	"github.com/heylatch/latchadmin/internal/notify"
@@ -134,10 +135,18 @@ func (a *App) startAgain(id string, p *supervisor.Proc, gen uint64) error {
 	}
 	err := p.Start()
 	if errors.Is(err, errStopping) {
-		_ = a.Store.UpdateServer(id, func(sv *store.Server) error { sv.WasRunning = true; return nil })
+		a.saved("that the server should come back with the panel", a.Store.UpdateServer(id, func(sv *store.Server) error { sv.WasRunning = true; return nil }))
 		return nil
 	}
 	return err
+}
+
+// saved logs a state change that couldn't be written to latchadmin.json (the store then keeps the state as it was,
+// so the change didn't happen). For callers with nobody to return the error to.
+func (a *App) saved(what string, err error) {
+	if err != nil {
+		a.Logf("couldn't save %s: %v", what, err)
+	}
 }
 
 func (a *App) spec(id string) (supervisor.Spec, error) {
@@ -266,9 +275,9 @@ func (a *App) onState(id string, s supervisor.State) {
 	}
 	switch s {
 	case supervisor.Starting, supervisor.Running:
-		_ = a.Store.UpdateServer(id, func(sv *store.Server) error { sv.WasRunning = true; return nil })
+		a.saved("that the server is running", a.Store.UpdateServer(id, func(sv *store.Server) error { sv.WasRunning = true; return nil }))
 	case supervisor.Stopped:
-		_ = a.Store.UpdateServer(id, func(sv *store.Server) error { sv.WasRunning = false; return nil })
+		a.saved("that the server stopped", a.Store.UpdateServer(id, func(sv *store.Server) error { sv.WasRunning = false; return nil }))
 	}
 }
 
@@ -285,8 +294,10 @@ func (a *App) Running() bool {
 	return false
 }
 
-// Boot starts servers marked to start with the panel or that were running when it stopped.
+// Boot starts servers marked to start with the panel or that were running when it stopped. First it removes what an
+// update, switch or install cut short by the panel stopping left in the server folders.
 func (a *App) Boot() {
+	a.cleanLeftovers()
 	var ids []string
 	a.Store.Read(func(st *store.State) {
 		for _, sv := range st.Servers {
@@ -302,27 +313,43 @@ func (a *App) Boot() {
 	}
 }
 
+// cleanLeftovers removes staging folders and half-made backups in every server folder no job is working in.
+func (a *App) cleanLeftovers() {
+	for _, sv := range a.Store.Servers() {
+		if a.Jobs.Active(sv.ID) != nil {
+			continue
+		}
+		for _, rel := range release.Leftovers(sv.Dir) {
+			a.Proc(sv.ID).Panelf("Removed %s, left by an update or install that was cut short", rel)
+		}
+		// A framework update cut off between moving the old resources out and the new ones in is finished or undone
+		// before the server can start without its resources or their config.
+		for _, line := range frameworks.RecoverSwaps(sv.Dir) {
+			a.Proc(sv.ID).Panelf("%s", line)
+		}
+	}
+}
+
 // Shutdown stops every server gracefully. Their "was running" mark is kept, so they come back with the panel.
 func (a *App) Shutdown() {
-	// From here on nothing new starts: no job, no server.
+	// From here on nothing new starts (no job, no server) and stops don't clear "was running".
 	a.mu.Lock()
-	a.closing = true
-	a.mu.Unlock()
-	a.Jobs.close()
-	// An install or game update half done would leave a broken server folder.
-	a.Jobs.Wait(10 * time.Minute)
-	a.mu.Lock()
-	a.shuttingDown = true
+	a.closing, a.shuttingDown = true, true
 	procs := make([]*supervisor.Proc, 0, len(a.procs))
 	for _, p := range a.procs {
 		procs = append(procs, p)
 	}
 	a.mu.Unlock()
+	a.Jobs.close()
+	// Servers get "quit" right away, while running jobs finish: closing the console window on Windows leaves only
+	// a few seconds. Halt, not Stop: a job that stopped its server must still bring it back with the panel.
 	var wg sync.WaitGroup
 	for _, p := range procs {
 		wg.Add(1)
-		go func(p *supervisor.Proc) { defer wg.Done(); _ = p.Stop() }(p)
+		go func(p *supervisor.Proc) { defer wg.Done(); _ = p.Halt() }(p)
 	}
+	// An install or game update half done would leave a broken server folder.
+	a.Jobs.Wait(10 * time.Minute)
 	wg.Wait()
 	a.boardsOffline()
 	_ = a.Metrics.Save()
@@ -469,6 +496,7 @@ func (a *App) UpdateGame(id, version, user string) (*Job, error) {
 	return a.Jobs.Start("gameUpdate", id, func(ctx context.Context, j *Job) (any, error) {
 		p := a.Proc(id)
 		gen := p.StopGen()
+		from := runningVersion(sv, p)
 		wasUp := p.Status().State == supervisor.Running || p.Status().State == supervisor.Starting
 		if wasUp {
 			j.Set("stop", 0, 0)
@@ -478,8 +506,12 @@ func (a *App) UpdateGame(id, version, user string) (*Job, error) {
 			return nil, err
 		}
 		defer p.SetUpdating(false)
-		p.Panelf("Updating %s %s → %s", g.Label, sv.Version, version)
-		v, backup, err := release.Update(ctx, g, sv.Dir, orUnknown(sv.Version), release.Options{Version: version, Keep: sv.KeepVersions, Progress: func(pr release.Progress) { j.Set(pr.Stage, pr.Done, pr.Total) }})
+		to := version
+		if to == "" {
+			to = a.latestGame(sv.Game)
+		}
+		p.Panelf("Updating %s %s → %s", g.Label, orUnknown(from), orLatest(to))
+		v, backup, err := release.Update(ctx, g, sv.Dir, orUnknown(from), release.Options{Version: version, Keep: sv.KeepVersions, Extra: customExe(sv), Progress: func(pr release.Progress) { j.Set(pr.Stage, pr.Done, pr.Total) }})
 		if err != nil {
 			p.Panelf("Update failed: %v", err)
 			a.waits.gameResult(id, version, false)
@@ -488,7 +520,7 @@ func (a *App) UpdateGame(id, version, user string) (*Job, error) {
 			}
 			a.Store.Audit(user, "game.updateFailed", sv.Name, map[string]string{"error": err.Error()})
 			// The error can name folders on this machine; Discord gets a pointer to the console instead.
-			a.Notify(notify.Event{Kind: "game.failed", ServerID: id, Server: sv.Name, Link: "/servers/" + id + "/updates", Fields: []notify.Field{{Label: "f.installed", Value: sv.Version}, {Label: "f.target", Value: version}, {Label: "f.error", Value: "@seeConsole"}}})
+			a.Notify(notify.Event{Kind: "game.failed", ServerID: id, Server: sv.Name, Link: "/servers/" + id + "/updates", Fields: []notify.Field{{Label: "f.installed", Value: orUnknown(from)}, {Label: "f.target", Value: orLatest(to)}, {Label: "f.error", Value: "@seeConsole"}}})
 			// The previous version is still in place: bring the server back if it was running.
 			_ = p.SetUpdating(false)
 			if wasUp {
@@ -498,10 +530,12 @@ func (a *App) UpdateGame(id, version, user string) (*Job, error) {
 			}
 			return nil, err
 		}
-		_ = a.Store.UpdateServer(id, func(s *store.Server) error { s.Version = v; return nil })
+		if err := a.Store.UpdateServer(id, func(s *store.Server) error { s.Version = v; return nil }); err != nil {
+			p.Panelf("Updated, but the new version number couldn't be saved: %v", err)
+		}
 		a.waits.gameResult(id, v, true)
-		a.Store.Audit(user, "game.update", sv.Name, map[string]string{"from": sv.Version, "to": v, "backup": backup.Name})
-		a.Notify(notify.Event{Kind: "game.updated", ServerID: id, Server: sv.Name, Link: "/servers/" + id + "/updates", Vars: map[string]string{"version": v}, Fields: []notify.Field{{Label: "f.previous", Value: orUnknown(sv.Version)}, {Label: "f.version", Value: v}, {Label: "f.backup", Value: backup.Name}}})
+		a.Store.Audit(user, "game.update", sv.Name, map[string]string{"from": orUnknown(from), "to": v, "backup": backup.Name})
+		a.Notify(notify.Event{Kind: "game.updated", ServerID: id, Server: sv.Name, Link: "/servers/" + id + "/updates", Vars: map[string]string{"version": v}, Fields: []notify.Field{{Label: "f.previous", Value: orUnknown(from)}, {Label: "f.version", Value: v}, {Label: "f.backup", Value: backup.Name}}})
 		p.Panelf("Updated to %s. Backup: backups/%s", v, backup.Name)
 		_ = p.SetUpdating(false)
 		if wasUp {
@@ -520,10 +554,59 @@ func orUnknown(v string) string {
 	return v
 }
 
+func orLatest(v string) string {
+	if v == "" {
+		return "the latest version"
+	}
+	return v
+}
+
+// runningVersion is the game version a server runs: the one LatchAdmin installed, or for an imported server the one
+// it reported on its game port, so its backups aren't all named "unknown".
+func runningVersion(sv store.Server, p *supervisor.Proc) string {
+	if sv.Version != "" {
+		return sv.Version
+	}
+	if v := p.ReportedVersion(); validVersion.MatchString(v) {
+		return v
+	}
+	return ""
+}
+
+// customExe is the binary chosen for an imported server whose game has no known one, as a runtime file name.
+func customExe(sv store.Server) []string {
+	if sv.Exe == "" {
+		return nil
+	}
+	return []string{filepath.Base(sv.Exe)}
+}
+
+// goesBack reports whether a switch from the version from to v installs an older game version, which automatic game
+// updates would undo at the next restart: v is older than the version left or than the latest release, or (latest
+// unknown) older than the newest kept version. A version that isn't known counts as older: the owner chose it on
+// purpose.
+func goesBack(v, from, latest string, kept []string) bool {
+	if !validVersion.MatchString(v) {
+		return true
+	}
+	if validVersion.MatchString(from) && compare(v, from) < 0 {
+		return true
+	}
+	if validVersion.MatchString(latest) {
+		return compare(v, latest) < 0
+	}
+	for _, k := range kept {
+		if validVersion.MatchString(k) && compare(v, k) < 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // SwitchVersion installs a game version kept in backups/ (see release.Switch). A running server is stopped and
 // started again, unless someone presses Stop meanwhile. withData also puts back server.json and data/ as they were
-// when that version was replaced. Switching to a version older than the latest turns automatic game updates off,
-// or the next restart would install the latest again.
+// when that version was replaced. Switching to an older version turns automatic game updates off, or the next
+// restart would install the latest again.
 func (a *App) SwitchVersion(id, name string, withData bool, user string) (*Job, error) {
 	sv, ok := a.Store.Server(id)
 	if !ok {
@@ -536,16 +619,14 @@ func (a *App) SwitchVersion(id, name string, withData bool, user string) (*Job, 
 	if target == sv.Version && !withData {
 		return nil, errors.New("that version is already installed")
 	}
-	var extra []string
-	if sv.Exe != "" {
-		extra = append(extra, filepath.Base(sv.Exe))
-	}
+	extra := customExe(sv)
 	if g, ok := games.ByID(sv.Game); ok {
 		extra = append(extra, g.ExeNames()...)
 	}
 	return a.Jobs.Start("gameUpdate", id, func(ctx context.Context, j *Job) (any, error) {
 		p := a.Proc(id)
 		gen := p.StopGen()
+		from := runningVersion(sv, p)
 		wasUp := p.Status().State == supervisor.Running || p.Status().State == supervisor.Starting
 		if wasUp {
 			j.Set("stop", 0, 0)
@@ -556,8 +637,8 @@ func (a *App) SwitchVersion(id, name string, withData bool, user string) (*Job, 
 		}
 		defer p.SetUpdating(false)
 		j.Set("switch", 0, 0)
-		p.Panelf("Switching %s → %s", orUnknown(sv.Version), target)
-		kept, v, err := release.Switch(sv.Dir, name, orUnknown(sv.Version), extra, sv.KeepVersions, withData)
+		p.Panelf("Switching %s → %s", orUnknown(from), target)
+		kept, v, err := release.Switch(sv.Dir, name, orUnknown(from), extra, sv.KeepVersions, withData)
 		if err != nil {
 			p.Panelf("Switching failed: %v", err)
 			_ = p.SetUpdating(false)
@@ -568,21 +649,31 @@ func (a *App) SwitchVersion(id, name string, withData bool, user string) (*Job, 
 			}
 			return nil, err
 		}
-		manual := false
 		latest := a.latestGame(sv.Game)
-		_ = a.Store.UpdateServer(id, func(s *store.Server) error {
-			if v != "unknown" {
-				s.Version = v
+		var keptVersions []string
+		for _, b := range release.Backups(sv.Dir) {
+			keptVersions = append(keptVersions, b.Version)
+		}
+		manual := false
+		err = a.Store.UpdateServer(id, func(s *store.Server) error {
+			// A backup of an imported server can be "unknown": the version shown then comes from the server itself.
+			s.Version = v
+			if v == "unknown" {
+				s.Version = ""
 			}
-			if s.GameUpdate != "" && s.GameUpdate != "manual" && latest != "" && validVersion.MatchString(v) && compare(latest, v) > 0 {
+			if s.GameUpdate != "" && s.GameUpdate != "manual" && goesBack(v, from, latest, keptVersions) {
 				s.GameUpdate, manual = "manual", true
 			}
 			return nil
 		})
-		a.Store.Audit(user, "game.switch", sv.Name, map[string]string{"from": orUnknown(sv.Version), "to": v, "kept": kept.Name})
-		p.Panelf("Switched to %s. %s is kept in backups/%s", v, orUnknown(sv.Version), kept.Name)
+		if err != nil {
+			manual = false
+			p.Panelf("Switched, but the new version number couldn't be saved: %v", err)
+		}
+		a.Store.Audit(user, "game.switch", sv.Name, map[string]string{"from": orUnknown(from), "to": v, "kept": kept.Name})
+		p.Panelf("Switched to %s. %s is kept in backups/%s", v, orUnknown(from), kept.Name)
 		if manual {
-			p.Panelf("Automatic game updates are off now, so the next restart doesn't install %s again", latest)
+			p.Panelf("Automatic game updates are off now, so the next restart doesn't install %s again", orLatest(latest))
 		}
 		_ = p.SetUpdating(false)
 		res := map[string]any{"version": v, "kept": kept.Name, "updatesOff": manual}
@@ -595,15 +686,15 @@ func (a *App) SwitchVersion(id, name string, withData bool, user string) (*Job, 
 	})
 }
 
-// SetKeepVersions changes how many game versions a server keeps, deleting the oldest ones over the new limit. While
-// an update or switch runs on the server nothing is deleted (it may be using a backup); the next update or switch
-// applies the new limit.
+// SetKeepVersions changes how many game versions a server keeps, deleting the oldest ones over the new limit (the
+// installed version's own backup doesn't count, as in an update or switch). While an update or switch runs on the
+// server nothing is deleted (it may be using a backup); the next update or switch applies the new limit.
 func (a *App) SetKeepVersions(id string, n int) {
 	if a.Jobs.Active(id) != nil {
 		return
 	}
 	if sv, ok := a.Store.Server(id); ok {
-		release.Prune(sv.Dir, n)
+		release.Prune(sv.Dir, n, orUnknown(runningVersion(sv, a.Proc(id))))
 	}
 }
 
@@ -704,7 +795,7 @@ func (a *App) schedule(ctx context.Context) {
 		}
 		// A one-off restart and a skip are used up once their time passes, whether or not the server was running.
 		if (!sv.RestartOnce.IsZero() && !sv.RestartOnce.After(now)) || (!sv.SkipRestart.IsZero() && !sv.SkipRestart.After(now)) {
-			_ = a.Store.UpdateServer(sv.ID, func(x *store.Server) error {
+			a.saved("a used one-off restart", a.Store.UpdateServer(sv.ID, func(x *store.Server) error {
 				if !x.RestartOnce.IsZero() && !x.RestartOnce.After(now) {
 					x.RestartOnce = time.Time{}
 				}
@@ -712,7 +803,7 @@ func (a *App) schedule(ctx context.Context) {
 					x.SkipRestart = time.Time{}
 				}
 				return nil
-			})
+			}))
 		}
 	}
 	schedMu.Unlock()
