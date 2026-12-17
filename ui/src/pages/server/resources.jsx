@@ -12,7 +12,7 @@ import { ConfirmDialog, EmptyState, Query } from "@/components/common"
 import { useApi } from "@/hooks/use-api"
 import { api } from "@/lib/api"
 import { useCan } from "@/lib/session"
-import { FoundationsCard } from "@/pages/server/foundations"
+import { FrameworkCards } from "@/pages/server/frameworks"
 
 export default function ResourcesTab({ server, reload }) {
   const { t } = useTranslation()
@@ -53,7 +53,7 @@ export default function ResourcesTab({ server, reload }) {
 
   return (
     <div className="space-y-4">
-      {server.game === "arcane-mp" && can("resources.manage") && <FoundationsCard server={server} reload={reload} />}
+      {server.game === "arcane-mp" && can("resources.manage") && <FrameworkCards server={server} reload={reload} />}
       <div className="flex flex-wrap items-center gap-3">
         <Input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder={t("resources.search")} className="h-8 max-w-xs" aria-label={t("resources.search")} />
         <p className="text-sm text-muted-foreground">{t(running ? "resources.liveHint" : "resources.offHint")}</p>
