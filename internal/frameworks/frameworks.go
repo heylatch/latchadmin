@@ -5,7 +5,8 @@
 //     hmp-* resources plus example config files for data/.
 //
 // Releases come from GitHub through the panel's allow-list. An update replaces every <prefix>* resource folder; the
-// old folders are kept under backups/, and files in data/ are never overwritten.
+// old folders are kept under backups/, and whatever the server or its owner added to a resource folder (config/,
+// data/, database files) is copied back into the new one.
 package frameworks
 
 import (
@@ -16,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -235,13 +237,14 @@ type Result struct {
 	Previous  string   `json:"previous,omitempty"`
 	Resources int      `json:"resources"`
 	Configs   []string `json:"configs"` // example config files copied into data/ (existing ones are left alone)
+	Kept      []string `json:"kept"`    // files and folders of the old resources copied into the new ones
 	Backup    string   `json:"backup,omitempty"`
 }
 
 // Install downloads rel and puts its resources into serverDir. The server must be stopped.
 func (f *Framework) Install(ctx context.Context, serverDir string, rel Release, progress func(stage string)) (Result, error) {
 	fail := func(err error) (Result, error) {
-		return Result{Version: rel.Version, Previous: f.Installed(serverDir), Configs: []string{}}, err
+		return Result{Version: rel.Version, Previous: f.Installed(serverDir), Configs: []string{}, Kept: []string{}}, err
 	}
 	progress("download")
 	resp, err := netx.Get(ctx, rel.assetURL, nil)
@@ -265,7 +268,7 @@ func (f *Framework) Install(ctx context.Context, serverDir string, rel Release, 
 
 // install puts a downloaded release into serverDir.
 func (f *Framework) install(zr *zip.Reader, serverDir, version string, progress func(stage string)) (Result, error) {
-	res := Result{Version: version, Previous: f.Installed(serverDir), Configs: []string{}}
+	res := Result{Version: version, Previous: f.Installed(serverDir), Configs: []string{}, Kept: []string{}}
 	root := f.root(version)
 	if err := f.check(zr, root, version); err != nil {
 		return res, err
@@ -302,6 +305,7 @@ func (f *Framework) install(zr *zip.Reader, serverDir, version string, progress 
 			continue
 		}
 		target := filepath.Join(resDir, e.Name())
+		old := ""
 		if info, err := os.Lstat(target); err == nil {
 			if archive.IsLink(info) {
 				return res, fmt.Errorf("resources/%s is a link; LatchAdmin won't replace it", e.Name())
@@ -309,7 +313,8 @@ func (f *Framework) install(zr *zip.Reader, serverDir, version string, progress 
 			if err := os.MkdirAll(backup, 0o755); err != nil {
 				return res, err
 			}
-			if err := os.Rename(target, filepath.Join(backup, e.Name())); err != nil {
+			old = filepath.Join(backup, e.Name())
+			if err := os.Rename(target, old); err != nil {
 				return res, err
 			}
 			res.Backup = filepath.Base(backup)
@@ -318,6 +323,15 @@ func (f *Framework) install(zr *zip.Reader, serverDir, version string, progress 
 			return res, err
 		}
 		res.Resources++
+		if old != "" {
+			kept, err := keepRuntimeFiles(old, target)
+			for _, k := range kept {
+				res.Kept = append(res.Kept, e.Name()+"/"+k)
+			}
+			if err != nil {
+				return res, fmt.Errorf("couldn't copy resources/%s's own files into the new version (they're still in backups/%s): %w", e.Name(), res.Backup, err)
+			}
+		}
 	}
 
 	if f.examples {
@@ -328,6 +342,74 @@ func (f *Framework) install(zr *zip.Reader, serverDir, version string, progress 
 		}
 	}
 	return res, nil
+}
+
+// keepRuntimeFiles copies every top-level entry of the old resource folder that the new release doesn't have into
+// the new folder: config/ folders, data/, database files, anything the server or the owner created. It copies rather
+// than moves, so the backup stays complete. Links inside the old folder are not followed or copied.
+func keepRuntimeFiles(oldDir, newDir string) ([]string, error) {
+	entries, err := os.ReadDir(oldDir)
+	if err != nil {
+		return nil, err
+	}
+	var kept []string
+	for _, e := range entries {
+		dst := filepath.Join(newDir, e.Name())
+		if _, err := os.Lstat(dst); err == nil {
+			continue // the release ships this one
+		}
+		if e.Type()&(fs.ModeSymlink|fs.ModeIrregular) != 0 {
+			continue
+		}
+		if err := copyTree(filepath.Join(oldDir, e.Name()), dst); err != nil {
+			return kept, err
+		}
+		kept = append(kept, e.Name())
+	}
+	return kept, nil
+}
+
+func copyTree(src, dst string) error {
+	return filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, p)
+		if err != nil {
+			return err
+		}
+		out := filepath.Join(dst, rel)
+		switch {
+		case d.Type()&(fs.ModeSymlink|fs.ModeIrregular) != 0:
+			return nil
+		case d.IsDir():
+			return os.MkdirAll(out, 0o755)
+		case d.Type().IsRegular():
+			return copyFile(p, out)
+		}
+		return nil
+	})
+}
+
+func copyFile(src, dst string) error {
+	info, err := os.Lstat(src)
+	if err != nil {
+		return err
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	w, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, info.Mode().Perm()|0o600)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(w, in)
+	if cerr := w.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }
 
 // copyExampleConfigs fills gaps in data/ with Foundations' example configs: a server's own data/*.json is never
