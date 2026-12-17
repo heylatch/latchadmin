@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
 
 **Added**
 - Spell-Box, a roleplay framework for Arcane MP by [Trident](https://github.com/Trident40), next to HMP Foundations: pick it when you install a server, or install and update it from the server's Resources tab. All its `sb-*` resources update together from its GitHub releases. It's in beta, and the panel says so.
