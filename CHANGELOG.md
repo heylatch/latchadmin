@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+**Added**
+- Spell-Box, a roleplay framework for Arcane MP by [Trident](https://github.com/Trident40), next to HMP Foundations: pick it when you install a server, or install and update it from the server's Resources tab. All its `sb-*` resources update together from its GitHub releases. It's in beta, and the panel says so.
+- Database setup for Spell-Box: give an administrator login (or an existing database) and LatchAdmin writes the login into `sb-core/config/core.json`, where Spell-Box reads it. No first start is needed to create the file; everything else in it keeps Spell-Box's defaults.
+
+**Changed**
+- Framework updates keep everything inside the old resource folders that the new release doesn't ship, such as `config/` folders and database files, so settings carry over.
+- A server shows one card per framework. When one is installed, the other one is a single line that warns they're both full roleplay frameworks.
+
 ## 0.3.1
 
 **Added**
