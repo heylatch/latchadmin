@@ -26,6 +26,7 @@ import (
 	"strings"
 
 	"github.com/heylatch/latchadmin/internal/buildinfo"
+	"github.com/heylatch/latchadmin/internal/fsx"
 	"github.com/heylatch/latchadmin/internal/netx"
 )
 
@@ -181,10 +182,12 @@ func Download(ctx context.Context, version string) (string, []byte, error) {
 }
 
 // Swap puts the downloaded binary in place of the running one, after checking its hash again (it may have waited
-// on disk for hours). The old one is kept as <exe>.old. If anything fails the download is deleted.
+// on disk for hours). The old one is kept as <exe>.old. If anything fails the download is deleted, unless it may be
+// needed to put a binary back by hand.
 func Swap(next string, want []byte) (exe string, err error) {
+	keepNext := false
 	defer func() {
-		if err != nil {
+		if err != nil && !keepNext {
 			_ = os.Remove(next)
 		}
 	}()
@@ -201,17 +204,35 @@ func Swap(next string, want []byte) (exe string, err error) {
 	if exe, err = running(); err != nil {
 		return "", err
 	}
-	old := exe + ".old"
-	_ = os.Remove(old)
-	// Windows can rename a running executable but not overwrite it.
-	if err := os.Rename(exe, old); err != nil {
-		return "", err
-	}
-	if err := os.Rename(next, exe); err != nil {
-		_ = os.Rename(old, exe)
+	keepNext, err = swapFiles(exe, next)
+	if err != nil {
 		return "", err
 	}
 	return exe, nil
+}
+
+// rename is fsx.Rename; tests replace it to make a move fail.
+var rename = fsx.Rename
+
+// swapFiles moves exe to exe.old and next to exe. keepNext is set when both the swap and the move back failed:
+// next may be needed to put a binary back by hand.
+func swapFiles(exe, next string) (keepNext bool, err error) {
+	old := exe + ".old"
+	fsx.ClearReadOnly(old)
+	_ = os.Remove(old)
+	// Windows can rename a running executable but not overwrite it. A virus scanner often holds a new .exe for a
+	// moment, so each move is tried again for a few seconds.
+	if err := rename(exe, old); err != nil {
+		return false, fmt.Errorf("moving the running binary aside: %w; nothing was changed", fsx.InUse(exe, err))
+	}
+	if err := rename(next, exe); err != nil {
+		if rerr := rename(old, exe); rerr != nil {
+			// Neither binary is where the service or shortcut starts it: say exactly what to move.
+			return true, fmt.Errorf("LATCHADMIN'S BINARY IS MISSING: putting the update in place failed (%v) and moving the previous version back failed too (%v). Before starting LatchAdmin again, rename %s to %s (the previous version) or %s to %s (the update)", err, rerr, old, exe, next, exe)
+		}
+		return false, fmt.Errorf("putting the update in place: %w; the previous version is back", fsx.InUse(exe, err))
+	}
+	return false, nil
 }
 
 // running is the path of this binary, with links resolved (downloads are put next to it).

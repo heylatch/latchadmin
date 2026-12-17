@@ -6,7 +6,10 @@ import (
 	"encoding/base64"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/heylatch/latchadmin/internal/fsx"
 )
 
 func TestVerifySumsRejectsWrongKeyAndTampering(t *testing.T) {
@@ -66,5 +69,43 @@ func TestSwapRemovesTamperedDownload(t *testing.T) {
 	}
 	if _, err := os.Stat(next); err == nil {
 		t.Fatal("the refused download was left on disk")
+	}
+}
+
+func TestSwapFiles(t *testing.T) {
+	dir := t.TempDir()
+	exe, next := filepath.Join(dir, "latchadmin"), filepath.Join(dir, "latchadmin.new-1")
+	os.WriteFile(exe, []byte("old"), 0o755)
+	os.WriteFile(next, []byte("new"), 0o755)
+	if _, err := swapFiles(exe, next); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(exe); string(b) != "new" {
+		t.Fatalf("exe = %q", b)
+	}
+	if b, _ := os.ReadFile(exe + ".old"); string(b) != "old" {
+		t.Fatalf("old = %q", b)
+	}
+}
+
+// When the update can't be moved in and the previous binary can't be moved back, the message names every path and
+// the download is kept.
+func TestSwapFilesBothFail(t *testing.T) {
+	dir := t.TempDir()
+	exe, next := filepath.Join(dir, "latchadmin"), filepath.Join(dir, "latchadmin.new-1")
+	os.WriteFile(exe, []byte("old"), 0o755)
+	os.WriteFile(next, []byte("new"), 0o755)
+	calls := 0
+	rename = func(from, to string) error {
+		calls++
+		if calls == 1 {
+			return os.Rename(from, to)
+		}
+		return &os.LinkError{Op: "rename", Old: from, New: to, Err: os.ErrInvalid}
+	}
+	defer func() { rename = fsx.Rename }()
+	keep, err := swapFiles(exe, next)
+	if err == nil || !keep || !strings.Contains(err.Error(), "MISSING") || !strings.Contains(err.Error(), exe+".old") || !strings.Contains(err.Error(), next) {
+		t.Fatalf("%v %v", err, keep)
 	}
 }
