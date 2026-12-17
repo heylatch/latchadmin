@@ -321,40 +321,65 @@ func (f *Framework) install(zr *zip.Reader, serverDir, version string, progress 
 	if err := os.MkdirAll(resDir, 0o755); err != nil {
 		return res, err
 	}
-	// Old folders move to backups/ first, so a failed swap can be put back by hand and nothing is deleted.
+	// The swap is all or nothing: every old folder moves to backups/ first, then every new one moves in. If any step
+	// fails, what already moved goes back, so a locked file can't leave a server with half the resources updated.
 	stamp := time.Now().Format("20060102-150405")
 	backup := filepath.Join(serverDir, "backups", f.ID+"-"+orNone(res.Previous)+"-"+stamp)
+	var names []string
 	for _, e := range news {
-		if !e.IsDir() || !strings.HasPrefix(e.Name(), f.Prefix) {
-			continue
+		if e.IsDir() && strings.HasPrefix(e.Name(), f.Prefix) {
+			names = append(names, e.Name())
 		}
-		target := filepath.Join(resDir, e.Name())
-		old := ""
-		if info, err := os.Lstat(target); err == nil {
-			if archive.IsLink(info) {
-				return res, fmt.Errorf("resources/%s is a link; LatchAdmin won't replace it", e.Name())
-			}
-			if err := os.MkdirAll(backup, 0o755); err != nil {
-				return res, err
-			}
-			old = filepath.Join(backup, e.Name())
-			if err := os.Rename(target, old); err != nil {
-				return res, err
-			}
-			res.Backup = filepath.Base(backup)
+	}
+	var moved []string // old folders now in backup
+	putBack := func() {
+		for _, n := range moved {
+			_ = rename(filepath.Join(backup, n), filepath.Join(resDir, n))
 		}
-		if err := os.Rename(filepath.Join(staging, e.Name()), target); err != nil {
+		_ = os.Remove(backup) // only if empty
+	}
+	for _, n := range names {
+		target := filepath.Join(resDir, n)
+		info, err := os.Lstat(target)
+		if err != nil {
+			continue // new resource in this release
+		}
+		if archive.IsLink(info) {
+			putBack()
+			return res, fmt.Errorf("resources/%s is a link; LatchAdmin won't replace it", n)
+		}
+		if err := os.MkdirAll(backup, 0o755); err != nil {
+			putBack()
 			return res, err
 		}
-		res.Resources++
-		if old != "" {
-			kept, err := keepRuntimeFiles(old, target)
-			for _, k := range kept {
-				res.Kept = append(res.Kept, e.Name()+"/"+k)
+		if err := rename(target, filepath.Join(backup, n)); err != nil {
+			putBack()
+			return res, inUse(n, err)
+		}
+		moved = append(moved, n)
+	}
+	var placed []string // new folders now in resources/
+	for _, n := range names {
+		if err := rename(filepath.Join(staging, n), filepath.Join(resDir, n)); err != nil {
+			for _, p := range placed {
+				_ = os.RemoveAll(filepath.Join(resDir, p))
 			}
-			if err != nil {
-				return res, fmt.Errorf("couldn't copy resources/%s's own files into the new version (they're still in backups/%s): %w", e.Name(), res.Backup, err)
-			}
+			putBack()
+			return res, inUse(n, err)
+		}
+		placed = append(placed, n)
+	}
+	if len(moved) > 0 {
+		res.Backup = filepath.Base(backup)
+	}
+	res.Resources = len(placed)
+	for _, n := range moved {
+		kept, err := keepRuntimeFiles(filepath.Join(backup, n), filepath.Join(resDir, n))
+		for _, k := range kept {
+			res.Kept = append(res.Kept, n+"/"+k)
+		}
+		if err != nil {
+			return res, fmt.Errorf("couldn't copy resources/%s's own files into the new version (they're still in backups/%s): %w", n, res.Backup, err)
 		}
 	}
 
@@ -541,4 +566,25 @@ func orNone(v string) string {
 		return "none"
 	}
 	return v
+}
+
+// rename moves a folder, trying again for a few seconds: on Windows a virus scanner or the search indexer can hold a
+// file for a moment right after the server stops.
+func rename(from, to string) error {
+	var err error
+	for i := 0; i < 6; i++ {
+		if err = os.Rename(from, to); err == nil || !errors.Is(err, fs.ErrPermission) && !isSharingViolation(err) {
+			return err
+		}
+		time.Sleep(time.Duration(250*(i+1)) * time.Millisecond)
+	}
+	return err
+}
+
+// inUse explains a folder that can't be moved because something has a file in it open. Nothing has changed by then.
+func inUse(name string, err error) error {
+	if errors.Is(err, fs.ErrPermission) || isSharingViolation(err) {
+		return fmt.Errorf("resources/%s is in use: another program has a file in it open (a server started outside LatchAdmin, an editor, a terminal or a File Explorer window in that folder). Close it and try again; nothing was changed", name)
+	}
+	return fmt.Errorf("moving resources/%s: %w; nothing was changed", name, err)
 }

@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -261,4 +263,35 @@ func equal(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+// A folder that can't be moved (a file in it is open) leaves the server exactly as it was: the folders moved
+// before it come back, so it never ends up with half the resources updated.
+func TestSwapAllOrNothing(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("an open file only blocks moving its folder on Windows")
+	}
+	dir := t.TempDir()
+	for _, n := range []string{"sb-core", "sb-ui"} {
+		write(t, filepath.Join(dir, "resources", n, "package.json"), `{"version":"0.2.33"}`)
+	}
+	lock, err := os.Open(filepath.Join(dir, "resources", "sb-ui", "package.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+
+	_, err = SpellBox.install(spellBoxZip(t, "0.2.34"), dir, "0.2.34", func(string) {})
+	if err == nil || !strings.Contains(err.Error(), "in use") || !strings.Contains(err.Error(), "nothing was changed") {
+		t.Fatalf("err = %v", err)
+	}
+	if v := SpellBox.Installed(dir); v != "0.2.33" {
+		t.Fatalf("sb-core is %q after a failed swap", v)
+	}
+	if got := read(t, filepath.Join(dir, "resources", "sb-ui", "package.json")); got != `{"version":"0.2.33"}` {
+		t.Fatalf("sb-ui = %q", got)
+	}
+	if entries, _ := os.ReadDir(filepath.Join(dir, "backups")); len(entries) != 0 {
+		t.Fatalf("backup left behind: %v", entries)
+	}
 }
