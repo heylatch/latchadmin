@@ -143,10 +143,8 @@ export default {
   },
   add: {
     dbOwnerOnly: "Une personne avec toutes les permissions configure la base de données plus tard, depuis l'onglet Ressources du serveur.",
-    foundations: "Installer aussi HMP Foundations",
     foundationsHelp: "Le framework de gameplay open source pour Arcane MP : 30 ressources pour les personnages, l'inventaire, les maisons, les outils d'administration et plus encore. Il nécessite une base de données MySQL ou MariaDB.",
     dbLater: "Configurer la base de données plus tard (depuis l'onglet Ressources du serveur)",
-    installingFoundations: "Installation de Foundations…",
     text: "Installez un serveur de jeu depuis MafiaHub, ou ajoutez-en un que vous faites déjà tourner.",
     installTitle: "Installer un nouveau serveur",
     installCard: "Téléchargez le dernier serveur de MafiaHub dans un dossier vide.",
@@ -199,6 +197,12 @@ export default {
     chooseGame: "Choisir le jeu",
     binary: "Binaire du serveur",
     chooseBinary: "Choisir le fichier",
+    framework: "Framework prêt à l'emploi",
+    frameworkHelp: "Les ressources de gameplay de départ. Vous pouvez aussi en installer un plus tard depuis l'onglet Ressources du serveur.",
+    frameworkNone: "Aucun",
+    frameworkNoneHelp: "Commencer avec un dossier resources vide.",
+    spellboxHelp: "Du roleplay centré sur la vie scolaire : cours, points de maison et examens, puis métiers et Gringotts. Encore à ses débuts, pas encore pour un serveur en production.",
+    installingFramework: "Installation de {{name}}…",
   },
   picker: {
     address: "Chemin du dossier",

@@ -143,10 +143,8 @@ export default {
   },
   add: {
     dbOwnerOnly: "Veritabanını daha sonra tüm izinlere sahip biri sunucunun Resource'lar sekmesinden kurar.",
-    foundations: "HMP Foundations'ı da kur",
     foundationsHelp: "Arcane MP için açık kaynak oynanış altyapısı: karakter, envanter, evler, admin araçları ve daha fazlası için 30 resource. MySQL ya da MariaDB veritabanı ister.",
     dbLater: "Veritabanını sonra kuracağım (sunucunun Resource'lar sekmesinden)",
-    installingFoundations: "Foundations kuruluyor…",
     text: "MafiaHub'dan bir oyun sunucusu kur ya da zaten çalıştırdığın birini ekle.",
     installTitle: "Yeni sunucu kur",
     installCard: "En son sunucuyu MafiaHub'dan boş bir klasöre indir.",
@@ -199,6 +197,12 @@ export default {
     chooseGame: "Oyunu seç",
     binary: "Sunucu dosyası",
     chooseBinary: "Dosyayı seç",
+    framework: "Hazır altyapı",
+    frameworkHelp: "Başlangıçta kurulacak oynanış resource'ları. İstersen sonra da sunucunun Resource'lar sekmesinden kurabilirsin.",
+    frameworkNone: "Hiçbiri",
+    frameworkNoneHelp: "Boş bir resources klasörüyle başla.",
+    spellboxHelp: "Okul hayatı üzerine kurulu roleplay: dersler, bina puanları ve sınavlar, sonra meslekler ve Gringotts. Daha çok yeni, şimdilik canlı sunucu için değil.",
+    installingFramework: "{{name}} kuruluyor…",
   },
   picker: {
     address: "Klasör adresi",
