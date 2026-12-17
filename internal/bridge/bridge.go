@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/heylatch/latchadmin/internal/archive"
+	"github.com/heylatch/latchadmin/internal/fsx"
 )
 
 //go:embed resource
@@ -46,29 +47,82 @@ func Version() string {
 // ErrNotOurs means resources/latchadmin exists but wasn't put there by LatchAdmin.
 var ErrNotOurs = errors.New("resources/latchadmin exists and isn't LatchAdmin's own resource; rename it to use in-game notices")
 
-// Install writes the resource into serverDir/resources/latchadmin when it's missing or older. It reports whether
-// anything changed.
+// Work folders next to resources/, never inside it: the server would load a leftover copy there as a second
+// resource.
+const (
+	stagingDir = ".latchadmin-bridge-new"
+	oldDir     = ".latchadmin-bridge-old"
+)
+
+// ours reports whether target is LatchAdmin's own resource folder: its package.json says "latchadmin":
+// {"managed": true}, or, when package.json is missing or cut off, every file in it has the name of one of the
+// resource's own files (what an interrupted update leaves). Anything else belongs to someone else.
+func ours(target string) bool {
+	info, err := os.Lstat(target)
+	if err != nil || archive.IsLink(info) || !info.IsDir() {
+		return false
+	}
+	raw, err := os.ReadFile(filepath.Join(target, "package.json"))
+	if err == nil && json.Valid(raw) {
+		m, err := readManifest(raw)
+		return err == nil && m.LatchAdmin.Managed
+	}
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return false
+	}
+	own := map[string]bool{}
+	_ = fs.WalkDir(files, "resource", func(p string, d fs.DirEntry, err error) error {
+		if err == nil && p != "resource" {
+			own[strings.TrimPrefix(p, "resource/")] = d.IsDir()
+		}
+		return nil
+	})
+	only := true
+	_ = filepath.WalkDir(target, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || !only {
+			only = false
+			return fs.SkipAll
+		}
+		if p == target {
+			return nil
+		}
+		rel, _ := filepath.Rel(target, p)
+		rel = filepath.ToSlash(rel)
+		dir, known := own[rel]
+		// A file cut off while it was written (archive and atomic writes use this suffix) is ours too.
+		if !known && strings.HasSuffix(rel, ".latchadmin-tmp") {
+			dir, known = own[strings.TrimSuffix(rel, ".latchadmin-tmp")]
+		}
+		if !known || dir != d.IsDir() || d.Type()&(fs.ModeSymlink|fs.ModeIrregular) != 0 {
+			only = false
+			return fs.SkipAll
+		}
+		return nil
+	})
+	return only
+}
+
+// Install writes the resource into serverDir/resources/latchadmin when it's missing, older or incomplete. It
+// reports whether anything changed. The new copy is written outside resources/ and swapped in: the old folder moves
+// out first and comes back if the new one can't move in, so a file another program holds never leaves a half
+// resource behind.
 func Install(serverDir string) (bool, error) {
 	target := filepath.Join(serverDir, "resources", Folder)
-	if info, err := os.Lstat(target); err == nil {
-		if archive.IsLink(info) || !info.IsDir() {
+	exists := false
+	if _, err := os.Lstat(target); err == nil {
+		if !ours(target) {
 			return false, ErrNotOurs
 		}
-		raw, err := os.ReadFile(filepath.Join(target, "package.json"))
-		if err != nil {
-			return false, ErrNotOurs
-		}
-		cur, err := readManifest(raw)
-		if err != nil || !cur.LatchAdmin.Managed {
-			return false, ErrNotOurs
-		}
-		if cur.Version == Version() && complete(target) {
+		raw, _ := os.ReadFile(filepath.Join(target, "package.json"))
+		if cur, err := readManifest(raw); err == nil && cur.Version == Version() && complete(target) {
 			return false, nil
 		}
+		exists = true
 	}
-	// Write next to it and swap, so the server never sees a half-written resource.
-	tmp := target + ".latchadmin-new"
+	tmp := filepath.Join(serverDir, stagingDir)
+	old := filepath.Join(serverDir, oldDir)
 	_ = os.RemoveAll(tmp)
+	_ = os.RemoveAll(old)
 	err := fs.WalkDir(files, "resource", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -88,13 +142,26 @@ func Install(serverDir string) (bool, error) {
 		_ = os.RemoveAll(tmp)
 		return false, err
 	}
-	if err := os.RemoveAll(target); err != nil {
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		_ = os.RemoveAll(tmp)
 		return false, err
 	}
-	if err := os.Rename(tmp, target); err != nil {
-		return false, err
+	if exists {
+		if err := fsx.Rename(target, old); err != nil {
+			_ = os.RemoveAll(tmp)
+			return false, fsx.InUse("resources/"+Folder, err)
+		}
 	}
+	if err := fsx.Rename(tmp, target); err != nil {
+		_ = os.RemoveAll(tmp)
+		if exists {
+			if perr := fsx.Rename(old, target); perr != nil {
+				return false, fmt.Errorf("%v, and the old copy couldn't be put back (%v)", fsx.InUse("resources/"+Folder, err), perr)
+			}
+		}
+		return false, fsx.InUse("resources/"+Folder, err)
+	}
+	_ = os.RemoveAll(old) // a file still held here is outside resources/ and goes next time
 	return true, nil
 }
 
@@ -113,27 +180,25 @@ func complete(target string) bool {
 	return ok
 }
 
-// Remove deletes the resource, but only LatchAdmin's own.
+// Remove deletes the resource, but only LatchAdmin's own. It moves out of resources/ first, so a file another
+// program holds can't leave part of it there.
 func Remove(serverDir string) error {
 	target := filepath.Join(serverDir, "resources", Folder)
-	info, err := os.Lstat(target)
-	if errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Lstat(target); errors.Is(err, os.ErrNotExist) {
 		return nil
-	}
-	if err != nil {
+	} else if err != nil {
 		return err
 	}
-	if archive.IsLink(info) || !info.IsDir() {
+	if !ours(target) {
 		return ErrNotOurs
 	}
-	raw, err := os.ReadFile(filepath.Join(target, "package.json"))
-	if err != nil {
-		return ErrNotOurs
+	old := filepath.Join(serverDir, oldDir)
+	_ = os.RemoveAll(old)
+	if err := fsx.Rename(target, old); err != nil {
+		return fsx.InUse("resources/"+Folder, err)
 	}
-	if m, err := readManifest(raw); err != nil || !m.LatchAdmin.Managed {
-		return ErrNotOurs
-	}
-	return os.RemoveAll(target)
+	_ = os.RemoveAll(old)
+	return nil
 }
 
 // Notice is what a player's screen shows.
