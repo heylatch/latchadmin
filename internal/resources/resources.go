@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/heylatch/latchadmin/internal/archive"
+	"github.com/heylatch/latchadmin/internal/fsx"
 )
 
 const (
@@ -130,7 +131,8 @@ func noLink(p string) error {
 	return nil
 }
 
-// SetEnabled moves a resource between resources/ and resources-disabled/.
+// SetEnabled moves a resource between resources/ and resources-disabled/. A folder that is held (a resource the
+// server is still stopping, a scanner reading a file) is tried again for a few seconds.
 func SetEnabled(serverDir, folder string, on bool) error {
 	if !ValidFolder(folder) {
 		return errors.New("bad resource name")
@@ -150,7 +152,10 @@ func SetEnabled(serverDir, folder string, on bool) error {
 	if err := os.MkdirAll(filepath.Join(serverDir, to), 0o755); err != nil {
 		return err
 	}
-	return os.Rename(src, dst)
+	if err := fsx.Rename(src, dst); err != nil {
+		return fsx.InUse(from+"/"+folder, err)
+	}
+	return nil
 }
 
 // Remove moves a resource to backups/removed-resources (nothing is deleted). Returns the backup path.
@@ -176,7 +181,11 @@ func Remove(serverDir, folder string) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return "", err
 	}
-	return dst, os.Rename(src, dst)
+	if err := fsx.Rename(src, dst); err != nil {
+		rel, _ := filepath.Rel(serverDir, src)
+		return "", fsx.InUse(filepath.ToSlash(rel), err)
+	}
+	return dst, nil
 }
 
 // Upload installs a zipped resource into resources/. The zip must hold one folder with a package.json, or the
