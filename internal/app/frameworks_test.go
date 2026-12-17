@@ -1,6 +1,8 @@
 package app
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -40,5 +42,22 @@ func TestDatabaseInfoPerFramework(t *testing.T) {
 	}
 	if d := databaseInfo(sv, frameworks.SpellBox); d == nil || d.Host != "127.0.0.1" || d.Port != "3307" || d.User != "spellbox" || d.Database != "spellbox" {
 		t.Fatalf("Spell-Box: %+v", d)
+	}
+}
+
+// A server with one framework can't get the other one, but its own framework still updates.
+func TestRivalInstalled(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "resources", "hmp-core"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := rivalInstalled(frameworks.SpellBox, dir); err == nil {
+		t.Fatal("Spell-Box installed next to Foundations")
+	}
+	if err := rivalInstalled(frameworks.Foundations, dir); err != nil {
+		t.Fatalf("Foundations update refused: %v", err)
+	}
+	if err := rivalInstalled(frameworks.SpellBox, t.TempDir()); err != nil {
+		t.Fatalf("empty server refused: %v", err)
 	}
 }

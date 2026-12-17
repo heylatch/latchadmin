@@ -267,6 +267,10 @@ func (a *App) InstallFramework(id, fwID, user string) (*Job, error) {
 	if names, target := f.Linked(sv.Dir); len(names) > 0 {
 		return nil, f.LinkedError(names, target)
 	}
+	// One framework per server: they're each a whole roleplay gamemode and clash with each other.
+	if err := rivalInstalled(f, sv.Dir); err != nil {
+		return nil, err
+	}
 	return a.Jobs.Start("framework."+f.ID, id, func(ctx context.Context, j *Job) (any, error) {
 		j.Set("check", 0, 0)
 		rel, err := latestFramework(ctx, f)
@@ -317,4 +321,18 @@ func orDefault(v, def string) string {
 		return def
 	}
 	return v
+}
+
+// rivalInstalled refuses f when another framework for the same game already has resources in serverDir. Updating a
+// framework that is already there is always allowed.
+func rivalInstalled(f *frameworks.Framework, serverDir string) error {
+	if f.Present(serverDir) {
+		return nil
+	}
+	for _, o := range frameworks.ForGame(f.Game) {
+		if o != f && o.Present(serverDir) {
+			return fmt.Errorf("this server runs %s, and only one framework can be installed on a server. To switch, remove its %s* resources first", o.Name, o.Prefix)
+		}
+	}
+	return nil
 }
