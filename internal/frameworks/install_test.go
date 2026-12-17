@@ -139,3 +139,126 @@ func TestCheckFoundations(t *testing.T) {
 		t.Fatal("package without hmp-core accepted")
 	}
 }
+
+func spellBoxZip(t *testing.T, version string) *zip.Reader {
+	root := "spell-box-" + version + "/"
+	return fakeZip(t, map[string]string{
+		root + "VERSION":                             version + "\n",
+		root + "README.txt":                          "readme",
+		root + "resources/sb-core/package.json":      `{"version":"` + version + `"}`,
+		root + "resources/sb-core/dist/server.js":    "new",
+		root + "resources/sb-ui/package.json":        `{"version":"` + version + `"}`,
+		root + "sdk/package.json":                    `{}`,
+		root + "examples/ollivanders/package.json":   `{}`,
+		root + "examples/config/data/something.json": `{}`,
+	})
+}
+
+func TestCheckSpellBox(t *testing.T) {
+	if err := checkSpellBox(spellBoxZip(t, "0.2.34"), "spell-box-0.2.34/", "0.2.34"); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkSpellBox(spellBoxZip(t, "0.2.34"), "spell-box-0.2.34/", "0.2.35"); err == nil {
+		t.Fatal("wrong version accepted")
+	}
+	noCore := fakeZip(t, map[string]string{"spell-box-0.2.34/VERSION": "0.2.34", "spell-box-0.2.34/resources/sb-ui/package.json": "{}"})
+	if err := checkSpellBox(noCore, "spell-box-0.2.34/", "0.2.34"); err == nil {
+		t.Fatal("package without sb-core accepted")
+	}
+	// A Foundations zip isn't Spell-Box, and the other way round.
+	if err := checkSpellBox(foundationsZip(t, "0.2.34"), "spell-box-0.2.34/", "0.2.34"); err == nil {
+		t.Fatal("Foundations accepted as Spell-Box")
+	}
+	if err := checkFoundations(spellBoxZip(t, "1.1.0"), "hmp-foundations/", "1.1.0"); err == nil {
+		t.Fatal("Spell-Box accepted as Foundations")
+	}
+}
+
+// Spell-Box installs only its resources (not the SDK or examples) and keeps the config/ folders it wrote.
+func TestSpellBoxUpdate(t *testing.T) {
+	dir := t.TempDir()
+	core := filepath.Join(dir, "resources", "sb-core")
+	write(t, filepath.Join(core, "package.json"), `{"version":"0.2.33"}`)
+	write(t, filepath.Join(core, "config", "core.json"), `{"database":{"driver":"mysql"}}`)
+	write(t, filepath.Join(core, "data", "install-id"), "id")
+	write(t, filepath.Join(core, "spellbox.db"), "sqlite")
+
+	res, err := SpellBox.install(spellBoxZip(t, "0.2.34"), dir, "0.2.34", func(string) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if SpellBox.Installed(dir) != "0.2.34" || res.Previous != "0.2.33" || res.Resources != 2 {
+		t.Fatalf("result %+v, installed %q", res, SpellBox.Installed(dir))
+	}
+	if got := read(t, filepath.Join(core, "config", "core.json")); got != `{"database":{"driver":"mysql"}}` {
+		t.Fatalf("config lost: %q", got)
+	}
+	if got := read(t, filepath.Join(core, "spellbox.db")); got != "sqlite" {
+		t.Fatalf("database file lost: %q", got)
+	}
+	for _, p := range []string{"sdk", "examples", "README.txt", "VERSION", filepath.Join("resources", "sdk"), filepath.Join("data", "something.json")} {
+		if _, err := os.Stat(filepath.Join(dir, p)); err == nil {
+			t.Fatalf("%s was installed", p)
+		}
+	}
+	if len(res.Configs) != 0 {
+		t.Fatalf("Spell-Box copied example configs: %v", res.Configs)
+	}
+	if want := "spellbox-0.2.33-"; len(res.Backup) < len(want) || res.Backup[:len(want)] != want {
+		t.Fatalf("backup %q", res.Backup)
+	}
+}
+
+// Each framework names the other's folders as a conflict, and only the other's.
+func TestConflicts(t *testing.T) {
+	dir := t.TempDir()
+	for _, d := range []string{"hmp-core", "sb-core", "sb-ui", "charselect", "rp-chat", "spells", "mine"} {
+		if err := os.MkdirAll(filepath.Join(dir, "resources", d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := Foundations.Conflicts(dir)
+	if want := []string{"charselect", "rp-chat", "sb-core", "sb-ui", "spells"}; !equal(got, want) {
+		t.Fatalf("Foundations conflicts %v, want %v", got, want)
+	}
+	if got, want := SpellBox.Conflicts(dir), []string{"hmp-core"}; !equal(got, want) {
+		t.Fatalf("Spell-Box conflicts %v, want %v", got, want)
+	}
+	if !SpellBox.Present(dir) || !Foundations.Present(dir) {
+		t.Fatal("Present")
+	}
+	empty := t.TempDir()
+	if SpellBox.Present(empty) || len(SpellBox.Conflicts(empty)) != 0 {
+		t.Fatal("empty server")
+	}
+}
+
+func TestRegistry(t *testing.T) {
+	if fs := ForGame("arcane-mp"); len(fs) != 2 || fs[0] != Foundations || fs[1] != SpellBox {
+		t.Fatalf("ForGame = %v", fs)
+	}
+	if len(ForGame("kcd")) != 0 {
+		t.Fatal("frameworks for another game")
+	}
+	if f, ok := ByID("spellbox"); !ok || f != SpellBox {
+		t.Fatal("ByID")
+	}
+	if _, ok := ByID("nope"); ok {
+		t.Fatal("ByID found an unknown id")
+	}
+	if SpellBox.asset("0.2.34") != "spell-box-0.2.34.zip" || Foundations.asset("1.0.0") != "hmp-foundations-v1.0.0.zip" {
+		t.Fatal("asset names")
+	}
+}
+
+func equal(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}

@@ -3,6 +3,8 @@
 //
 //   - HMP Foundations (github.com/arcane-mp/foundations): the open-source gameplay framework for Arcane MP, thirty
 //     hmp-* resources plus example config files for data/.
+//   - Spell-Box (github.com/Trident40/spell-box, by Trident): a roleplay framework for Arcane MP built around school
+//     life, fifteen sb-* resources that write their own config/ folders on first start.
 //
 // Releases come from GitHub through the panel's allow-list. An update replaces every <prefix>* resource folder; the
 // old folders are kept under backups/, and whatever the server or its owner added to a resource folder (config/,
@@ -73,11 +75,32 @@ var Foundations = &Framework{
 	// From its INSTALL.md.
 	overlap: []string{"hmp-discord", "charselect", "interactables", "breakables", "roles", "house", "housepoints",
 		"audio", "blips", "doors", "emotes", "spells", "progression", "spellupgrades", "duels", "pvp", "blips-dev"},
-	clashes:  []string{"rp-"},
+	clashes:  []string{"rp-", "sb-"},
 	examples: true,
 }
 
-var all = []*Framework{Foundations}
+// SpellBox is Spell-Box by Trident.
+var SpellBox = &Framework{
+	ID:        "spellbox",
+	Name:      "Spell-Box",
+	Author:    "Trident",
+	AuthorURL: "https://github.com/Trident40",
+	Repo:      "Trident40/spell-box",
+	Game:      "arcane-mp",
+	Prefix:    "sb-",
+	Core:      "sb-core",
+	DocsURL:   "https://trident40.github.io/spell-box-docs",
+	Beta:      true,
+	DBName:    "spellbox",
+	DBUser:    "spellbox",
+	DBFile:    filepath.Join("resources", "sb-core", "config", "core.json"),
+	asset:     func(v string) string { return "spell-box-" + v + ".zip" },
+	root:      func(v string) string { return "spell-box-" + v + "/" },
+	check:     checkSpellBox,
+	clashes:   []string{"hmp-"},
+}
+
+var all = []*Framework{Foundations, SpellBox}
 
 // All lists every framework.
 func All() []*Framework { return all }
@@ -287,6 +310,7 @@ func (f *Framework) install(zr *zip.Reader, serverDir, version string, progress 
 		return res, err
 	}
 	defer os.RemoveAll(staging)
+	// Only resources/: the SDK and examples in a Spell-Box release are for developers, not the server.
 	if _, err := archive.Extract(zr, staging, archive.Options{Prefix: root + "resources/", MaxBytes: 1 << 30}); err != nil {
 		return res, err
 	}
@@ -479,6 +503,18 @@ func checkFoundations(zr *zip.Reader, root, version string) error {
 	}
 	if !bytes.Contains(meta, []byte(`"`+version+`"`)) {
 		return fmt.Errorf("the package isn't Foundations %s", version)
+	}
+	return nil
+}
+
+// checkSpellBox makes sure the zip is Spell-Box at the expected version before anything is written.
+func checkSpellBox(zr *zip.Reader, root, version string) error {
+	v := readEntry(zr, root+"VERSION")
+	if v == nil || !resourceNames(zr, root, "sb-")["sb-core"] {
+		return errors.New("this doesn't look like a Spell-Box release (no VERSION or sb-core)")
+	}
+	if strings.TrimPrefix(strings.TrimSpace(string(v)), "v") != version {
+		return fmt.Errorf("the package isn't Spell-Box %s", version)
 	}
 	return nil
 }
