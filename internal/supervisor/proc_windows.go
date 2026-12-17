@@ -11,6 +11,9 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// notExecutable: Windows has no exec bit; an access error at start is another program holding the file.
+func notExecutable(error) bool { return false }
+
 // The server gets its own process group (Ctrl+C in the panel's console doesn't reach it; the panel stops it with
 // "quit") and runs in a job object that kills it and its children if the panel itself dies.
 func setProcAttr(cmd *exec.Cmd) {
