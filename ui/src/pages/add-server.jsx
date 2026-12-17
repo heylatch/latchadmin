@@ -4,12 +4,14 @@ import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
 import { CheckIcon, DownloadIcon, FolderInputIcon, FolderOpenIcon, InfoIcon } from "lucide-react"
 import { Alert, AlertDescription } from "@/components/ui/alert"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Progress } from "@/components/ui/progress"
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Spinner } from "@/components/ui/spinner"
 import { ErrorNote, JobLost, PageHeader } from "@/components/common"
@@ -80,13 +82,20 @@ function joinPath(parent, name) {
   return parent.replace(/[\\/]+$/, "") + sep + name
 }
 
+// The ready-made frameworks a new Arcane MP server can start with.
+const FRAMEWORKS = [
+  { id: "none", help: "add.frameworkNoneHelp" },
+  { id: "foundations", name: "HMP Foundations", help: "add.foundationsHelp" },
+  { id: "spellbox", name: "Spell-Box", help: "add.spellboxHelp", beta: true, author: "Trident" },
+]
+
 function InstallForm() {
   const { t } = useTranslation()
   const can = useCan()
   const navigate = useNavigate()
   const { servers } = useOutletContext()
   const games = useApi(api.games)
-  const [form, setForm] = useState({ game: "arcane-mp", name: "", dir: "", port: 27015, examples: false, license: "", token: "", foundations: false, dbLater: false })
+  const [form, setForm] = useState({ game: "arcane-mp", name: "", dir: "", port: 27015, examples: false, license: "", token: "", framework: "", dbLater: false })
   const [db, setDb] = useState(emptyDatabase)
   const [error, setError] = useState(null)
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }))
@@ -95,7 +104,7 @@ function InstallForm() {
     const id = done.result?.serverId
     if (!id) return setError(done.error || null)
     servers.reload()
-    // The server can be added even though a later step failed (Foundations): open it, where that step can be retried.
+    // The server can be added even though a later step failed (the framework): open it, where that step can be retried.
     if (done.error) {
       toast.warning(done.error)
       navigate(`/servers/${id}/resources`)
@@ -106,15 +115,22 @@ function InstallForm() {
     e.preventDefault()
     setError(null)
     try {
-      const foundations = form.game === "arcane-mp" && form.foundations
+      const framework = form.game === "arcane-mp" ? form.framework : ""
       const { dbLater, ...rest } = form
-      start(await api.installServer({ ...rest, foundations, database: foundations && !dbLater && can("all") ? databaseRequest(db) : undefined, port: Number(form.port) || 0 }))
+      start(await api.installServer({ ...rest, framework, database: framework && !dbLater && can("all") ? databaseRequest(db) : undefined, port: Number(form.port) || 0 }))
     } catch (err) {
       setError(err)
     }
   }
 
   const pct = job?.total ? Math.round((job.done / job.total) * 100) : 0
+  const chosen = FRAMEWORKS.find((f) => f.id === form.framework)
+  // A new framework brings its own default database names; what was typed for the connection stays.
+  const pickFramework = (v) => {
+    const framework = v === "none" ? "" : v
+    set("framework", framework)
+    if (framework) setDb((d) => ({ ...emptyDatabase(framework), mode: d.mode, conn: d.conn }))
+  }
   return (
     <Card>
       <form onSubmit={submit} className="contents">
@@ -189,20 +205,33 @@ function InstallForm() {
             </Field>
             {form.game === "arcane-mp" && (
               <section className="space-y-4 rounded-lg border p-4">
-                <Field orientation="horizontal">
-                  <Checkbox id="foundations" checked={form.foundations} onCheckedChange={(v) => set("foundations", v === true)} disabled={running} className="mt-0.5 self-start" />
-                  <div className="space-y-1">
-                    <FieldLabel htmlFor="foundations">{t("add.foundations")}</FieldLabel>
-                    <FieldDescription>
-                      {t("add.foundationsHelp")}{" "}
-                      <a href="https://github.com/arcane-mp/foundations" target="_blank" rel="noreferrer" className="underline underline-offset-4">
-                        GitHub
-                      </a>
-                    </FieldDescription>
-                  </div>
-                </Field>
-                {form.foundations && !can("all") && <p className="text-sm text-muted-foreground">{t("add.dbOwnerOnly")}</p>}
-                {form.foundations && can("all") && (
+                <div className="space-y-1">
+                  <p id="framework-label" className="text-sm font-medium">
+                    {t("add.framework")}
+                  </p>
+                  <p className="text-sm text-muted-foreground">{t("add.frameworkHelp")}</p>
+                </div>
+                <RadioGroup value={form.framework || "none"} onValueChange={pickFramework} aria-labelledby="framework-label" className="grid gap-2" disabled={running}>
+                  {FRAMEWORKS.map((f) => (
+                    <label key={f.id} htmlFor={`fw-${f.id}`} className="flex items-start gap-3 rounded-lg border p-3 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring has-data-[state=checked]:border-foreground/40 has-data-[state=checked]:bg-muted/50">
+                      <RadioGroupItem id={`fw-${f.id}`} value={f.id} className="mt-0.5" />
+                      <span className="min-w-0">
+                        <span className="flex flex-wrap items-center gap-2 text-sm font-medium">
+                          {f.name ?? t("add.frameworkNone")}
+                          {f.beta && (
+                            <Badge variant="outline" className="font-normal">
+                              {t("found.beta")}
+                            </Badge>
+                          )}
+                          {f.author && <span className="font-normal text-muted-foreground">{t("found.by", { author: f.author })}</span>}
+                        </span>
+                        <span className="block text-sm text-muted-foreground">{t(f.help)}</span>
+                      </span>
+                    </label>
+                  ))}
+                </RadioGroup>
+                {chosen?.name && !can("all") && <p className="text-sm text-muted-foreground">{t("add.dbOwnerOnly")}</p>}
+                {chosen?.name && can("all") && (
                   <>
                     <Field orientation="horizontal">
                       <Checkbox id="db-later" checked={form.dbLater} onCheckedChange={(v) => set("dbLater", v === true)} disabled={running} />
@@ -210,7 +239,7 @@ function InstallForm() {
                         {t("add.dbLater")}
                       </FieldLabel>
                     </Field>
-                    {!form.dbLater && <DatabaseFields value={db} onChange={setDb} disabled={running} idPrefix="add-db" />}
+                    {!form.dbLater && <DatabaseFields value={db} onChange={setDb} disabled={running} idPrefix="add-db" inFile={form.framework === "spellbox"} />}
                   </>
                 )}
               </section>
@@ -218,7 +247,7 @@ function InstallForm() {
             {running && (
               <div className="space-y-2" aria-live="polite">
                 <Progress value={pct} />
-                <p className="text-sm text-muted-foreground">{job.stage === "foundations" ? t("add.installingFoundations") : job.total ? t("add.progress", { done: formatBytes(job.done), total: formatBytes(job.total) }) : t("add.starting")}</p>
+                <p className="text-sm text-muted-foreground">{job.stage === "framework" ? t("add.installingFramework", { name: chosen?.name ?? "" }) : job.total ? t("add.progress", { done: formatBytes(job.done), total: formatBytes(job.total) }) : t("add.starting")}</p>
               </div>
             )}
             {lost && <JobLost />}

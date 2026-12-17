@@ -6,17 +6,21 @@ import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 
 // The database a game server uses: either LatchAdmin creates it with an administrator login of MySQL/MariaDB
 // (XAMPP's root, for example; used once, never saved), or the owner enters an existing database's login.
-export const emptyDatabase = () => ({
+// Default names of a new database and its user, per framework (the same as the API's).
+const NAMES = { foundations: "arcanemp", spellbox: "spellbox" }
+
+export const emptyDatabase = (framework = "foundations") => ({
   mode: "create",
   conn: { host: "127.0.0.1", port: 3306, user: "root", password: "", database: "" },
-  database: "arcanemp",
-  user: "arcanemp",
+  database: NAMES[framework] ?? "arcanemp",
+  user: NAMES[framework] ?? "arcanemp",
 })
 
 // toRequest turns the form into what the API takes.
 export const databaseRequest = (v) => ({ ...v, conn: { ...v.conn, port: Number(v.conn.port) || 3306, database: v.mode === "existing" ? v.conn.database : "" } })
 
-export function DatabaseFields({ value, onChange, disabled, idPrefix = "db" }) {
+// inFile: the framework keeps the login in its own config file (Spell-Box), not in the server's secret variables.
+export function DatabaseFields({ value, onChange, disabled, idPrefix = "db", inFile = false }) {
   const { t } = useTranslation()
   const set = (k, v) => onChange({ ...value, [k]: v })
   const setConn = (k, v) => onChange({ ...value, conn: { ...value.conn, [k]: v } })
@@ -71,7 +75,7 @@ export function DatabaseFields({ value, onChange, disabled, idPrefix = "db" }) {
             <FieldLabel htmlFor={id("newuser")}>{t("db.newUser")}</FieldLabel>
             <Input id={id("newuser")} value={value.user} onChange={(e) => set("user", e.target.value)} disabled={disabled} spellCheck={false} className="font-mono" />
           </Field>
-          <FieldDescription className="sm:col-span-2">{t("db.createHelp")}</FieldDescription>
+          <FieldDescription className="sm:col-span-2">{inFile ? t("db.createHelpFile") : t("db.createHelp")}</FieldDescription>
         </div>
       ) : (
         <Field>

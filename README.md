@@ -13,9 +13,13 @@
 - Resources: list, enable and disable, upload a .zip, restart one while the server runs.
 - Configuration: environment variables (secrets stored encrypted), `server.json`, resource `data/*.json` and the MafiaHub server token.
 
-**HMP Foundations (Arcane MP)**
-- Install [HMP Foundations](https://github.com/arcane-mp/foundations), the open-source gameplay framework, with a new server or later from its Resources tab, and update all 30 resources together. Old folders go to `backups/`; your `data/` settings are never overwritten, and resources that clash with Foundations are pointed out.
-- Set up its database like txAdmin does: give an administrator login of MySQL or MariaDB (XAMPP's `root` works) and LatchAdmin creates the database and a user that can only use it, or enter a database you already have. The administrator login is used once and not saved.
+**Ready-made frameworks (Arcane MP)**
+- Pick a framework when you install a server, or install one later from its Resources tab, and update all of its resources together:
+  - [HMP Foundations](https://github.com/arcane-mp/foundations), the open-source gameplay framework: 30 resources for characters, inventory, houses, admin tools and more. Your `data/` settings are never overwritten, and resources that clash with it are pointed out.
+  - [Spell-Box](https://github.com/Trident40/spell-box) by [Trident](https://github.com/Trident40) (beta, early days, not for a live server yet): a roleplay framework built around school life, with sorting, classes, house points and exams, then jobs, gangs and Gringotts after graduation. [Docs](https://trident40.github.io/spell-box-docs) · [Discord](https://discord.gg/tkCjNeGZY6). Spell-Box itself sends an anonymous server count (a random id, its version and a rough player range) about twice a day; turn it off with `"counter": {"enabled": false}` in `resources/sb-core/config/core.json`. That traffic comes from Spell-Box, not from LatchAdmin.
+- Both are full roleplay frameworks, so a server runs one of them: while one is installed, the other can't be. To switch, remove the installed one's resources first.
+- An update moves the old resource folders to `backups/` and carries over whatever the server or you added inside them (`config/` folders, `data/`, database files). Resource folders linked into a git checkout are left alone; update those with git.
+- Set up the database like txAdmin does: give an administrator login of MySQL or MariaDB (XAMPP's `root` works) and LatchAdmin creates the database and a user that can only use it, or enter a database you already have. The administrator login is used once and not saved. Foundations gets the login as the server's secret variables (`HMP_MYSQL_*`); Spell-Box only reads it from `resources/sb-core/config/core.json`, so LatchAdmin writes it there, in plain text, and leaves the rest of that file as it is.
 
 **Updates**
 - Game updates in one click, with a backup first. Switch back to an earlier version from the Updates tab; each server keeps the last 2 to 10 versions it had (5 by default).
@@ -186,7 +190,7 @@ Everything the panel keeps is in the data folder: `latchadmin.json` (settings an
 
 LatchAdmin is open source so you can check exactly what it does:
 
-- It only connects to `api.heylatch.app`, `api.mafiahub.dev`, GitHub and their download hosts, and the Discord webhooks you add. The list is in [`internal/netx/netx.go`](internal/netx/netx.go) and is enforced on every request and redirect. The one exception is the MySQL or MariaDB server you enter when you set up a database for HMP Foundations: the panel connects to it directly, only users with every permission can set one up, and link-local addresses (such as cloud metadata services) are refused.
+- It only connects to `api.heylatch.app`, `api.mafiahub.dev`, GitHub and their download hosts, and the Discord webhooks you add. The list is in [`internal/netx/netx.go`](internal/netx/netx.go) and is enforced on every request and redirect. The one exception is the MySQL or MariaDB server you enter when you set up a database for a framework: the panel connects to it directly, only users with every permission can set one up, and link-local addresses (such as cloud metadata services) are refused.
 - **Latch can't reach your panel or your servers.** The panel calls Latch, never the other way round, and no command comes from Latch. Latch scripts are code and run on your server, but only the versions you install (or chose to update automatically).
 - Panel updates install only when their Ed25519 signature checks out against the key built into the binary.
 - What the panel tells Latch is in [docs/TELEMETRY.md](docs/TELEMETRY.md): without an account, only an anonymous version check you can turn off; with a linked account, a short report that the panel shows exactly on its Latch page.

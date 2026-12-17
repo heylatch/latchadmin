@@ -1,4 +1,4 @@
-package foundations
+package frameworks
 
 import (
 	"os"
@@ -20,13 +20,13 @@ func TestLinked(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if names, _ := Linked(server); len(names) != 0 {
+	if names, _ := Foundations.Linked(server); len(names) != 0 {
 		t.Fatalf("plain folders reported as links: %v", names)
 	}
 	if err := exec.Command("cmd", "/c", "mklink", "/J", filepath.Join(server, "resources", "hmp-core"), filepath.Join(checkout, "hmp-core")).Run(); err != nil {
 		t.Skipf("mklink /J: %v", err)
 	}
-	names, target := Linked(server)
+	names, target := Foundations.Linked(server)
 	if len(names) != 1 || names[0] != "hmp-core" {
 		t.Fatalf("names = %v", names)
 	}
