@@ -146,7 +146,7 @@ export default function UpdatesTab({ server, reload }) {
           </AlertDescription>
         </Alert>
       )}
-      <Versions server={server} backups={backups} busy={busy || Boolean(server.job)} running={running} canKeep={canPolicy} onStart={start} reload={reload} />
+      <Versions server={server} backups={backups} busy={busy || Boolean(server.job)} running={running} canKeep={canPolicy && can("updates.game")} onStart={start} reload={reload} />
     </div>
   )
 }

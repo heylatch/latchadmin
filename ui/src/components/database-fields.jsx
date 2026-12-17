@@ -6,14 +6,26 @@ import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 
 // The database a game server uses: either LatchAdmin creates it with an administrator login of MySQL/MariaDB
 // (XAMPP's root, for example; used once, never saved), or the owner enters an existing database's login.
-// Default names of a new database and its user, per framework (the same as the API's).
+// Default names of a new database and its user, per framework, followed by the server's name ("spellbox_main_server"),
+// so two servers on one MySQL don't share them. The same as the API's (dbsetup.DefaultName): lower case, anything
+// but letters and numbers turned into one underscore, at most 32 characters.
 const NAMES = { foundations: "arcanemp", spellbox: "spellbox" }
 
-export const emptyDatabase = (framework = "foundations") => ({
+export function defaultDatabaseName(framework, serverName = "") {
+  const base = NAMES[framework] ?? "arcanemp"
+  const slug = String(serverName)
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+  if (!slug) return base
+  return `${base}_${slug}`.slice(0, 32).replace(/_+$/, "")
+}
+
+export const emptyDatabase = (framework = "foundations", serverName = "") => ({
   mode: "create",
   conn: { host: "127.0.0.1", port: 3306, user: "root", password: "", database: "" },
-  database: NAMES[framework] ?? "arcanemp",
-  user: NAMES[framework] ?? "arcanemp",
+  database: defaultDatabaseName(framework, serverName),
+  user: defaultDatabaseName(framework, serverName),
 })
 
 // toRequest turns the form into what the API takes.

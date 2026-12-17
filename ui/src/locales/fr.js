@@ -1094,6 +1094,9 @@ export default {
     rivalText: "{{name}} et {{other}} sont tous deux des frameworks de roleplay complets ; n'en faites tourner qu'un. Désactivez ou retirez les ressources de l'autre dans la liste ci-dessous.",
     fileNote: "{{name}} lit les identifiants, mot de passe compris, dans {{file}} : ils y sont donc stockés en clair.",
     counterNote: "Spell-Box envoie de lui-même un comptage anonyme des serveurs (un identifiant aléatoire, sa version et une fourchette de joueurs) environ deux fois par jour. Il se désactive avec \"counter\": {\"enabled\": false} dans sb-core/config/core.json.",
+    notInRelease: "Ne font pas partie de {{name}} {{version}} : {{list}}. Retirez-les s'ils venaient d'une version plus ancienne.",
+    keptNote: "Repris de l'ancienne version : {{list}}.",
+    backupNote: "L'ancienne version se trouve dans backups/{{backup}}.",
   },
   announce: {
     open: "Annoncer",
