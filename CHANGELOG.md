@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.1
 
 **Fixed**
 - A framework update that couldn't move one resource folder (a file in it open in another program) left the server with some resources updated and some not. Updates now swap every folder or none, try again for a few seconds when a virus scanner holds a file, say which folder is in use and what usually keeps it open, and an update cut off by the panel stopping is finished or undone at the next start.
