@@ -124,10 +124,50 @@ func Get(ctx context.Context, rawURL string, header http.Header) (*http.Response
 type HTTPError struct {
 	Status int
 	Body   []byte
+	// RateLimited is set when GitHub refused the request because the hourly limit for requests without an account
+	// was used up (many panels behind one address can reach it).
+	RateLimited bool
 }
 
+// ErrGitHubLimit is the message for a GitHub rate limit; HTTPError.Error returns it when RateLimited is set.
+const ErrGitHubLimit = "GitHub's limit for checks without an account was reached; try again in an hour"
+
+// Error shows the answer's own message when it is JSON ({"message": …} or {"error": …}), not the raw body: the
+// text ends up in the panel and in notifications.
 func (e *HTTPError) Error() string {
+	if e.RateLimited {
+		return ErrGitHubLimit
+	}
+	var m struct {
+		Message string `json:"message"`
+		Error   any    `json:"error"`
+	}
+	if json.Unmarshal(e.Body, &m) == nil {
+		msg := m.Message
+		if s, ok := m.Error.(string); ok && msg == "" {
+			msg = s
+		}
+		if o, ok := m.Error.(map[string]any); ok && msg == "" {
+			msg, _ = o["message"].(string)
+		}
+		if msg != "" {
+			return fmt.Sprintf("HTTP %d: %s", e.Status, msg)
+		}
+		return fmt.Sprintf("HTTP %d", e.Status)
+	}
 	return fmt.Sprintf("HTTP %d: %s", e.Status, strings.TrimSpace(string(e.Body)))
+}
+
+// gitHubLimited reports GitHub's answer to a request over its hourly limit: 403 or 429, with no requests left or a
+// message saying so.
+func gitHubLimited(res *http.Response, body []byte) bool {
+	if !strings.EqualFold(res.Request.URL.Hostname(), "api.github.com") {
+		return false
+	}
+	if res.StatusCode != http.StatusForbidden && res.StatusCode != http.StatusTooManyRequests {
+		return false
+	}
+	return res.Header.Get("X-RateLimit-Remaining") == "0" || strings.Contains(strings.ToLower(string(body)), "rate limit")
 }
 
 // JSON sends body (if not nil) as JSON and decodes the answer into out (if not nil).
@@ -160,7 +200,7 @@ func JSON(ctx context.Context, method, rawURL string, header http.Header, body, 
 	defer res.Body.Close()
 	if res.StatusCode < 200 || res.StatusCode > 299 {
 		b, _ := io.ReadAll(io.LimitReader(res.Body, 4096))
-		return &HTTPError{Status: res.StatusCode, Body: b}
+		return &HTTPError{Status: res.StatusCode, Body: b, RateLimited: gitHubLimited(res, b)}
 	}
 	if out == nil {
 		return nil
