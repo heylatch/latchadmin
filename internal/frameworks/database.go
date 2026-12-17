@@ -59,7 +59,7 @@ func (f *Framework) WriteDatabase(serverDir string, c dbsetup.Conn) error {
 }
 
 // Database reads the MySQL login from the framework's config file, without the password. ok is false when there is
-// no file, or it doesn't use MySQL.
+// no file, it doesn't use MySQL, or it still holds Spell-Box's sample login.
 func (f *Framework) Database(serverDir string) (c dbsetup.Conn, ok bool) {
 	if f.DBFile == "" {
 		return c, false
@@ -75,6 +75,7 @@ func (f *Framework) Database(serverDir string) (c dbsetup.Conn, ok bool) {
 				Host     string `json:"host"`
 				Port     int    `json:"port"`
 				User     string `json:"user"`
+				Password string `json:"password"`
 				Database string `json:"database"`
 			} `json:"mysql"`
 		} `json:"database"`
@@ -83,7 +84,8 @@ func (f *Framework) Database(serverDir string) (c dbsetup.Conn, ok bool) {
 		return c, false
 	}
 	m := cfg.Database.MySQL
-	if m.Host == "" || m.Database == "" {
+	// Spell-Box writes a sample login ("change-me") on its first start; that isn't a database anyone set up.
+	if m.Host == "" || m.Database == "" || m.Password == "" || m.Password == "change-me" {
 		return c, false
 	}
 	return dbsetup.Conn{Host: m.Host, Port: m.Port, User: m.User, Database: m.Database}, true
