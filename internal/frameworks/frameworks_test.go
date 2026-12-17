@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -32,5 +33,29 @@ func TestLinked(t *testing.T) {
 	}
 	if target != checkout {
 		t.Fatalf("target = %q, want %q", target, checkout)
+	}
+}
+
+// A server whose resources/ folder itself is a link into a checkout is refused before anything moves.
+func TestLinkedResourcesFolder(t *testing.T) {
+	checkout := filepath.Join(t.TempDir(), "resources")
+	server := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(checkout, "sb-core"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(server, "resources")
+	if runtime.GOOS == "windows" {
+		if err := exec.Command("cmd", "/c", "mklink", "/J", link, checkout).Run(); err != nil {
+			t.Skipf("mklink /J: %v", err)
+		}
+	} else if err := os.Symlink(checkout, link); err != nil {
+		t.Skipf("symlink: %v", err)
+	}
+	_, err := SpellBox.install(spellBoxZip(t, "0.2.34"), server, "0.2.34", func(string) {})
+	if err == nil || !strings.Contains(err.Error(), "resources/ in this server is a link") {
+		t.Fatalf("err = %v", err)
+	}
+	if entries, _ := os.ReadDir(filepath.Join(checkout)); len(entries) != 1 {
+		t.Fatalf("checkout changed: %v", entries)
 	}
 }
