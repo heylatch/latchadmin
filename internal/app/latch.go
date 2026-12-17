@@ -292,6 +292,8 @@ func policyOf(sv store.Server, scriptID string) string {
 }
 
 // InstallScript installs or updates a Library script on a server. With restart, a running server reloads it.
+// It runs as the server's job, so it waits for nothing and nothing cuts it off: another install or update on the
+// server refuses it (errBusy), and a panel update waits until it's done.
 func (a *App) InstallScript(ctx context.Context, serverID, scriptID, user string, restart bool) (latch.InstallResult, error) {
 	key := a.key()
 	if key == "" {
@@ -301,6 +303,23 @@ func (a *App) InstallScript(ctx context.Context, serverID, scriptID, user string
 	if !ok {
 		return latch.InstallResult{}, store.ErrNotFound
 	}
+	var res latch.InstallResult
+	var err error
+	done := make(chan struct{})
+	if _, jerr := a.Jobs.Start("script.install", serverID, func(_ context.Context, j *Job) (any, error) {
+		defer close(done)
+		j.Set("install", 0, 0)
+		res, err = a.installScript(ctx, key, sv, scriptID, user, restart)
+		return res, err
+	}); jerr != nil {
+		return latch.InstallResult{}, jerr
+	}
+	<-done
+	return res, err
+}
+
+func (a *App) installScript(ctx context.Context, key string, sv store.Server, scriptID, user string, restart bool) (latch.InstallResult, error) {
+	serverID := sv.ID
 	items, err := latch.Library(ctx, key)
 	if err != nil {
 		a.keyFailed(err)
@@ -321,7 +340,11 @@ func (a *App) InstallScript(ctx context.Context, serverID, scriptID, user string
 		p := a.Proc(serverID)
 		if !res.UpToDate {
 			a.Store.Audit(user, "script.install", sv.Name, map[string]string{"script": it.Script.Slug, "version": res.Version})
-			p.Panelf("Installed %s %s from Latch", it.Script.Slug, res.Version)
+			if res.Backup != "" {
+				p.Panelf("Installed %s %s from Latch (the replaced version is in backups/scripts/%s)", it.Script.Slug, res.Version, res.Backup)
+			} else {
+				p.Panelf("Installed %s %s from Latch", it.Script.Slug, res.Version)
+			}
 			if restart && p.Status().State == supervisor.Running {
 				_ = p.Send("restart " + resourceName(sv.Dir, res.Folder))
 			}
@@ -379,6 +402,9 @@ func (a *App) autoScripts(ctx context.Context) {
 			cur, ok := installed[it.Script.ID]
 			if pol == store.ScriptManual || !ok || !it.Usable() || compare(*it.Script.LatestVersion, cur.Latch.Version) <= 0 {
 				continue
+			}
+			if a.Jobs.Active(sv.ID) != nil {
+				continue // an install or update runs on the server: the next round tries again
 			}
 			res, err := a.InstallScript(ctx, sv.ID, it.Script.ID, "auto-update", pol == store.ScriptNow)
 			if err == nil && !res.UpToDate {

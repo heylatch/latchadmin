@@ -15,7 +15,7 @@ import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Spinner } from "@/components/ui/spinner"
 import { ErrorNote, JobLost, PageHeader } from "@/components/common"
-import { DatabaseFields, databaseRequest, emptyDatabase } from "@/components/database-fields"
+import { DatabaseFields, databaseRequest, defaultDatabaseName, emptyDatabase } from "@/components/database-fields"
 import { FolderPicker } from "@/components/folder-picker"
 import { useApi } from "@/hooks/use-api"
 import { useJob } from "@/hooks/use-job"
@@ -129,7 +129,15 @@ function InstallForm() {
   const pickFramework = (v) => {
     const framework = v === "none" ? "" : v
     set("framework", framework)
-    if (framework) setDb((d) => ({ ...emptyDatabase(framework), mode: d.mode, conn: d.conn }))
+    if (framework) setDb((d) => ({ ...emptyDatabase(framework, form.name), mode: d.mode, conn: d.conn }))
+  }
+  // The default database and user names follow the server's name, until they're edited.
+  const setName = (name) => {
+    const fw = form.framework || "foundations"
+    const before = defaultDatabaseName(fw, form.name)
+    const after = defaultDatabaseName(fw, name)
+    set("name", name)
+    setDb((d) => ({ ...d, database: d.database === before ? after : d.database, user: d.user === before ? after : d.user }))
   }
   return (
     <Card>
@@ -160,7 +168,7 @@ function InstallForm() {
             </Field>
             <Field>
               <FieldLabel htmlFor="name">{t("add.name")}</FieldLabel>
-              <Input id="name" value={form.name} onChange={(e) => set("name", e.target.value)} maxLength={60} required disabled={running} placeholder={t("add.namePlaceholder")} />
+              <Input id="name" value={form.name} onChange={(e) => setName(e.target.value)} maxLength={60} required disabled={running} placeholder={t("add.namePlaceholder")} />
             </Field>
             <FolderField
               id="dir"

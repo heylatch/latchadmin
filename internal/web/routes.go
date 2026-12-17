@@ -960,7 +960,7 @@ func (s *Server) installServer(w http.ResponseWriter, r *http.Request, u ctxUser
 		if err != nil {
 			return badRequest(err)
 		}
-		c, err := s.App.PrepareDatabase(r.Context(), f, *in.Database)
+		c, err := s.App.PrepareDatabase(r.Context(), f, *in.Database, in.Name)
 		if err != nil {
 			return fail(400, "database", sentence("Database: "+err.Error()))
 		}
@@ -1519,6 +1519,9 @@ func (s *Server) uploadResource(w http.ResponseWriter, r *http.Request, u ctxUse
 	if err != nil {
 		return err
 	}
+	if err := s.App.Idle(sv.ID); err != nil {
+		return badRequest(err)
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, 512<<20)
 	file, hdr, err := r.FormFile("file")
 	if err != nil {
@@ -1552,6 +1555,9 @@ func (s *Server) resourceAction(w http.ResponseWriter, r *http.Request, u ctxUse
 	if !resources.ValidFolder(folder) {
 		return errNotFound
 	}
+	if err := s.App.Idle(sv.ID); err != nil {
+		return badRequest(err)
+	}
 	p := s.App.Proc(sv.ID)
 	running := p.Status().State == supervisor.Running
 	name := resourceName(sv.Dir, folder)
@@ -1565,10 +1571,7 @@ func (s *Server) resourceAction(w http.ResponseWriter, r *http.Request, u ctxUse
 			_ = p.Send("ensure " + name)
 		}
 	case "disable":
-		if running {
-			_ = p.Send("stop " + name)
-		}
-		if err := resources.SetEnabled(sv.Dir, folder, false); err != nil {
+		if err := s.App.DisableResource(sv.ID, sv.Dir, folder); err != nil {
 			return badRequest(err)
 		}
 	case "restart", "stop", "start", "ensure":
@@ -1607,11 +1610,10 @@ func (s *Server) removeResource(w http.ResponseWriter, r *http.Request, u ctxUse
 	if !resources.ValidFolder(folder) {
 		return errNotFound
 	}
-	p := s.App.Proc(sv.ID)
-	if p.Status().State == supervisor.Running {
-		_ = p.Send("stop " + resourceName(sv.Dir, folder))
+	if err := s.App.Idle(sv.ID); err != nil {
+		return badRequest(err)
 	}
-	dst, err := resources.Remove(sv.Dir, folder)
+	dst, err := s.App.RemoveResource(sv.ID, sv.Dir, folder)
 	if err != nil {
 		return badRequest(err)
 	}
@@ -1643,6 +1645,9 @@ func (s *Server) putConfig(w http.ResponseWriter, r *http.Request, u ctxUser) er
 	if err != nil {
 		return err
 	}
+	if err := s.App.Idle(sv.ID); err != nil {
+		return badRequest(err)
+	}
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
 	if err != nil {
 		return err
@@ -1669,6 +1674,9 @@ func (s *Server) putToken(w http.ResponseWriter, r *http.Request, u ctxUser) err
 	sv, err := s.server(r)
 	if err != nil {
 		return err
+	}
+	if err := s.App.Idle(sv.ID); err != nil {
+		return badRequest(err)
 	}
 	if err := app.SetToken(sv.Dir, in.Token); err != nil {
 		return badRequest(err)
@@ -1707,6 +1715,9 @@ func (s *Server) putEnv(w http.ResponseWriter, r *http.Request, u ctxUser) error
 	sv, err := s.server(r)
 	if err != nil {
 		return err
+	}
+	if err := s.App.Idle(sv.ID); err != nil {
+		return badRequest(err)
 	}
 	old := map[string]store.EnvVar{}
 	for _, e := range sv.Env {
@@ -1791,6 +1802,9 @@ func (s *Server) putData(w http.ResponseWriter, r *http.Request, u ctxUser) erro
 	sv, err := s.server(r)
 	if err != nil {
 		return err
+	}
+	if err := s.App.Idle(sv.ID); err != nil {
+		return badRequest(err)
 	}
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<20))
 	if err != nil {
@@ -2162,7 +2176,11 @@ func (s *Server) setDatabase(w http.ResponseWriter, r *http.Request, u ctxUser) 
 	if err != nil {
 		return badRequest(err)
 	}
-	c, err := s.App.PrepareDatabase(r.Context(), f, in.DatabaseSetup)
+	// Checked before a database is created, not only when the login is saved.
+	if err := s.App.Idle(sv.ID); err != nil {
+		return badRequest(err)
+	}
+	c, err := s.App.PrepareDatabase(r.Context(), f, in.DatabaseSetup, sv.Name)
 	if err != nil {
 		return fail(400, "database", sentence("Database: "+err.Error()))
 	}

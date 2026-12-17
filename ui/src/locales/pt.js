@@ -1094,6 +1094,9 @@ export default {
     rivalText: "{{name}} e {{other}} são frameworks de roleplay completos; rode só um deles. Desative ou remova os recursos do outro na lista abaixo.",
     fileNote: "O {{name}} lê o login, com a senha, de {{file}}, então ele fica guardado lá em texto puro.",
     counterNote: "O próprio Spell-Box envia uma contagem anônima de servidores (um id aleatório, a versão dele e uma faixa aproximada de jogadores) cerca de duas vezes por dia. Desative com \"counter\": {\"enabled\": false} em sb-core/config/core.json.",
+    notInRelease: "Não fazem parte de {{name}} {{version}}: {{list}}. Remova-os se eram de uma versão anterior.",
+    keptNote: "Mantido da versão anterior: {{list}}.",
+    backupNote: "A versão anterior está em backups/{{backup}}.",
   },
   announce: {
     open: "Anunciar",

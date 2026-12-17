@@ -1094,6 +1094,9 @@ export default {
     rivalText: "{{name}} ve {{other}} ikisi de tam bir roleplay altyapısı; yalnızca birini çalıştır. Diğerinin resource'larını aşağıdaki listeden kapat ya da kaldır.",
     fileNote: "{{name}} giriş bilgilerini, şifre dahil, {{file}} dosyasından okur; bu yüzden orada düz metin olarak durur.",
     counterNote: "Spell-Box kendisi günde iki kez kadar anonim bir sunucu sayımı gönderir (rastgele bir kimlik, sürümü ve kabaca oyuncu aralığı). Kapatmak için sb-core/config/core.json içine \"counter\": {\"enabled\": false} ekle.",
+    notInRelease: "{{name}} {{version}} içinde yok: {{list}}. Eski bir sürümden kaldılarsa kaldır.",
+    keptNote: "Eski sürümden aktarıldı: {{list}}.",
+    backupNote: "Eski sürüm backups/{{backup}} içinde.",
   },
   announce: {
     open: "Duyuru yap",

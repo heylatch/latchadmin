@@ -65,7 +65,7 @@
 3. A window opens with the panel's address and a first-time setup box. Your browser opens the setup page with the **setup PIN** already filled in; if it doesn't, Ctrl+click the link in the box (or open `http://localhost:40120` and type the PIN).
 4. Create the owner account.
 
-Keep the window open while the panel runs. Closing it stops your game servers cleanly; they start again with the panel.
+Keep the window open while the panel runs. To stop the panel, press **Ctrl+C** in the window: your game servers stop cleanly (they save and quit) and start again with the panel. Closing the window instead gives them only a few seconds before Windows ends everything.
 
 Game servers need the [Microsoft Visual C++ Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe) (2015–2022, 14.40 or newer). Without it a server exits right after starting.
 
@@ -92,7 +92,8 @@ WorkingDirectory=/opt/latchadmin
 ExecStart=/opt/latchadmin/latchadmin --data /opt/latchadmin/data
 Restart=always
 KillMode=mixed
-TimeoutStopSec=60
+# A game update or install in progress is allowed to finish before the servers stop.
+TimeoutStopSec=900
 
 [Install]
 WantedBy=multi-user.target

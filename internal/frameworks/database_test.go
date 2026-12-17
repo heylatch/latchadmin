@@ -110,3 +110,16 @@ func TestDatabaseNotSet(t *testing.T) {
 		t.Fatal("Foundations wrote a database file")
 	}
 }
+
+// The sample login Spell-Box writes on its first start doesn't count as a database that was set up.
+func TestDatabaseSampleLogin(t *testing.T) {
+	dir := t.TempDir()
+	write(t, coreJSON(dir), `{"database":{"driver":"mysql","mysql":{"host":"127.0.0.1","port":3306,"user":"spellbox","password":"change-me","database":"spellbox"}}}`)
+	if _, ok := SpellBox.Database(dir); ok {
+		t.Fatal("sample login reported as set up")
+	}
+	write(t, coreJSON(dir), `{"database":{"driver":"mysql","mysql":{"host":"127.0.0.1","port":3306,"user":"spellbox","password":"s3cret","database":"spellbox"}}}`)
+	if c, ok := SpellBox.Database(dir); !ok || c.Password != "" {
+		t.Fatalf("real login: ok=%v password leaked=%q", ok, c.Password)
+	}
+}

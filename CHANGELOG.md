@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.4.1
+
+**Fixed**
+- A framework update that couldn't move one resource folder (a file in it open in another program) left the server with some resources updated and some not. Updates now swap every folder or none, try again for a few seconds when a virus scanner holds a file, say which folder is in use and what usually keeps it open, and an update cut off by the panel stopping is finished or undone at the next start.
+- Framework updates keep the owner's files at any depth (pictures in `sb-billboards/images/`, not only `config/`), list resource folders that aren't part of the new release, keep the newest 3 framework backups, accept release versions like `0.3.0-beta.1`, and refuse when `resources/` itself is a link.
+- A lone `hmp-*` resource no longer counts as HMP Foundations; a framework counts as installed only with its core resource.
+- Spell-Box's sample database login no longer shows as a database that was set up.
+- Creating a database refuses a name or user that already exists instead of changing that user's password (which locked out the server already using it), takes back what it created when a step fails, and suggests names per server (`spellbox_main_server`).
+- Latch script updates go through a staged folder swap, so a locked file can't leave a script half updated, and run as a server job a panel update waits for. Script backups are kept under `backups/scripts/`.
+- The in-game notices resource is replaced without being deleted first, so a locked file can no longer turn notices off for good.
+- Switching versions with more than 5 kept deleted some of them, and a failed update could delete the oldest kept version. Kept versions are pruned only after success, backups hold every runtime file, "put back data/" now replaces data/ as it was, and a rollback that can't put everything back says which files.
+- Switching to a version kept as "unknown" left the newer version number on the server.
+- File changes (resources, configuration, the token, the database) wait while an update or install runs on the server. Disabling or removing a resource on a running server tries again when it's in use and starts the resource again if it couldn't be moved.
+- On Windows, closing the console window now stops the game servers before anything else (press Ctrl+C to give them all the time they need), and clicking into the window no longer pauses the panel.
+- `latchadmin.json` is synced before saving and kept as `latchadmin.json.bak`, which the panel falls back to if the file is damaged. Leftover staging folders and half-made backups are removed at start.
+- Game downloads retry dropped connections, GitHub's rate limit is explained in plain words, read-only files no longer block updates on Windows, and on Linux the server binaries stay executable.
+- A panel self-update that can't move its files says exactly which ones to rename.
+
 ## 0.4.0
 
 **Added**

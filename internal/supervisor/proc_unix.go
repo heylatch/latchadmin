@@ -14,6 +14,9 @@ import (
 
 type group struct{ pid int }
 
+// notExecutable reports a start refused because the binary lacks its exec bit (or sits on a noexec mount).
+func notExecutable(err error) bool { return errors.Is(err, syscall.EACCES) }
+
 func track(cmd *exec.Cmd) (killer, error) { return &group{pid: cmd.Process.Pid}, nil }
 
 // Kill ends the whole process group the server leads.

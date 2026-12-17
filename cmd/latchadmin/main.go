@@ -101,7 +101,11 @@ func main() {
 	go a.Run(ctx)
 	go a.Boot()
 
-	hs := &http.Server{Handler: srv, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second}
+	// Long-lived requests (the console's live stream) end when the panel shuts down, instead of holding Shutdown up.
+	streams, endStreams := context.WithCancel(context.Background())
+	hs := &http.Server{Handler: srv, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second,
+		BaseContext: func(net.Listener) context.Context { return streams }}
+	hs.RegisterOnShutdown(endStreams)
 	go func() {
 		var err error
 		if *cert != "" {
@@ -126,10 +130,17 @@ func main() {
 		os.Exit(1)
 	}()
 	stop()
-	sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	_ = hs.Shutdown(sctx)
-	cancel()
+	// The game servers get "quit" first and the web server closes meanwhile: when the console window is closed on
+	// Windows, the process is ended after a few seconds, and that time goes to the servers saving their state.
+	webDone := make(chan struct{})
+	go func() {
+		defer close(webDone)
+		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = hs.Shutdown(sctx)
+	}()
 	a.Shutdown()
+	<-webDone
 }
 
 // urls lists addresses to open the panel at.

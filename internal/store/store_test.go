@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -178,4 +179,71 @@ func TestAlertRulesDefaultsAndMerge(t *testing.T) {
 	if b, _ := json.Marshal(st); strings.Contains(string(b), "alertRules") {
 		t.Errorf("written: %s", b)
 	}
+}
+
+// Each save keeps the previous file as latchadmin.json.bak, and a damaged or empty file falls back to it.
+func TestOpenFallsBackToBak(t *testing.T) {
+	for _, damage := range []string{"", "null", `{"users":[`} {
+		dir := t.TempDir()
+		s, err := Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Update(func(st *State) error { st.Settings.PanelName = "First"; return nil }); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Update(func(st *State) error { st.Settings.PanelName = "Second"; return nil }); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "latchadmin.json"), []byte(damage), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		s, err = Open(dir)
+		if err != nil {
+			t.Fatalf("%q: %v", damage, err)
+		}
+		name := ""
+		s.Read(func(st *State) { name = st.Settings.PanelName })
+		if name != "First" {
+			t.Fatalf("%q: started from %q", damage, name)
+		}
+		if b, _ := os.ReadFile(filepath.Join(dir, "latchadmin.json.damaged")); string(b) != damage {
+			t.Fatalf("damaged copy = %q", b)
+		}
+		// The file on disk is the one in use again.
+		if _, err := Open(dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestOpenDamagedWithoutBak(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "latchadmin.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(dir); err == nil || !strings.Contains(err.Error(), "damaged") {
+		t.Fatalf("%v", err)
+	}
+}
+
+// A change that can't be saved isn't kept in memory either.
+func TestUpdateSaveFailureUndoes(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A folder where the temporary file goes makes the write fail.
+	if err := os.Mkdir(filepath.Join(dir, "latchadmin.json.tmp"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Update(func(st *State) error { st.Settings.PanelName = "Lost"; return nil }); err == nil {
+		t.Fatal("save didn't fail")
+	}
+	s.Read(func(st *State) {
+		if st.Settings.PanelName != "LatchAdmin" {
+			t.Fatalf("memory has %q", st.Settings.PanelName)
+		}
+	})
 }

@@ -19,7 +19,7 @@ import { newer } from "@/lib/version"
 
 function DatabaseDialog({ server, fw, onClose, onSaved }) {
   const { t } = useTranslation()
-  const [value, setValue] = useState(() => emptyDatabase(fw.id))
+  const [value, setValue] = useState(() => emptyDatabase(fw.id, server.name))
   const [pending, setPending] = useState(false)
   const [error, setError] = useState(null)
   async function submit(e) {
@@ -94,8 +94,18 @@ function FrameworkCard({ server, reload, fw: s, list, compact, onChanged }) {
   const { job, busy, lost, start } = useJob(server.job?.kind === kind ? server.job : null, (done) => {
     onChanged()
     reload()
+    const res = done.result ?? {}
+    // A failed install says itself whether the old version was put back.
     if (done.error) toast.error(done.error)
-    else toast.success(t("found.done", { name: s.name, version: done.result?.version }))
+    else {
+      const kept = res.kept ?? []
+      const notes = [
+        kept.length > 0 && t("found.keptNote", { list: kept.length > 6 ? `${kept.slice(0, 6).join(", ")}, …` : kept.join(", ") }),
+        res.backup && t("found.backupNote", { backup: res.backup }),
+      ].filter(Boolean)
+      toast.success(t("found.done", { name: s.name, version: res.version }), notes.length ? { description: notes.join(" ") } : undefined)
+      if (res.notInRelease?.length) toast.warning(t("found.notInRelease", { name: s.name, version: res.version, list: res.notInRelease.join(", ") }), { duration: 15000 })
+    }
   })
 
   async function install() {
@@ -128,7 +138,7 @@ function FrameworkCard({ server, reload, fw: s, list, compact, onChanged }) {
   }
 
   // Only an older install is outdated: a checkout can be ahead of the latest release.
-  const outdated = s.installed && s.latest && newer(s.latest, s.installed)
+  const outdated = s.installed && s.latest && (s.outdated ?? newer(s.latest, s.installed))
   const linked = s.linked.length > 0
   const running = server.status.state === "running" || server.status.state === "starting"
   // Folders of the other framework are named in their own alert, not in the list of single resources.

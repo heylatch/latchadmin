@@ -45,3 +45,30 @@ func TestRandomPassword(t *testing.T) {
 		t.Fatal("not random")
 	}
 }
+
+func TestDefaultName(t *testing.T) {
+	for _, c := range []struct{ base, server, want string }{
+		{"spellbox", "Main Server", "spellbox_main_server"},
+		{"arcanemp", "main-server", "arcanemp_main_server"},
+		{"arcanemp", "  Ünlü RP #2 ", "arcanemp_nl_rp_2"},
+		{"arcanemp", "", "arcanemp"},
+		{"spellbox", "!!!", "spellbox"},
+		{"spellbox", "A very long server name that goes on", "spellbox_a_very_long_server_name"},
+		{"spellbox", "a very long server_ name", "spellbox_a_very_long_server_name"},
+		{"arcanemp", "abcdefghijklmnopqrstuv_ xyz", "arcanemp_abcdefghijklmnopqrstuv"},
+	} {
+		got := DefaultName(c.base, c.server)
+		if got != c.want || !nameRe.MatchString(got) {
+			t.Errorf("DefaultName(%q, %q) = %q, want %q", c.base, c.server, got, c.want)
+		}
+	}
+}
+
+func TestExistsMessages(t *testing.T) {
+	if msg := (ErrDatabaseExists{"spellbox"}).Error(); !strings.Contains(msg, "spellbox already exists") || !strings.Contains(msg, "Use an existing database") {
+		t.Fatal(msg)
+	}
+	if msg := (ErrUserExists{"spellbox"}).Error(); !strings.Contains(msg, "user named spellbox already exists") {
+		t.Fatal(msg)
+	}
+}

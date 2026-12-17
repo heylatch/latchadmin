@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // RangedFile reads a remote file with HTTP range requests, in blocks, so a zip's directory and a few of its
@@ -37,11 +39,17 @@ func OpenRanged(ctx context.Context, refresh func(context.Context) (string, erro
 		return nil, err
 	}
 	f := &RangedFile{ctx: ctx, url: u, refresh: refresh, blocks: map[int64][]byte{}}
-	res, err := f.get(0, 0)
+	var res *http.Response
+	err = f.retry(func() error {
+		var err error
+		if res, err = f.get(0, 0); err == nil {
+			res.Body.Close()
+		}
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
-	res.Body.Close()
 	cr := res.Header.Get("Content-Range") // bytes 0-0/12345
 	i := strings.LastIndexByte(cr, '/')
 	if res.StatusCode != http.StatusPartialContent || i < 0 {
@@ -72,7 +80,7 @@ func (f *RangedFile) get(from, to int64) (*http.Response, error) {
 		}
 		if res.StatusCode != http.StatusPartialContent {
 			res.Body.Close()
-			return nil, fmt.Errorf("range request: HTTP %d", res.StatusCode)
+			return nil, &statusError{res.StatusCode}
 		}
 		return res, nil
 	}
@@ -84,17 +92,23 @@ func (f *RangedFile) block(n int64) ([]byte, error) {
 	}
 	from := n * blockSize
 	to := min(from+blockSize, f.size) - 1
-	res, err := f.get(from, to)
+	var b []byte
+	err := f.retry(func() error {
+		res, err := f.get(from, to)
+		if err != nil {
+			return err
+		}
+		defer res.Body.Close()
+		if b, err = io.ReadAll(io.LimitReader(res.Body, to-from+1)); err != nil {
+			return err
+		}
+		if int64(len(b)) != to-from+1 {
+			return io.ErrUnexpectedEOF
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
-	}
-	defer res.Body.Close()
-	b, err := io.ReadAll(io.LimitReader(res.Body, to-from+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(b)) != to-from+1 {
-		return nil, io.ErrUnexpectedEOF
 	}
 	f.Fetched += int64(len(b))
 	f.blocks[n] = b
@@ -127,4 +141,54 @@ func (f *RangedFile) ReadAt(p []byte, off int64) (int, error) {
 		return n, io.EOF
 	}
 	return n, nil
+}
+
+// statusError is an answer other than 206 to a range request.
+type statusError struct{ code int }
+
+func (e *statusError) Error() string { return fmt.Sprintf("range request: HTTP %d", e.code) }
+
+// retryWait is the pause before each new try of a block; tests shorten it.
+var retryWait = []time.Duration{2 * time.Second, 5 * time.Second, 10 * time.Second}
+
+// retry runs fn again after a network hiccup (a reset connection, a timeout, a cut-off body, a 5xx or 429 answer),
+// so one bad moment doesn't fail a download of hundreds of megabytes.
+func (f *RangedFile) retry(fn func() error) error {
+	err := fn()
+	for _, wait := range retryWait {
+		if err == nil || !transient(err) || f.ctx.Err() != nil {
+			break
+		}
+		select {
+		case <-f.ctx.Done():
+			return f.ctx.Err()
+		case <-time.After(wait):
+		}
+		err = fn()
+	}
+	return err
+}
+
+// transient reports an error that can pass by itself. A refused host, a bad answer or a cancelled download isn't one.
+func transient(err error) bool {
+	var se *statusError
+	if errors.As(err, &se) {
+		return se.code >= 500 || se.code == http.StatusTooManyRequests
+	}
+	if errors.Is(err, ErrNotAllowed) || errors.Is(err, context.Canceled) {
+		return false
+	}
+	if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		return true
+	}
+	var op *net.OpError
+	if errors.As(err, &op) {
+		return true // connection refused, reset or aborted, DNS hiccups
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "connection reset") || strings.Contains(msg, "forcibly closed") || strings.Contains(msg, "broken pipe")
 }

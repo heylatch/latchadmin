@@ -61,3 +61,14 @@ func TestRivalInstalled(t *testing.T) {
 		t.Fatalf("empty server refused: %v", err)
 	}
 }
+
+// A lone hmp-discord (a single resource someone added) doesn't count as Foundations being installed.
+func TestRivalNeedsCore(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "resources", "hmp-discord"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := rivalInstalled(frameworks.SpellBox, dir); err != nil {
+		t.Fatalf("Spell-Box refused next to hmp-discord: %v", err)
+	}
+}

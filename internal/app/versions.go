@@ -286,6 +286,7 @@ func (a *App) applySelfUpdate(_ context.Context) {
 	exe, err := selfupdate.Swap(p.path, p.hash)
 	if err != nil {
 		a.Logf("panel update failed: %v", err)
+		a.Store.Audit("system", "panel.updateFailed", p.version, map[string]string{"error": err.Error()})
 		a.reopen()
 		a.Boot()
 		return

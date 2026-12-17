@@ -135,6 +135,9 @@ type Proc struct {
 	// only if no one pressed Stop meanwhile.
 	stopGen uint64
 	cpuPrev cpuSample
+	// modVersion is the version the server last reported on its game port. Unlike Health it outlives the process,
+	// so a job that stopped the server still knows what ran.
+	modVersion string
 
 	cmu      sync.Mutex // one quiet query at a time
 	capt     *capture
@@ -269,6 +272,9 @@ func (p *Proc) launch() error {
 		return err
 	}
 	if err := cmd.Start(); err != nil {
+		if notExecutable(err) {
+			err = fmt.Errorf("the server binary isn't executable; LatchAdmin set it but check the file system (chmod +x %s): %w", spec.Exe, err)
+		}
 		p.Panelf("Can't start: %v", err)
 		return err
 	}
@@ -508,6 +514,14 @@ func (p *Proc) CloseLog() {
 	p.logF, p.logDay, p.logOff = nil, "", true
 }
 
+// ReportedVersion is the version the server last reported on its game port ("" when it never answered), also
+// after it stopped.
+func (p *Proc) ReportedVersion() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.modVersion
+}
+
 // Restarting reports whether a restart (stop then start) is under way.
 func (p *Proc) Restarting() bool {
 	p.mu.Lock()
@@ -648,6 +662,9 @@ func (p *Proc) healthLoop(port int, done <-chan struct{}) {
 		h := probe(port)
 		p.mu.Lock()
 		p.st.Health = &h
+		if h.OK && h.ModVersion != "" {
+			p.modVersion = h.ModVersion
+		}
 		if h.MaxPlayers > 0 && p.st.MaxPlayers == 0 {
 			p.st.MaxPlayers = h.MaxPlayers
 		}

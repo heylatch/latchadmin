@@ -8,11 +8,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"sync"
 	"time"
 
+	"github.com/heylatch/latchadmin/internal/fsx"
 	"github.com/heylatch/latchadmin/internal/perms"
 )
 
@@ -327,9 +330,23 @@ type Store struct {
 	path  string
 	audit string
 	st    State
+	// last is what latchadmin.json holds; the next save keeps it as latchadmin.json.bak.
+	last []byte
 }
 
-// Open loads (or creates) the state in dataDir.
+// parseState reads a state file. An empty file (or "null") is damaged too: it would start the panel with no users.
+func parseState(b []byte) (State, error) {
+	var st State
+	if t := bytes.TrimSpace(b); len(t) == 0 || bytes.Equal(t, []byte("null")) {
+		return st, errors.New("the file is empty")
+	}
+	err := json.Unmarshal(b, &st)
+	return st, err
+}
+
+// Open loads (or creates) the state in dataDir. A damaged latchadmin.json (a crash or a full disk while it was
+// written) is replaced by latchadmin.json.bak, the copy from before the last change, and kept as
+// latchadmin.json.damaged.
 func Open(dataDir string) (*Store, error) {
 	s := &Store{path: filepath.Join(dataDir, "latchadmin.json"), audit: filepath.Join(dataDir, "audit.jsonl")}
 	b, err := os.ReadFile(s.path)
@@ -340,8 +357,23 @@ func Open(dataDir string) (*Store, error) {
 	case err != nil:
 		return nil, err
 	}
-	if err := json.Unmarshal(b, &s.st); err != nil {
-		return nil, errors.New("latchadmin.json is damaged: " + err.Error())
+	st, perr := parseState(b)
+	if perr == nil {
+		s.st, s.last = st, b
+	} else {
+		bak, berr := os.ReadFile(s.path + ".bak")
+		if berr == nil {
+			st, berr = parseState(bak)
+		}
+		if berr != nil {
+			return nil, fmt.Errorf("latchadmin.json is damaged (%v) and latchadmin.json.bak can't be used either (%v)", perr, berr)
+		}
+		_ = os.WriteFile(s.path+".damaged", b, 0o600)
+		log.Printf("latchadmin.json is damaged (%v); LatchAdmin started from latchadmin.json.bak, the copy from before the last change. The damaged file is kept as latchadmin.json.damaged", perr)
+		s.st, s.last = st, bak
+		if err := s.write(bak); err != nil {
+			return nil, err
+		}
 	}
 	for i, u := range s.st.Users {
 		if u.Permissions == nil {
@@ -376,13 +408,15 @@ func (s *Store) Update(fn func(st *State) error) error {
 	if err != nil {
 		return err
 	}
-	if err := fn(&s.st); err != nil {
-		// Into a fresh State: unmarshalling over the changed one would keep fields and map keys that were empty
-		// before.
+	// Into a fresh State: unmarshalling over the changed one would keep fields and map keys that were empty before.
+	undo := func() {
 		var restored State
 		if json.Unmarshal(before, &restored) == nil {
 			s.st = restored
 		}
+	}
+	if err := fn(&s.st); err != nil {
+		undo()
 		return err
 	}
 	after, err := json.Marshal(s.st)
@@ -394,9 +428,15 @@ func (s *Store) Update(fn func(st *State) error) error {
 	}
 	var pretty bytes.Buffer
 	if err := json.Indent(&pretty, after, "", "  "); err != nil {
+		undo()
 		return err
 	}
-	return s.write(pretty.Bytes())
+	if err := s.write(pretty.Bytes()); err != nil {
+		// The change isn't on disk, so it isn't kept in memory either: the panel never shows what a restart loses.
+		undo()
+		return fmt.Errorf("saving latchadmin.json: %w", err)
+	}
+	return nil
 }
 
 func (s *Store) save() error {
@@ -407,12 +447,33 @@ func (s *Store) save() error {
 	return s.write(b)
 }
 
+// write replaces latchadmin.json with b: written to a temporary file, flushed to disk, then renamed over it, so a
+// crash leaves either the old or the new file. The old one is kept as latchadmin.json.bak first.
 func (s *Store) write(b []byte) error {
+	if s.last != nil {
+		_ = os.WriteFile(s.path+".bak", s.last, 0o600) // a missing .bak only loses the fallback
+	}
 	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, s.path)
+	_, err = f.Write(b)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = fsx.Rename(tmp, s.path) // a virus scanner may hold the file for a moment
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	s.last = append([]byte(nil), b...)
+	return nil
 }
 
 // Server returns a copy of a server by id.

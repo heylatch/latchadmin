@@ -6,9 +6,10 @@
 //   - Spell-Box (github.com/Trident40/spell-box, by Trident): a roleplay framework for Arcane MP built around school
 //     life, fifteen sb-* resources that write their own config/ folders on first start.
 //
-// Releases come from GitHub through the panel's allow-list. An update replaces every <prefix>* resource folder; the
-// old folders are kept under backups/, and whatever the server or its owner added to a resource folder (config/,
-// data/, database files) is copied back into the new one.
+// Releases come from GitHub through the panel's allow-list. An update replaces every resource folder the release
+// has; the old folders are kept under backups/ (the newest three per framework), and whatever the server or its
+// owner added to a resource folder (config/, data/, database files, pictures) is copied back into the new one.
+// <prefix>* folders the release doesn't have are left alone and named.
 package frameworks
 
 import (
@@ -29,6 +30,7 @@ import (
 	"time"
 
 	"github.com/heylatch/latchadmin/internal/archive"
+	"github.com/heylatch/latchadmin/internal/fsx"
 	"github.com/heylatch/latchadmin/internal/netx"
 )
 
@@ -126,7 +128,82 @@ func ForGame(game string) []*Framework {
 	return out
 }
 
-var versionRe = regexp.MustCompile(`^\d{1,4}\.\d{1,4}\.\d{1,4}$`)
+// versionRe is x.y.z with an optional suffix ("0.3.0-beta.1"). A release tagged with a suffix but published as the
+// latest release is installed like any other; its asset and version file carry the full version.
+var versionRe = regexp.MustCompile(`^\d{1,4}\.\d{1,4}\.\d{1,4}(-[0-9A-Za-z][0-9A-Za-z.]{0,39})?$`)
+
+// Compare compares two framework versions: x.y.z by number, and a version with a suffix ("0.3.0-beta.1") before the
+// same version without one. Two suffixes compare part by part (numbers as numbers), like semver.
+func Compare(a, b string) int {
+	ac, as, _ := strings.Cut(a, "-")
+	bc, bs, _ := strings.Cut(b, "-")
+	ap, bp := strings.Split(ac, "."), strings.Split(bc, ".")
+	for i := 0; i < max(len(ap), len(bp)); i++ {
+		if c := compareNum(part(ap, i), part(bp, i)); c != 0 {
+			return c
+		}
+	}
+	switch {
+	case as == bs:
+		return 0
+	case as == "":
+		return 1
+	case bs == "":
+		return -1
+	}
+	ai, bi := strings.Split(as, "."), strings.Split(bs, ".")
+	for i := 0; i < max(len(ai), len(bi)); i++ {
+		x, y := part(ai, i), part(bi, i)
+		if x == y {
+			continue
+		}
+		if x == "" {
+			return -1
+		}
+		if y == "" {
+			return 1
+		}
+		xn, yn := isNum(x), isNum(y)
+		switch {
+		case xn && yn:
+			return compareNum(x, y)
+		case xn:
+			return -1
+		case yn:
+			return 1
+		}
+		return strings.Compare(x, y)
+	}
+	return 0
+}
+
+func part(p []string, i int) string {
+	if i < len(p) {
+		return p[i]
+	}
+	return ""
+}
+
+func isNum(s string) bool {
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return s != ""
+}
+
+// compareNum compares two strings of digits ("" counts as 0) by value.
+func compareNum(a, b string) int {
+	a, b = strings.TrimLeft(a, "0"), strings.TrimLeft(b, "0")
+	if len(a) != len(b) {
+		if len(a) < len(b) {
+			return -1
+		}
+		return 1
+	}
+	return strings.Compare(a, b)
+}
 
 // configName is the only shape of example config file that is copied into data/ (no separators, no "..").
 var configName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,80}\.json$`)
@@ -183,15 +260,25 @@ func (f *Framework) Installed(serverDir string) string {
 	return p.Version
 }
 
-// Present reports whether any of the framework's resource folders is in the server, installed fully or not.
+// Present reports whether the framework is in the server: its core resource folder (hmp-core, sb-core) is there,
+// whatever its version. A single resource with the prefix (a lone hmp-discord) doesn't count; Conflicts names it.
 func (f *Framework) Present(serverDir string) bool {
-	entries, _ := os.ReadDir(filepath.Join(serverDir, "resources"))
+	dir := filepath.Join(serverDir, "resources")
+	entries, _ := os.ReadDir(dir)
 	for _, e := range entries {
-		if strings.HasPrefix(strings.ToLower(e.Name()), f.Prefix) {
-			return true
+		if strings.EqualFold(e.Name(), f.Core) {
+			// Stat follows a link: a core linked into a checkout counts.
+			if info, err := os.Stat(filepath.Join(dir, e.Name())); err == nil && info.IsDir() {
+				return true
+			}
 		}
 	}
 	return false
+}
+
+// hasPrefix reports whether a folder name starts with the framework's prefix, in any case ("SB-Core" too).
+func (f *Framework) hasPrefix(name string) bool {
+	return strings.HasPrefix(strings.ToLower(name), f.Prefix)
 }
 
 // Linked lists the resource folders that are links (symlinks or junctions) to another folder, and where the first
@@ -201,7 +288,7 @@ func (f *Framework) Linked(serverDir string) (names []string, target string) {
 	dir := filepath.Join(serverDir, "resources")
 	entries, _ := os.ReadDir(dir)
 	for _, e := range entries {
-		if !strings.HasPrefix(e.Name(), f.Prefix) {
+		if !f.hasPrefix(e.Name()) {
 			continue
 		}
 		p := filepath.Join(dir, e.Name())
@@ -226,6 +313,21 @@ func (f *Framework) LinkedError(names []string, target string) error {
 		where = target
 	}
 	return fmt.Errorf("%d %s resources in this server are links to %s (a %s checkout). Update that checkout with git; LatchAdmin doesn't replace linked folders", len(names), f.Name, where, f.Name)
+}
+
+// LinkedResources reports a server whose resources/ folder itself is a link (symlink or junction) into another
+// folder: a development setup. It returns the error an install gives, or nil.
+func (f *Framework) LinkedResources(serverDir string) error {
+	p := filepath.Join(serverDir, "resources")
+	info, err := os.Lstat(p)
+	if err != nil || !archive.IsLink(info) {
+		return nil
+	}
+	where := "another folder"
+	if t, err := os.Readlink(p); err == nil && t != "" {
+		where = t
+	}
+	return fmt.Errorf("resources/ in this server is a link to %s (probably a %s checkout). Update that checkout with git; LatchAdmin doesn't replace linked folders", where, f.Name)
 }
 
 // Conflicts lists resource folders that clash with the framework: single resources that own the same systems, and
@@ -262,12 +364,23 @@ type Result struct {
 	Configs   []string `json:"configs"` // example config files copied into data/ (existing ones are left alone)
 	Kept      []string `json:"kept"`    // files and folders of the old resources copied into the new ones
 	Backup    string   `json:"backup,omitempty"`
+	// NotInRelease are folders with the framework's prefix that the new release doesn't have. They're left where
+	// they are: one may be the owner's own add-on, another a resource an older release had.
+	NotInRelease []string `json:"notInRelease"`
+	// RolledBack: the install failed after folders had moved, and the old version was put back.
+	RolledBack bool `json:"rolledBack,omitempty"`
+	// Recovered: an earlier install that was cut off (the panel stopped) was finished or undone first.
+	Recovered []string `json:"recovered,omitempty"`
 }
+
+// ErrNotRestored marks an install that failed and couldn't put the old version fully back: the server's resources
+// are not as they were, so it must not be started until the owner has looked.
+var ErrNotRestored = errors.New("the old version couldn't be put back")
 
 // Install downloads rel and puts its resources into serverDir. The server must be stopped.
 func (f *Framework) Install(ctx context.Context, serverDir string, rel Release, progress func(stage string)) (Result, error) {
 	fail := func(err error) (Result, error) {
-		return Result{Version: rel.Version, Previous: f.Installed(serverDir), Configs: []string{}, Kept: []string{}}, err
+		return Result{Version: rel.Version, Previous: f.Installed(serverDir), Configs: []string{}, Kept: []string{}, NotInRelease: []string{}}, err
 	}
 	progress("download")
 	resp, err := netx.Get(ctx, rel.assetURL, nil)
@@ -291,19 +404,32 @@ func (f *Framework) Install(ctx context.Context, serverDir string, rel Release, 
 
 // install puts a downloaded release into serverDir.
 func (f *Framework) install(zr *zip.Reader, serverDir, version string, progress func(stage string)) (Result, error) {
-	res := Result{Version: version, Previous: f.Installed(serverDir), Configs: []string{}, Kept: []string{}}
+	res := Result{Version: version, Previous: f.Installed(serverDir), Configs: []string{}, Kept: []string{}, NotInRelease: []string{}}
 	root := f.root(version)
 	if err := f.check(zr, root, version); err != nil {
 		return res, err
 	}
 
 	// Checked before anything moves, so a linked folder halfway through can't leave a mixed install.
+	if err := f.LinkedResources(serverDir); err != nil {
+		return res, err
+	}
 	if names, target := f.Linked(serverDir); len(names) > 0 {
 		return res, f.LinkedError(names, target)
 	}
+	recovered, err := f.finishPending(serverDir)
+	res.Recovered = recovered
+	if err != nil {
+		return res, err
+	}
+	res.Previous = f.Installed(serverDir) // may have changed back
+	resDir := filepath.Join(serverDir, "resources")
+	existing, err := f.folders(resDir)
+	if err != nil {
+		return res, err
+	}
 
 	progress("install")
-	resDir := filepath.Join(serverDir, "resources")
 	staging := filepath.Join(serverDir, "."+f.ID+"-staging")
 	_ = os.RemoveAll(staging)
 	if err := os.MkdirAll(staging, 0o755); err != nil {
@@ -321,76 +447,213 @@ func (f *Framework) install(zr *zip.Reader, serverDir, version string, progress 
 	if err := os.MkdirAll(resDir, 0o755); err != nil {
 		return res, err
 	}
-	// Old folders move to backups/ first, so a failed swap can be put back by hand and nothing is deleted.
-	stamp := time.Now().Format("20060102-150405")
-	backup := filepath.Join(serverDir, "backups", f.ID+"-"+orNone(res.Previous)+"-"+stamp)
+	var names []string
+	inRelease := map[string]bool{}
 	for _, e := range news {
-		if !e.IsDir() || !strings.HasPrefix(e.Name(), f.Prefix) {
+		if e.IsDir() && f.hasPrefix(e.Name()) {
+			names = append(names, e.Name())
+			inRelease[strings.ToLower(e.Name())] = true
+		}
+	}
+	// Folders the release doesn't have stay where they are, and are named in the result.
+	for lower, name := range existing {
+		if !inRelease[lower] {
+			res.NotInRelease = append(res.NotInRelease, name)
+		}
+	}
+	sort.Strings(res.NotInRelease)
+
+	// The old folder of each new one, by its real name on disk ("SB-Core" is replaced by "sb-core").
+	var pairs []swapPair
+	for _, n := range names {
+		old, ok := existing[strings.ToLower(n)]
+		if !ok {
+			continue // new resource in this release
+		}
+		info, err := os.Lstat(filepath.Join(resDir, old))
+		if err != nil {
 			continue
 		}
-		target := filepath.Join(resDir, e.Name())
-		old := ""
-		if info, err := os.Lstat(target); err == nil {
-			if archive.IsLink(info) {
-				return res, fmt.Errorf("resources/%s is a link; LatchAdmin won't replace it", e.Name())
-			}
-			if err := os.MkdirAll(backup, 0o755); err != nil {
-				return res, err
-			}
-			old = filepath.Join(backup, e.Name())
-			if err := os.Rename(target, old); err != nil {
-				return res, err
-			}
-			res.Backup = filepath.Base(backup)
+		if archive.IsLink(info) {
+			return res, fmt.Errorf("resources/%s is a link; LatchAdmin won't replace it", old)
 		}
-		if err := os.Rename(filepath.Join(staging, e.Name()), target); err != nil {
-			return res, err
-		}
-		res.Resources++
-		if old != "" {
-			kept, err := keepRuntimeFiles(old, target)
-			for _, k := range kept {
-				res.Kept = append(res.Kept, e.Name()+"/"+k)
-			}
-			if err != nil {
-				return res, fmt.Errorf("couldn't copy resources/%s's own files into the new version (they're still in backups/%s): %w", e.Name(), res.Backup, err)
-			}
-		}
+		pairs = append(pairs, swapPair{Old: old, New: n})
 	}
 
-	if f.examples {
-		configs, err := copyExampleConfigs(zr, root, filepath.Join(serverDir, "data"))
-		res.Configs = configs
+	// The swap is all or nothing: every old folder moves to backups/ first, then every new one moves in, then the
+	// owner's files are copied over. If any step fails, the new folders go back out and the old ones back in, so a
+	// locked file can't leave a server with half the resources updated. A journal in the backup folder lets the
+	// next panel start finish or undo a swap the panel didn't live through (RecoverSwaps).
+	stamp := time.Now().Format("20060102-150405")
+	backup := filepath.Join(serverDir, "backups", f.ID+"-"+orNone(res.Previous)+"-"+stamp)
+	j := swapJournal{Framework: f.ID, Version: version, Previous: res.Previous, Moved: pairs, New: names}
+	if err := writeJournal(backup, j); err != nil {
+		return res, err
+	}
+	var moved []swapPair // old folders now in backup
+	var placed []string  // new folders now in resources/
+	var configs []string // example configs copied into data/
+	undo := func(cause error) (Result, error) {
+		for _, c := range configs {
+			_ = os.Remove(filepath.Join(serverDir, "data", c))
+		}
+		res.Configs, res.Kept = []string{}, []string{}
+		if err := rollback(resDir, staging, backup, moved, placed); err != nil {
+			res.Backup = filepath.Base(backup)
+			return res, fmt.Errorf("%s. %w: %s. The old folders are in backups/%s; LatchAdmin tries again to put them back when it next starts", strings.TrimRight(cause.Error(), "."), ErrNotRestored, strings.TrimRight(err.Error(), "."), res.Backup)
+		}
+		res.RolledBack = len(moved) > 0 || len(placed) > 0
+		return res, fmt.Errorf("%s; nothing was changed", strings.TrimRight(cause.Error(), "."))
+	}
+	for _, p := range pairs {
+		if err := fsx.Rename(filepath.Join(resDir, p.Old), filepath.Join(backup, p.Old)); err != nil {
+			return undo(fsx.InUse("resources/"+p.Old, err))
+		}
+		moved = append(moved, p)
+	}
+	for _, n := range names {
+		if err := fsx.Rename(filepath.Join(staging, n), filepath.Join(resDir, n)); err != nil {
+			return undo(fsx.InUse("resources/"+n, err))
+		}
+		placed = append(placed, n)
+	}
+	for _, p := range moved {
+		kept, err := keepRuntimeFiles(filepath.Join(backup, p.Old), filepath.Join(resDir, p.New))
+		for _, k := range kept {
+			res.Kept = append(res.Kept, p.New+"/"+k)
+		}
 		if err != nil {
-			return res, err
+			return undo(fmt.Errorf("couldn't copy resources/%s's own files into the new version: %w", p.Old, err))
 		}
 	}
+	if f.examples {
+		c, err := copyExampleConfigs(zr, root, filepath.Join(serverDir, "data"))
+		configs = c
+		if err != nil {
+			return undo(fmt.Errorf("couldn't copy the example configs into data/: %w", err))
+		}
+		res.Configs = c
+	}
+
+	// Done: the journal goes, an empty backup (a first install) too, and only the newest backups are kept.
+	_ = os.Remove(filepath.Join(backup, journalName))
+	if len(moved) > 0 {
+		res.Backup = filepath.Base(backup)
+	} else {
+		_ = os.Remove(backup)
+	}
+	res.Resources = len(placed)
+	f.pruneBackups(serverDir, keepBackups)
 	return res, nil
 }
 
-// keepRuntimeFiles copies every top-level entry of the old resource folder that the new release doesn't have into
-// the new folder: config/ folders, data/, database files, anything the server or the owner created. It copies rather
-// than moves, so the backup stays complete. Links inside the old folder are not followed or copied.
-func keepRuntimeFiles(oldDir, newDir string) ([]string, error) {
-	entries, err := os.ReadDir(oldDir)
-	if err != nil {
+// folders maps the lower-case name of every folder in resDir with the framework's prefix to its name on disk. Two
+// folders that differ only in case (possible on Linux) are refused: it isn't clear which one the server loads.
+func (f *Framework) folders(resDir string) (map[string]string, error) {
+	out := map[string]string{}
+	entries, err := os.ReadDir(resDir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
-	var kept []string
 	for _, e := range entries {
-		dst := filepath.Join(newDir, e.Name())
-		if _, err := os.Lstat(dst); err == nil {
-			continue // the release ships this one
-		}
-		if e.Type()&(fs.ModeSymlink|fs.ModeIrregular) != 0 {
+		if !f.hasPrefix(e.Name()) {
 			continue
 		}
-		if err := copyTree(filepath.Join(oldDir, e.Name()), dst); err != nil {
-			return kept, err
+		info, err := os.Lstat(filepath.Join(resDir, e.Name()))
+		if err != nil || !(info.IsDir() || archive.IsLink(info)) {
+			continue
 		}
-		kept = append(kept, e.Name())
+		lower := strings.ToLower(e.Name())
+		if other, dup := out[lower]; dup {
+			return nil, fmt.Errorf("resources/ has both %s and %s, which differ only in upper and lower case. Remove or rename one of them first", other, e.Name())
+		}
+		out[lower] = e.Name()
 	}
-	return kept, nil
+	return out, nil
+}
+
+// rollback undoes a swap: each new folder goes back into staging, then each old folder back into resources/. It
+// says what couldn't be put back (nil when everything is as it was).
+func rollback(resDir, staging, backup string, moved []swapPair, placed []string) error {
+	var problems []string
+	out := map[string]bool{} // new folders still in resources/
+	for i := len(placed) - 1; i >= 0; i-- {
+		n := placed[i]
+		if err := fsx.Rename(filepath.Join(resDir, n), filepath.Join(staging, n)); err != nil {
+			problems = append(problems, fsx.InUse("resources/"+n+" (new version)", err).Error())
+			out[strings.ToLower(n)] = true
+		}
+	}
+	for i := len(moved) - 1; i >= 0; i-- {
+		p := moved[i]
+		if out[strings.ToLower(p.New)] {
+			problems = append(problems, "resources/"+p.Old+" (old version) is still in the backup")
+			continue
+		}
+		if err := fsx.Rename(filepath.Join(backup, p.Old), filepath.Join(resDir, p.Old)); err != nil {
+			problems = append(problems, fsx.InUse("resources/"+p.Old+" (old version)", err).Error())
+		}
+	}
+	if len(problems) > 0 {
+		return errors.New(strings.Join(problems, "; "))
+	}
+	_ = os.Remove(filepath.Join(backup, journalName))
+	_ = os.Remove(backup) // only if empty
+	return nil
+}
+
+// keepRuntimeFiles copies every file of the old resource folder that the new release doesn't have into the new
+// folder, at any depth: config/ folders, data/, database files, pictures the owner put into images/, anything the
+// server or the owner created, except the old build's dist/ code. A folder the release doesn't have is copied whole and listed as one entry. It copies
+// rather than moves, so the backup stays complete. Links inside the old folder are not followed or copied, and a
+// file never replaces a folder of the release (or the other way round).
+func keepRuntimeFiles(oldDir, newDir string) ([]string, error) {
+	var kept []string
+	err := filepath.WalkDir(oldDir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if p == oldDir {
+			return nil
+		}
+		if d.Type()&(fs.ModeSymlink|fs.ModeIrregular) != 0 {
+			return nil
+		}
+		rel, err := filepath.Rel(oldDir, p)
+		if err != nil {
+			return err
+		}
+		// dist/ is the release's built code: files an older build had there are leftovers, not the owner's.
+		if d.IsDir() && strings.EqualFold(rel, "dist") {
+			return fs.SkipDir
+		}
+		dst := filepath.Join(newDir, rel)
+		info, err := os.Lstat(dst)
+		switch {
+		case err == nil && d.IsDir() && info.IsDir():
+			return nil // in the release too: look inside
+		case err == nil:
+			if d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil // the release ships this one
+		case !errors.Is(err, fs.ErrNotExist):
+			return err
+		case d.IsDir():
+			if err := copyTree(p, dst); err != nil {
+				return err
+			}
+			kept = append(kept, filepath.ToSlash(rel))
+			return fs.SkipDir
+		case d.Type().IsRegular():
+			if err := copyFile(p, dst); err != nil {
+				return err
+			}
+			kept = append(kept, filepath.ToSlash(rel))
+		}
+		return nil
+	})
+	return kept, err
 }
 
 func copyTree(src, dst string) error {

@@ -52,6 +52,7 @@ Releases are built and signed in GitHub Actions ([`.github/workflows/release.yml
 - A server folder can't be (another spelling of) a folder another server uses, sit inside one, or hold one; folders are compared by identity, not by text. Adding an existing folder needs every permission, because the panel runs the program it finds there.
 - `server.json` and its backup are written readable by the panel's account only (`0600`); the editor masks every value whose name contains "token" or "secret".
 - Removing a resource moves it to `backups/removed-resources`; game updates make a backup first.
+- Installing or updating a framework (HMP Foundations, Spell-Box) moves the old resource folders to `backups/<framework>-<version>-<time>`, and the newest three of these are kept per framework. They hold the old resources' own files as they were, so a Spell-Box backup includes `sb-core/config/core.json` with the database password in plain text. Delete a backup folder you don't need, or protect `backups/` like the server folder itself. Updating a Latch script keeps the replaced version (with its `config.json` and `data/`) under `backups/scripts/<folder>/`, also the newest three.
 
 ### Secrets at rest
 
