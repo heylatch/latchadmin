@@ -8,7 +8,7 @@
 
 **Changed**
 - Framework updates keep everything inside the old resource folders that the new release doesn't ship, such as `config/` folders and database files, so settings carry over.
-- A server shows one card per framework. When one is installed, the other one is a single line that warns they're both full roleplay frameworks.
+- A server runs one framework at a time. While HMP Foundations or Spell-Box is installed, the other can't be installed; its card says why.
 
 ## 0.3.1
 
