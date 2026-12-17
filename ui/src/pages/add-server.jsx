@@ -108,7 +108,7 @@ function InstallForm() {
     try {
       const foundations = form.game === "arcane-mp" && form.foundations
       const { dbLater, ...rest } = form
-      start(await api.installServer({ ...rest, foundations, database: foundations && !dbLater && can("all") ? databaseRequest(db) : undefined, port: Number(form.port) || 0 }))
+      start(await api.installServer({ ...rest, foundations: undefined, framework: foundations ? "foundations" : "", database: foundations && !dbLater && can("all") ? databaseRequest(db) : undefined, port: Number(form.port) || 0 }))
     } catch (err) {
       setError(err)
     }
@@ -218,7 +218,7 @@ function InstallForm() {
             {running && (
               <div className="space-y-2" aria-live="polite">
                 <Progress value={pct} />
-                <p className="text-sm text-muted-foreground">{job.stage === "foundations" ? t("add.installingFoundations") : job.total ? t("add.progress", { done: formatBytes(job.done), total: formatBytes(job.total) }) : t("add.starting")}</p>
+                <p className="text-sm text-muted-foreground">{job.stage === "framework" ? t("add.installingFoundations") : job.total ? t("add.progress", { done: formatBytes(job.done), total: formatBytes(job.total) }) : t("add.starting")}</p>
               </div>
             )}
             {lost && <JobLost />}

@@ -576,6 +576,7 @@ export default {
       game_restore: "restauró una copia de seguridad en",
       game_switch: "cambió la versión del juego en",
       foundations_install: "instaló HMP Foundations en",
+      framework_install: "instaló un framework en",
       latch_link: "vinculó una cuenta de Latch",
       latch_unlink: "desvinculó la cuenta de Latch",
       script_install: "instaló un script de Latch en",

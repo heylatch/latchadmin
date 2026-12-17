@@ -118,9 +118,9 @@ export const api = {
   backups: (s) => get(`/servers/${id(s)}/backups`),
   switchVersion: (s, name, body) => post(`/servers/${id(s)}/backups/${id(name)}/switch`, body),
   job: (j) => get(`/jobs/${id(j)}`),
-  foundations: (s) => get(`/servers/${id(s)}/foundations`),
-  installFoundations: (s) => post(`/servers/${id(s)}/foundations`),
-  setDatabase: (s, b) => post(`/servers/${id(s)}/database`, b),
+  frameworks: (s) => get(`/servers/${id(s)}/frameworks`),
+  installFramework: (s, fw) => post(`/servers/${id(s)}/frameworks/${id(fw)}`),
+  setDatabase: (s, fw, b) => post(`/servers/${id(s)}/database`, { ...b, framework: fw }),
   announce: (s, b) => post(`/servers/${id(s)}/announce`, b),
   resmon: (s, range) => get(`/servers/${id(s)}/resmon?range=${range}`),
 

@@ -576,6 +576,7 @@ export default {
       game_restore: "yedek geri yükledi",
       game_switch: "oyun sürümünü değiştirdi:",
       foundations_install: "HMP Foundations'ı kurdu",
+      framework_install: "hazır altyapı kurdu",
       latch_link: "Latch hesabı bağladı",
       latch_unlink: "Latch hesabının bağlantısını kaldırdı",
       script_install: "Latch script'i kurdu",

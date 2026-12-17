@@ -27,7 +27,7 @@ function DatabaseDialog({ server, onClose, onSaved }) {
     setPending(true)
     setError(null)
     try {
-      await api.setDatabase(server.id, databaseRequest(value))
+      await api.setDatabase(server.id, "foundations", databaseRequest(value))
       toast.success(t("db.saved"))
       onSaved()
       onClose()
@@ -68,11 +68,11 @@ export function FoundationsCard({ server, reload }) {
   const { t } = useTranslation()
   const can = useCan()
   // Polled, because the folder can change outside the panel (a git pull in a linked checkout).
-  const status = useApi(() => api.foundations(server.id), [server.id], { poll: 30000 })
+  const status = useApi(() => api.frameworks(server.id), [server.id], { poll: 30000 })
   const [dialog, setDialog] = useState(false)
-  const s = status.data
+  const s = status.data?.find((f) => f.id === "foundations")
   // Follows installs started here or by someone else (server.job), never other kinds of job.
-  const { job, busy, lost, start } = useJob(server.job?.kind === "foundations" ? server.job : null, (done) => {
+  const { job, busy, lost, start } = useJob(server.job?.kind === "framework.foundations" ? server.job : null, (done) => {
     status.reload()
     reload()
     if (done.error) toast.error(done.error)
@@ -81,7 +81,7 @@ export function FoundationsCard({ server, reload }) {
 
   async function install() {
     try {
-      start(await api.installFoundations(server.id))
+      start(await api.installFramework(server.id, "foundations"))
     } catch (err) {
       toast.error(err.message)
     }

@@ -35,9 +35,10 @@ type NewServer struct {
 	Examples bool   `json:"examples"`
 	License  string `json:"license"` // optional LATCH_LICENSE
 	Token    string `json:"token"`   // optional MafiaHub server token
-	// Arcane MP only: also install HMP Foundations, and the database it uses (prepared before the job starts).
-	Foundations bool           `json:"foundations"`
-	Database    *DatabaseSetup `json:"database,omitempty"`
+	// Also install a ready-made framework ("", "foundations" or "spellbox"), and the database it uses (prepared
+	// before the job starts).
+	Framework string         `json:"framework"`
+	Database  *DatabaseSetup `json:"database,omitempty"`
 }
 
 func validName(n string) error {
@@ -136,6 +137,13 @@ func (a *App) InstallServer(in NewServer, db *dbsetup.Conn, user string, onCreat
 		unreserve()
 		return nil, fmt.Errorf("%s has no public release to install yet; add an existing server instead", g.Label)
 	}
+	var fw *frameworks.Framework
+	if in.Framework != "" {
+		if fw, err = FrameworkFor(in.Framework, g.ID); err != nil {
+			unreserve()
+			return nil, err
+		}
+	}
 	j, err := a.Jobs.Start("install", "", func(ctx context.Context, j *Job) (res any, err error) {
 		defer unreserve()
 		j.Set("download", 0, 0)
@@ -160,12 +168,12 @@ func (a *App) InstallServer(in NewServer, db *dbsetup.Conn, user string, onCreat
 			}
 			sv.Env = append(sv.Env, store.EnvVar{Key: "LATCH_LICENSE", Value: sealed, Secret: true})
 		}
-		if db != nil {
+		if db != nil && fw != nil && fw.DBFile == "" {
 			if sv.Env, err = databaseEnv(sv.Env, *db); err != nil {
 				return nil, err
 			}
 		}
-		// Added before Foundations: if Foundations fails, the server is still there and usable.
+		// Added before the framework: if the framework fails, the server is still there and usable.
 		if err := a.Store.Update(func(st *store.State) error { st.Servers = append(st.Servers, sv); return nil }); err != nil {
 			return nil, err
 		}
@@ -176,17 +184,27 @@ func (a *App) InstallServer(in NewServer, db *dbsetup.Conn, user string, onCreat
 			onCreated(sv.ID)
 		}
 		out := map[string]any{"serverId": sv.ID, "version": v}
-		if in.Foundations && g.ID == frameworks.Foundations.Game {
-			j.Set("foundations", 0, 0)
-			rel, err := latestFoundations(ctx)
+		if fw != nil {
+			j.Set("framework", 0, 0)
+			rel, err := latestFramework(ctx, fw)
 			var r frameworks.Result
 			if err == nil {
-				r, err = frameworks.Foundations.Install(ctx, dir, rel, func(string) {})
+				r, err = fw.Install(ctx, dir, rel, func(string) {})
+			}
+			// A database LatchAdmin just created is saved even when the install failed, so its login isn't lost:
+			// the next install keeps sb-core's config folder.
+			var dbErr error
+			if db != nil && fw.DBFile != "" {
+				dbErr = fw.WriteDatabase(dir, *db)
 			}
 			if err != nil {
-				return out, fmt.Errorf("the server was added, but Foundations failed: %w. Install it from the server's Resources tab", err)
+				return out, fmt.Errorf("the server was added, but %s failed: %w. Install it from the server's Resources tab", fw.Name, err)
 			}
-			out["foundations"] = r.Version
+			a.Store.Audit(user, "framework.install", sv.Name, map[string]string{"framework": fw.ID, "from": r.Previous, "to": r.Version})
+			out["framework"] = map[string]string{"id": fw.ID, "version": r.Version}
+			if dbErr != nil {
+				return out, fmt.Errorf("the server was added and %s installed, but its database couldn't be saved: %w. Set it up from the server's Resources tab", fw.Name, dbErr)
+			}
 		}
 		return out, nil
 	})

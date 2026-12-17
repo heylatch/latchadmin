@@ -598,6 +598,7 @@ export default {
       game_restore: "восстановил резервную копию на сервере",
       game_switch: "переключил версию игры на сервере",
       foundations_install: "установил HMP Foundations на сервере",
+      framework_install: "установил фреймворк на сервере",
       latch_link: "привязал аккаунт Latch",
       latch_unlink: "отвязал аккаунт Latch",
       script_install: "установил скрипт Latch на сервер",

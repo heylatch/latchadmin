@@ -3,6 +3,7 @@ package web
 import (
 	"archive/zip"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -97,8 +98,8 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/servers/{id}/command", s.api("console.write", s.command))
 	m.HandleFunc("POST /api/servers/{id}/announce", s.api("console.write", s.announce))
 	m.HandleFunc("GET /api/servers/{id}/resmon", s.api(signedIn, s.resmon))
-	m.HandleFunc("GET /api/servers/{id}/foundations", s.api("resources.manage", s.foundationsStatus))
-	m.HandleFunc("POST /api/servers/{id}/foundations", s.api("resources.manage", s.installFoundations))
+	m.HandleFunc("GET /api/servers/{id}/frameworks", s.api("resources.manage", s.frameworks))
+	m.HandleFunc("POST /api/servers/{id}/frameworks/{fw}", s.api("resources.manage", s.installFramework))
 	// The panel connects to whatever database host is entered, so only accounts with every permission set one up.
 	m.HandleFunc("POST /api/servers/{id}/database", s.api(perms.All, s.setDatabase))
 	m.HandleFunc("GET /api/servers/{id}/console", s.api("console.view", s.console))
@@ -951,11 +952,15 @@ func (s *Server) installServer(w http.ResponseWriter, r *http.Request, u ctxUser
 	}
 	// The database is set up first, so a wrong password shows on the form instead of after a long download.
 	var db *dbsetup.Conn
-	if in.Database != nil && in.Foundations {
+	if in.Database != nil && in.Framework != "" {
 		if !perms.Has(u.Permissions, perms.All) {
 			return fail(403, "forbidden", "Setting up a database needs every permission.")
 		}
-		c, err := s.App.PrepareDatabase(r.Context(), *in.Database)
+		f, err := app.FrameworkFor(in.Framework, in.Game)
+		if err != nil {
+			return badRequest(err)
+		}
+		c, err := s.App.PrepareDatabase(r.Context(), f, *in.Database)
 		if err != nil {
 			return fail(400, "database", sentence("Database: "+err.Error()))
 		}
@@ -2112,7 +2117,7 @@ func (s *Server) BridgeHandler() http.Handler {
 	return m
 }
 
-// ---------- Foundations and database ----------
+// ---------- Frameworks and database ----------
 
 // sentence ends s with a full stop unless it already ends with punctuation.
 func sentence(s string) string {
@@ -2122,17 +2127,17 @@ func sentence(s string) string {
 	return s + "."
 }
 
-func (s *Server) foundationsStatus(w http.ResponseWriter, r *http.Request, _ ctxUser) error {
-	st, err := s.App.FoundationsStatus(r.Context(), r.PathValue("id"))
+func (s *Server) frameworks(w http.ResponseWriter, r *http.Request, _ ctxUser) error {
+	list, err := s.App.Frameworks(r.Context(), r.PathValue("id"))
 	if err != nil {
 		return err
 	}
-	writeJSON(w, 200, st)
+	writeJSON(w, 200, list)
 	return nil
 }
 
-func (s *Server) installFoundations(w http.ResponseWriter, r *http.Request, u ctxUser) error {
-	j, err := s.App.InstallFoundations(r.PathValue("id"), u.Username)
+func (s *Server) installFramework(w http.ResponseWriter, r *http.Request, u ctxUser) error {
+	j, err := s.App.InstallFramework(r.PathValue("id"), r.PathValue("fw"), u.Username)
 	if err != nil {
 		return badRequest(err)
 	}
@@ -2140,23 +2145,35 @@ func (s *Server) installFoundations(w http.ResponseWriter, r *http.Request, u ct
 	return nil
 }
 
+// setDatabase sets up the database of one framework on a server ("framework" in the body; Foundations when empty).
 func (s *Server) setDatabase(w http.ResponseWriter, r *http.Request, u ctxUser) error {
-	var in app.DatabaseSetup
+	var in struct {
+		app.DatabaseSetup
+		Framework string `json:"framework"`
+	}
 	if err := decode(r, &in); err != nil {
 		return err
 	}
-	c, err := s.App.PrepareDatabase(r.Context(), in)
+	sv, err := s.server(r)
+	if err != nil {
+		return err
+	}
+	f, err := app.FrameworkFor(cmp.Or(in.Framework, "foundations"), sv.Game)
+	if err != nil {
+		return badRequest(err)
+	}
+	c, err := s.App.PrepareDatabase(r.Context(), f, in.DatabaseSetup)
 	if err != nil {
 		return fail(400, "database", sentence("Database: "+err.Error()))
 	}
-	if err := s.App.SetDatabase(r.PathValue("id"), c, u.Username); err != nil {
-		return err
+	if err := s.App.SetDatabase(sv.ID, f, c, u.Username); err != nil {
+		return badRequest(err)
 	}
-	st, err := s.App.FoundationsStatus(r.Context(), r.PathValue("id"))
+	list, err := s.App.Frameworks(r.Context(), sv.ID)
 	if err != nil {
 		return err
 	}
-	writeJSON(w, 200, st)
+	writeJSON(w, 200, list)
 	return nil
 }
 
