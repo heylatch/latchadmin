@@ -18,7 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/heylatch/latchadmin/internal/dbsetup"
-	"github.com/heylatch/latchadmin/internal/foundations"
+	"github.com/heylatch/latchadmin/internal/frameworks"
 	"github.com/heylatch/latchadmin/internal/games"
 	"github.com/heylatch/latchadmin/internal/release"
 	"github.com/heylatch/latchadmin/internal/resources"
@@ -176,12 +176,12 @@ func (a *App) InstallServer(in NewServer, db *dbsetup.Conn, user string, onCreat
 			onCreated(sv.ID)
 		}
 		out := map[string]any{"serverId": sv.ID, "version": v}
-		if in.Foundations && g.ID == foundations.Game {
+		if in.Foundations && g.ID == frameworks.Foundations.Game {
 			j.Set("foundations", 0, 0)
 			rel, err := latestFoundations(ctx)
-			var r foundations.Result
+			var r frameworks.Result
 			if err == nil {
-				r, err = foundations.Install(ctx, dir, rel, func(string) {})
+				r, err = frameworks.Foundations.Install(ctx, dir, rel, func(string) {})
 			}
 			if err != nil {
 				return out, fmt.Errorf("the server was added, but Foundations failed: %w. Install it from the server's Resources tab", err)

@@ -1,4 +1,4 @@
-package foundations
+package frameworks
 
 import (
 	"context"
@@ -13,7 +13,7 @@ func TestLiveInstall(t *testing.T) {
 		t.Skip("set LATCHADMIN_LIVE=1 to download the real Foundations release")
 	}
 	ctx := context.Background()
-	rel, err := Latest(ctx)
+	rel, err := Foundations.Latest(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -25,13 +25,13 @@ func TestLiveInstall(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(dir, "resources", "hmp-core", "package.json"), []byte(`{"version":"0.0.1"}`), 0o600)
 	_ = os.MkdirAll(filepath.Join(dir, "resources", "charselect"), 0o755)
 
-	res, err := Install(ctx, dir, rel, func(string) {})
+	res, err := Foundations.Install(ctx, dir, rel, func(string) {})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Logf("installed %s over %s: %d resources, %d configs, backup %s", res.Version, res.Previous, res.Resources, len(res.Configs), res.Backup)
-	if res.Resources < 20 || Installed(dir) != rel.Version || res.Previous != "0.0.1" || res.Backup == "" {
-		t.Fatalf("unexpected result %+v, installed %q", res, Installed(dir))
+	if res.Resources < 20 || Foundations.Installed(dir) != rel.Version || res.Previous != "0.0.1" || res.Backup == "" {
+		t.Fatalf("unexpected result %+v, installed %q", res, Foundations.Installed(dir))
 	}
 	if b, _ := os.ReadFile(filepath.Join(dir, "data", "hmp-core.json")); string(b) != `{"mine":true}` {
 		t.Fatal("an existing config was overwritten")
@@ -39,7 +39,7 @@ func TestLiveInstall(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "data", "hmp-mysql.json")); err != nil {
 		t.Fatal("example config not copied")
 	}
-	if c := Conflicts(dir); len(c) != 1 || c[0] != "charselect" {
+	if c := Foundations.Conflicts(dir); len(c) != 1 || c[0] != "charselect" {
 		t.Fatalf("conflicts %v", c)
 	}
 }

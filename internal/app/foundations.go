@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/heylatch/latchadmin/internal/dbsetup"
-	"github.com/heylatch/latchadmin/internal/foundations"
+	"github.com/heylatch/latchadmin/internal/frameworks"
 	"github.com/heylatch/latchadmin/internal/secret"
 	"github.com/heylatch/latchadmin/internal/store"
 	"github.com/heylatch/latchadmin/internal/supervisor"
@@ -122,7 +122,7 @@ func databaseInfo(sv store.Server) *DatabaseInfo {
 
 type foundationsCache struct {
 	mu  sync.Mutex
-	rel foundations.Release
+	rel frameworks.Release
 	err error
 	at  time.Time
 }
@@ -130,13 +130,13 @@ type foundationsCache struct {
 var fcache foundationsCache
 
 // latestFoundations asks GitHub at most every 30 minutes (its API allows 60 calls an hour without a key).
-func latestFoundations(ctx context.Context) (foundations.Release, error) {
+func latestFoundations(ctx context.Context) (frameworks.Release, error) {
 	fcache.mu.Lock()
 	defer fcache.mu.Unlock()
 	if time.Since(fcache.at) < 30*time.Minute && (fcache.err == nil || time.Since(fcache.at) < 2*time.Minute) {
 		return fcache.rel, fcache.err
 	}
-	fcache.rel, fcache.err = foundations.Latest(ctx)
+	fcache.rel, fcache.err = frameworks.Foundations.Latest(ctx)
 	fcache.at = time.Now()
 	return fcache.rel, fcache.err
 }
@@ -158,11 +158,11 @@ func (a *App) FoundationsStatus(ctx context.Context, id string) (FoundationsStat
 	if !ok {
 		return FoundationsStatus{}, store.ErrNotFound
 	}
-	st := FoundationsStatus{Installed: foundations.Installed(sv.Dir), Conflicts: foundations.Conflicts(sv.Dir), Database: databaseInfo(sv)}
+	st := FoundationsStatus{Installed: frameworks.Foundations.Installed(sv.Dir), Conflicts: frameworks.Foundations.Conflicts(sv.Dir), Database: databaseInfo(sv)}
 	if st.Conflicts == nil {
 		st.Conflicts = []string{}
 	}
-	st.Linked, st.LinkedTo = foundations.Linked(sv.Dir)
+	st.Linked, st.LinkedTo = frameworks.Foundations.Linked(sv.Dir)
 	if st.Linked == nil {
 		st.Linked = []string{}
 	}
@@ -181,12 +181,12 @@ func (a *App) InstallFoundations(id, user string) (*Job, error) {
 	if !ok {
 		return nil, store.ErrNotFound
 	}
-	if sv.Game != foundations.Game {
+	if sv.Game != frameworks.Foundations.Game {
 		return nil, errors.New("Foundations is for Arcane MP servers")
 	}
 	// Refused before the server is stopped, not after.
-	if names, target := foundations.Linked(sv.Dir); len(names) > 0 {
-		return nil, foundations.LinkedError(names, target)
+	if names, target := frameworks.Foundations.Linked(sv.Dir); len(names) > 0 {
+		return nil, frameworks.Foundations.LinkedError(names, target)
 	}
 	return a.Jobs.Start("foundations", id, func(ctx context.Context, j *Job) (any, error) {
 		j.Set("check", 0, 0)
@@ -204,7 +204,7 @@ func (a *App) InstallFoundations(id, user string) (*Job, error) {
 		if err := p.SetUpdating(true); err != nil {
 			return nil, err
 		}
-		res, err := foundations.Install(ctx, sv.Dir, rel, func(stage string) { j.Set(stage, 0, 0) })
+		res, err := frameworks.Foundations.Install(ctx, sv.Dir, rel, func(stage string) { j.Set(stage, 0, 0) })
 		_ = p.SetUpdating(false)
 		if err != nil {
 			p.Panelf("Foundations %s failed: %v", rel.Version, err)
