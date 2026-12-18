@@ -789,12 +789,19 @@ button {
     box-shadow 150ms ease;
 }
 
-button:hover:not(:disabled) {
+/* :where() keeps these at plain element weight, so tabs, tiles and chips style their own hover and press */
+button:where(:hover:not(:disabled)) {
   background: rgb(255 255 255 / 0.09);
   border-color: rgb(255 255 255 / 0.2);
 }
 
-button:active:not(:disabled) {
+/* the shared hover for custom buttons that set their own surface; a selected one keeps its look */
+:is(.slider-step, .quick-btn, .toggle, .chip, .tile, .search-clear, .wx):hover:not(:disabled):not(.on) {
+  background: rgb(255 255 255 / 0.09);
+  border-color: rgb(255 255 255 / 0.2);
+}
+
+button:where(:active:not(:disabled)) {
   transform: scale(0.98);
 }
 
