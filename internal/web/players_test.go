@@ -497,3 +497,90 @@ func TestResourceOffWarnings(t *testing.T) {
 		t.Fatalf("no bridge: %s", got)
 	}
 }
+
+// scriptCall calls the bridge as a server script with the label it gave.
+func scriptCall(t *testing.T, h http.Handler, op string, actor map[string]string, args any) callAnswer {
+	t.Helper()
+	body, _ := json.Marshal(map[string]any{"op": op, "actor": actor, "args": args})
+	w := bridgeReq(t, h, "POST", "/bridge/call", bridgeKey, string(body))
+	if w.Code != 200 {
+		t.Fatalf("%s: status %d %s", op, w.Code, w.Body)
+	}
+	var out callAnswer
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func TestBridgeScriptCalls(t *testing.T) {
+	s := testPanel(t)
+	h := s.BridgeHandler()
+	join(t, h, accOwner, accMod, accPlayer)
+	script := map[string]string{"script": "anticheat"}
+	cases := []struct {
+		name, op string
+		actor    map[string]string
+		args     any
+		ok       bool
+		code     string
+	}{
+		{"kicks a player", "kick", script, map[string]string{"accountId": accPlayer, "reason": "speed"}, true, ""},
+		{"can't kick the owner", "kick", script, map[string]string{"accountId": accOwner, "reason": "x"}, false, "protected"},
+		{"can't warn a moderator", "warn", script, map[string]string{"accountId": accMod, "reason": "x"}, false, "protected"},
+		{"can't ban a moderator", "ban", script, map[string]any{"accountId": accMod, "reason": "x"}, false, "protected"},
+		{"warns offline", "warn", script, map[string]string{"accountId": accNobody, "reason": "x"}, true, ""},
+		{"can't read the lists", "lists", script, nil, false, "forbidden"},
+		{"can't see history", "history", script, map[string]string{"accountId": accPlayer}, false, "forbidden"},
+		{"can't switch the whitelist", "whitelist.set", script, map[string]bool{"on": true}, false, "forbidden"},
+		{"can't approve requests", "request.approve", script, map[string]string{"accountId": accPlayer}, false, "forbidden"},
+		{"can't link", "link", script, map[string]string{"code": "AAAAAA"}, false, "forbidden"},
+		{"bad label", "kick", map[string]string{"script": "a/b"}, map[string]string{"accountId": accPlayer, "reason": "x"}, false, "invalid"},
+		{"label too long", "kick", map[string]string{"script": strings.Repeat("x", 41)}, map[string]string{"accountId": accPlayer, "reason": "x"}, false, "invalid"},
+		{"script and player at once", "kick", map[string]string{"script": "x", "accountId": accOwner}, map[string]string{"accountId": accPlayer, "reason": "x"}, false, "invalid"},
+		{"whitelists", "whitelist.add", script, map[string]string{"accountId": accNobody, "name": "Nob"}, true, ""},
+		{"input still checked", "kick", script, map[string]string{"accountId": accPlayer}, false, "invalid"},
+	}
+	for _, c := range cases {
+		got := scriptCall(t, h, c.op, c.actor, c.args)
+		if got.OK != c.ok || got.Code != c.code {
+			t.Errorf("%s: %+v", c.name, got)
+		}
+	}
+	time.Sleep(time.Second) // past the per-second call limit
+	got := scriptCall(t, h, "ban", script, map[string]any{"accountId": accPlayer, "reason": "cheats", "hours": 2})
+	var ban struct{ BanID, Until string }
+	if !got.OK || json.Unmarshal(got.Data, &ban) != nil || ban.BanID == "" || ban.Until == "" {
+		t.Fatalf("ban = %+v", got)
+	}
+	got = scriptCall(t, h, "unban", script, map[string]string{"banId": ban.BanID})
+	var lifted struct{ BanID, AccountID string }
+	if !got.OK || json.Unmarshal(got.Data, &lifted) != nil || lifted.AccountID != accPlayer {
+		t.Fatalf("unban = %+v", got)
+	}
+	got = scriptCall(t, h, "whitelist.remove", script, map[string]string{"accountId": accNobody})
+	if !got.OK {
+		t.Fatalf("whitelist.remove = %+v", got)
+	}
+	// The player log names the script; the commands say they came from one.
+	found := 0
+	for _, e := range s.App.Players.LogTail("s1", players.LogQuery{}) {
+		if e.Source == "script" && e.Actor == "script anticheat" {
+			found++
+		}
+	}
+	if found < 6 {
+		t.Errorf("%d script entries in the log", found)
+	}
+	var poll struct{ Commands []app.Command }
+	w := bridgeReq(t, h, "GET", "/bridge/poll?v=2", bridgeKey, "")
+	_ = json.Unmarshal(w.Body.Bytes(), &poll)
+	if len(poll.Commands) == 0 {
+		t.Fatal("no commands")
+	}
+	for _, c := range poll.Commands {
+		if c.Source != "script" || c.By != "script anticheat" {
+			t.Errorf("command %+v", c)
+		}
+	}
+}

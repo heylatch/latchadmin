@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -16,12 +17,27 @@ import (
 // book, writes the player log and the panel's audit log, and wakes the server's resource so the game sees it at once.
 
 // Actor is who does a player action: a panel user, in the panel (Source "panel") or in game through their linked
-// account (Source "game", AccountID set).
+// account (Source "game", AccountID set), or a script on the server (Source "script", Script set, User "script
+// <label>"). A script is no panel user: it ranks below all of them.
 type Actor struct {
 	User      string
 	UserID    string // the panel user's id; found by User when empty
 	AccountID string
 	Source    string
+	Script    string
+}
+
+// ScriptActor is a server script acting through the resource, by the label it gave.
+func ScriptActor(label string) Actor {
+	return Actor{User: "script " + label, Script: label, Source: players.SourceScript}
+}
+
+// source is where the action came from, as commands to the resource name it.
+func (by Actor) source() string {
+	if by.Source == "" {
+		return players.SourcePanel
+	}
+	return by.Source
 }
 
 func (by Actor) log(e players.LogEntry) players.LogEntry {
@@ -33,11 +49,11 @@ func (by Actor) log(e players.LogEntry) players.LogEntry {
 }
 
 func (a *App) audit(by Actor, action, server string, detail map[string]string) {
-	if by.Source == players.SourceGame {
+	if by.Source == players.SourceGame || by.Source == players.SourceScript {
 		if detail == nil {
 			detail = map[string]string{}
 		}
-		detail["via"] = "game"
+		detail["via"] = by.Source
 	}
 	a.Store.Audit(by.User, action, server, detail)
 }
@@ -61,10 +77,13 @@ var ErrProtected = errors.New("this player is linked to a panel user with rights
 // ErrProtectedIdent refuses a ban carrying an identifier that such a protected player has also reported.
 var ErrProtectedIdent = fmt.Errorf("%w (one of the picked IDs was also reported by their game account; untick it)", ErrProtected)
 
-// userOf returns the panel user acting.
+// userOf returns the panel user acting. A script is none.
 func (a *App) userOf(by Actor) (store.User, bool) {
 	var found store.User
 	ok := false
+	if by.Script != "" || by.Source == players.SourceScript {
+		return found, false
+	}
 	a.Store.Read(func(st *store.State) {
 		for _, u := range st.Users {
 			if (by.UserID != "" && u.ID == by.UserID) || (by.UserID == "" && strings.EqualFold(u.Username, by.User)) {
@@ -178,7 +197,7 @@ func (a *App) KickPlayer(id string, by Actor, accountID, why string) error {
 		return inputf("That player isn't online.")
 	}
 	text := fill(textsFor(sv.NoticeLang)["kicked"], map[string]string{"reason": why})
-	a.game.pushCommand(id, Command{ID: newNoticeID(), Type: "kick", AccountID: accountID, Reason: text})
+	a.game.pushCommand(id, Command{ID: newNoticeID(), Type: "kick", AccountID: accountID, Reason: text, Why: why, By: by.User, Source: by.source()})
 	a.nudge(id)
 	a.Players.Log(id, by.log(players.LogEntry{Action: "kick", Target: p.Name, TargetID: accountID, Detail: why}))
 	a.audit(by, "player.kick", sv.Name, map[string]string{"player": p.Name, "accountId": accountID, "reason": why})
@@ -206,7 +225,7 @@ func (a *App) WarnPlayer(id string, by Actor, accountID, why string) (players.Wa
 		return w, err
 	}
 	if _, online := a.OnlinePlayerOf(id, accountID); online {
-		a.game.pushCommand(id, Command{ID: newNoticeID(), Type: "warn", AccountID: accountID, WarnID: w.ID, Reason: why, By: by.User})
+		a.game.pushCommand(id, Command{ID: newNoticeID(), Type: "warn", AccountID: accountID, WarnID: w.ID, Reason: why, By: by.User, Source: by.source()})
 		a.nudge(id)
 	}
 	a.Players.Log(id, by.log(players.LogEntry{Action: "warn", Target: w.Name, TargetID: accountID, Detail: why}))
@@ -298,7 +317,8 @@ func (a *App) BanPlayer(id string, by Actor, in BanInput) (players.Ban, error) {
 		return ban, err
 	}
 	if isOnline {
-		a.game.pushCommand(id, Command{ID: newNoticeID(), Type: "kick", AccountID: acc, Reason: banText(sv.NoticeLang, ban)})
+		cb := &CommandBan{ID: ban.ID, Reason: why, Hours: in.Hours, Until: untilText(ban)}
+		a.game.pushCommand(id, Command{ID: newNoticeID(), Type: "kick", AccountID: acc, Reason: banText(sv.NoticeLang, ban), By: by.User, Source: by.source(), Ban: cb})
 	}
 	a.nudge(id)
 	length := "permanent"
@@ -314,6 +334,14 @@ func (a *App) BanPlayer(id string, by Actor, in BanInput) (players.Ban, error) {
 	}
 	a.audit(by, "player.ban", sv.Name, detail)
 	return ban, nil
+}
+
+// untilText is when a ban ends as RFC 3339, "" for a permanent ban.
+func untilText(b players.Ban) string {
+	if b.Until.IsZero() {
+		return ""
+	}
+	return b.Until.UTC().Format(time.RFC3339)
 }
 
 // banText is what a banned player sees, in the server's language.
@@ -485,11 +513,25 @@ func (a *App) DenyRequest(id string, by Actor, accountID string) error {
 
 // ---------- calls from the in-game menu ----------
 
-// CallActor is the player the resource says made a call, taken from the server's own player object.
+// CallActor is the player the resource says made a call, taken from the server's own player object, or the script
+// that asked for it through the resource's exports (Script, the label it gave; AccountID is empty then).
 type CallActor struct {
 	AccountID string `json:"accountId"`
 	Name      string `json:"name"`
+	Script    string `json:"script,omitempty"`
 }
+
+// scriptOps are the calls a script may make: moderation and announcements, never the lists or rights changes.
+var scriptOps = map[string]bool{
+	"announce": true, "kick": true, "warn": true, "ban": true, "unban": true, "whitelist.add": true, "whitelist.remove": true,
+}
+
+// scriptLabel is what a script may call itself in logs: 1 to 40 letters, digits, spaces and _ . : -, no space at
+// either end.
+var scriptLabel = regexp.MustCompile(`^[A-Za-z0-9_.:-]([A-Za-z0-9 _.:-]{0,38}[A-Za-z0-9_.:-])?$`)
+
+// ValidScriptLabel reports whether s can name a script.
+func ValidScriptLabel(s string) bool { return scriptLabel.MatchString(s) }
 
 // CallResult answers a call. Code is a stable name for the error, for the menu to show its own text.
 type CallResult struct {
@@ -553,6 +595,9 @@ func (a *App) BridgeCall(key, op string, actor CallActor, rawArgs json.RawMessag
 	if !known {
 		return failed("unknownOp", "Unknown action."), nil
 	}
+	if actor.Script != "" {
+		return a.scriptCall(sv, op, actor, rawArgs), nil
+	}
 	acc, ok := players.AccountID(actor.AccountID)
 	if !ok {
 		return failed("invalid", "The player's account id is missing."), nil
@@ -579,20 +624,46 @@ func (a *App) BridgeCall(key, op string, actor CallActor, rawArgs json.RawMessag
 		return failed("forbidden", "You don't have permission to do this."), nil
 	}
 	by := Actor{User: u.Username, UserID: u.ID, AccountID: acc, Source: players.SourceGame}
-	res, err := a.runCall(sv, u, by, op, args)
-	if err != nil {
-		switch {
-		case errors.Is(err, ErrProtected):
-			return failed("protected", sentenceCase(err.Error())), nil
-		case IsInput(err):
-			return failed("invalid", err.Error()), nil
-		case errors.Is(err, store.ErrNotFound):
-			return failed("notFound", "Not found: it may have been removed meanwhile."), nil
-		default:
-			return failed("failed", err.Error()), nil
+	return callAnswer(a.runCall(sv, u, by, op, args)), nil
+}
+
+// callAnswer turns an action's error into the answer's code and text.
+func callAnswer(res CallResult, err error) CallResult {
+	switch {
+	case err == nil:
+		return res
+	case errors.Is(err, ErrProtected):
+		return failed("protected", sentenceCase(err.Error()))
+	case IsInput(err):
+		return failed("invalid", err.Error())
+	case errors.Is(err, store.ErrNotFound):
+		return failed("notFound", "Not found: it may have been removed meanwhile.")
+	default:
+		return failed("failed", err.Error())
+	}
+}
+
+// scriptCall runs a call a server script made through the resource's exports. The script has no panel user: it may
+// only moderate and announce, and ranks below every panel user (it can't kick, warn or ban an account linked to a
+// panel user with access to this server, nor ban an identifier such an account reported).
+func (a *App) scriptCall(sv store.Server, op string, actor CallActor, rawArgs json.RawMessage) CallResult {
+	if actor.AccountID != "" {
+		return failed("invalid", "A call comes from a player or a script, not both.")
+	}
+	if !ValidScriptLabel(actor.Script) {
+		return failed("invalid", "A script's label is 1 to 40 letters, digits, spaces or _ . : - (no space at either end).")
+	}
+	if !scriptOps[op] {
+		return failed("forbidden", "Scripts can't do this.")
+	}
+	var args CallArgs
+	if len(rawArgs) > 0 && string(rawArgs) != "null" {
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return failed("invalid", "Invalid arguments.")
 		}
 	}
-	return res, nil
+	by := ScriptActor(actor.Script)
+	return callAnswer(a.runCall(sv, store.User{Username: by.User}, by, op, args))
 }
 
 func (a *App) linkedUser(accountID string) (store.User, bool) {
@@ -664,7 +735,7 @@ func (a *App) runCall(sv store.Server, u store.User, by Actor, op string, args C
 	ok := CallResult{OK: true}
 	switch op {
 	case "announce":
-		if _, err := a.Announce(id, args.Title, args.Text, u.Username); err != nil {
+		if _, err := a.announce(id, args.Title, args.Text, u.Username, by.source()); err != nil {
 			return ok, inputf("%s", sentenceCase(err.Error()))
 		}
 		a.Players.Log(id, by.log(players.LogEntry{Action: "announce", Detail: strings.TrimSpace(clean(args.Title, 80) + " " + clean(args.Text, 400))}))
@@ -678,10 +749,11 @@ func (a *App) runCall(sv store.Server, u store.User, by Actor, op string, args C
 		return ok, err
 	case "ban":
 		b, err := a.BanPlayer(id, by, BanInput{AccountID: args.AccountID, Name: args.Name, Reason: args.Reason, Hours: args.Hours, Idents: args.Idents})
-		ok.Data = map[string]string{"banId": b.ID}
+		ok.Data = map[string]string{"banId": b.ID, "until": untilText(b)}
 		return ok, err
 	case "unban":
-		_, err := a.LiftBan(id, by, args.BanID)
+		b, err := a.LiftBan(id, by, args.BanID)
+		ok.Data = map[string]string{"banId": b.ID, "accountId": b.AccountID, "name": b.Name}
 		return ok, err
 	case "whitelist.set":
 		return ok, a.SetWhitelist(id, by, args.On)

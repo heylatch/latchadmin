@@ -218,6 +218,9 @@ type Notice struct {
 	Text    string `json:"text,omitempty"`
 	Seconds int    `json:"seconds,omitempty"` // restart: countdown
 	Now     string `json:"now,omitempty"`     // restart: shown when the countdown ends
+	// announce: where it was written ("panel", "game" for the in-game menu, "script") and by whom
+	Source string `json:"source,omitempty"`
+	By     string `json:"by,omitempty"`
 }
 
 var texts = map[string]map[string]string{

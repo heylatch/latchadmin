@@ -38,6 +38,22 @@ type Command struct {
 	Reason string `json:"reason"`
 	WarnID string `json:"warnId,omitempty"`
 	By     string `json:"by,omitempty"`
+	// Source is where the action came from: "panel", "game" (the in-game menu) or "script" (a server script through
+	// the resource's exports); empty for a warning given earlier and shown when the player joins. The resource
+	// raises its own scripting event only for "panel": the others raised theirs when they asked.
+	Source string `json:"source,omitempty"`
+	// Why is a kick's bare reason (Reason is the whole text the player sees).
+	Why string `json:"why,omitempty"`
+	// Ban is set on the kick that carries out a ban.
+	Ban *CommandBan `json:"ban,omitempty"`
+}
+
+// CommandBan is the ban a kick carries out. Until is RFC 3339, "" for a permanent ban.
+type CommandBan struct {
+	ID     string `json:"id"`
+	Reason string `json:"reason"`
+	Hours  int    `json:"hours"`
+	Until  string `json:"until"`
 }
 
 type queuedCommand struct {
@@ -546,10 +562,11 @@ func (a *App) BridgePollV2(ctx context.Context, key, rev string) (PollResult, er
 
 // ---------- report ----------
 
-// Ref names a player in an action event.
+// Ref names a player in an action event, or as an actor the script that did it (Script, its label).
 type Ref struct {
 	AccountID string `json:"accountId"`
 	Name      string `json:"name"`
+	Script    string `json:"script"`
 }
 
 // Event is one thing the resource reports. Which fields are set depends on Type.
@@ -579,7 +596,7 @@ type Event struct {
 var gameActions = map[string]bool{
 	"noclip.on": true, "noclip.off": true, "godmode.on": true, "godmode.off": true, "invisible.on": true, "invisible.off": true,
 	"heal": true, "revive": true, "freeze": true, "unfreeze": true, "goto": true, "bring": true, "waypoint": true,
-	"weather": true, "time": true, "season": true,
+	"weather": true, "time": true, "season": true, "teleport": true,
 }
 
 var capRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]{0,31}$`)
@@ -764,6 +781,10 @@ func (a *App) reportEvent(sv store.Server, e Event, now time.Time) {
 		if !gameActions[e.Action] || e.Actor == nil {
 			return
 		}
+		if e.Actor.Script != "" {
+			a.logScriptAction(id, e, now)
+			return
+		}
 		actorID, ok := players.AccountID(e.Actor.AccountID)
 		if !ok {
 			return
@@ -788,6 +809,22 @@ func (a *App) reportEvent(sv store.Server, e Event, now time.Time) {
 		}
 		_ = a.Players.Update(id, func(b *players.Book) error { b.SeeWarning(e.WarnID, acc, now); return nil })
 	}
+}
+
+// logScriptAction logs a game action a server script made through the resource's exports (godmode, teleports,
+// weather): the actor is "script <label>".
+func (a *App) logScriptAction(id string, e Event, now time.Time) {
+	if !ValidScriptLabel(e.Actor.Script) {
+		return
+	}
+	le := players.LogEntry{At: now, Source: players.SourceScript, Actor: ScriptActor(e.Actor.Script).User, Action: e.Action, Detail: players.Text(e.Detail, 200)}
+	if e.Target != nil {
+		if tid, ok := players.AccountID(e.Target.AccountID); ok {
+			le.TargetID = tid
+		}
+		le.Target = players.Text(e.Target.Name, players.MaxName)
+	}
+	a.Players.Log(id, le)
 }
 
 // whitelistRequest records a player the whitelist turned away. Another try of a known request only counts the try
