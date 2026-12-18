@@ -579,7 +579,7 @@ type Event struct {
 var gameActions = map[string]bool{
 	"noclip.on": true, "noclip.off": true, "godmode.on": true, "godmode.off": true, "invisible.on": true, "invisible.off": true,
 	"heal": true, "revive": true, "freeze": true, "unfreeze": true, "goto": true, "bring": true, "waypoint": true,
-	"weather": true, "time": true,
+	"weather": true, "time": true, "season": true,
 }
 
 var capRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]{0,31}$`)

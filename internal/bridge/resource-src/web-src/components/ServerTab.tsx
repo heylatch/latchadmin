@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { LIMITS, WEATHERS, hasPerm, type PageState } from '../../src/shared/protocol'
+import { LIMITS, SEASONS, WEATHERS, hasPerm, type PageState } from '../../src/shared/protocol'
 import { run } from '../bridge'
 import { Counter, Icon, Section, Slider, Spinner, useBusy } from './ui'
 
@@ -28,6 +28,8 @@ const PRESETS: Array<{ at: number; label: string; icon: string }> = [
 ]
 
 const DAY_END = 24 * 60 - 5
+
+const SEASON_ICONS = ['sprout', 'sun', 'leaf', 'snowflake']
 
 export function ServerTab({ state }: { state: PageState }) {
   const p = state.perms
@@ -99,6 +101,30 @@ export function ServerTab({ state }: { state: PageState }) {
                   onClick={() => (on ? undefined : go(`weather:${x.id}`, () => run('weather', { name: x.id })))}
                 >
                   {pending ? <Spinner /> : <Icon name={WEATHER_ICONS[x.id] ?? 'cloud'} />}
+                  <span>{x.label}</span>
+                </button>
+              )
+            })}
+          </div>
+        </Section>
+      ) : null}
+      {world && c.season ? (
+        <Section title="Season" icon="leaf">
+          <div className="weather seasons" role="radiogroup" aria-label="Season">
+            {SEASONS.map((x) => {
+              const on = w?.season === x.id
+              const pending = busy === `season:${x.id}`
+              return (
+                <button
+                  key={x.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={on}
+                  className={on ? 'wx on' : 'wx'}
+                  disabled={!!busy && !pending}
+                  onClick={() => (on ? undefined : go(`season:${x.id}`, () => run('season', { season: x.id })))}
+                >
+                  {pending ? <Spinner /> : <Icon name={SEASON_ICONS[x.id] ?? 'leaf'} />}
                   <span>{x.label}</span>
                 </button>
               )

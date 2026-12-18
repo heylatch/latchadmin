@@ -901,8 +901,8 @@ export default {
         help: "Raggiungere i giocatori e portarli a sé, curarli, rianimarli e congelarli. Include gli strumenti su di sé.",
       },
       "ingame.world": {
-        label: "Meteo e ora",
-        help: "Cambiare il meteo e l'ora del giorno per tutti sul server.",
+        label: "Meteo, ora e stagione",
+        help: "Cambiare il meteo, l'ora del giorno e la stagione per tutti sul server.",
       },
     },
   },
@@ -1684,6 +1684,7 @@ export default {
         waypoint: "Teletrasportato al waypoint",
         weather: "Ha cambiato il meteo",
         time: "Ha cambiato l'ora",
+        season: "Ha cambiato la stagione",
         link: "Ha collegato un account di gioco",
       },
       sourceCol: "Origine",

@@ -1,6 +1,6 @@
 // Sample data for a plain browser: open web/index.html with ?demo=players, detail, me, server, whitelist, bans, log,
 // warn, notices or toasts. Nothing here reaches a game.
-import { WEATHERS, type ActResult, type OnlinePlayer, type PageState } from '../src/shared/protocol'
+import { SEASONS, WEATHERS, type ActResult, type OnlinePlayer, type PageState } from '../src/shared/protocol'
 import { initial, panelState, pushCard, pushNotice, resolveResult, setDemoHandler, toast } from './bridge'
 import { hoursText } from './format'
 
@@ -73,12 +73,12 @@ export function runDemo() {
     open: mode !== 'warn' && mode !== 'notices',
     user: 'ada',
     perms: ['players.view', 'players.whitelist', 'players.kick', 'players.ban', 'ingame.self', 'ingame.players', 'ingame.world', 'console.write'],
-    caps: { connecting: true, kick: true, teleport: true, godmode: true, noclip: true, freeze: true, invisible: true, heal: true, revive: true, weather: true, time: true, waypoint: true, menu: true },
+    caps: { connecting: true, kick: true, teleport: true, godmode: true, noclip: true, freeze: true, invisible: true, heal: true, revive: true, weather: true, time: true, season: true, waypoint: true, menu: true },
     client: { view: true, noclip: true, waypoint: true },
     keys: { menu: 'F10', close: 'Esc' },
     players,
     self: { noclip: mode === 'me', godmode: mode === 'me', invisible: false, speed: 5 },
-    world: { weather: 'Overcast_01', hour: 18, minute: 40 },
+    world: { weather: 'Overcast_01', hour: 18, minute: 40, season: 2 },
     me: hex(1),
   }
   if (['players', 'me', 'server', 'whitelist', 'bans', 'log'].includes(mode)) initial.tab = mode
@@ -165,13 +165,18 @@ export function runDemo() {
         return { ok: true, message: `Announcement sent to ${st.players.length} players.` }
       case 'weather': {
         const label = WEATHERS.find((x) => x.id === args.name)?.label ?? String(args.name)
-        panelState.set({ ...st, world: { ...(st.world ?? { hour: 12, minute: 0 }), weather: String(args.name) } })
+        panelState.set({ ...st, world: { ...(st.world ?? { hour: 12, minute: 0, season: -1 }), weather: String(args.name) } })
         return { ok: true, message: `Weather: ${label}.` }
+      }
+      case 'season': {
+        const label = SEASONS.find((x) => x.id === Number(args.season))?.label ?? String(args.season)
+        panelState.set({ ...st, world: { ...(st.world ?? { weather: 'Clear', hour: 12, minute: 0 }), season: Number(args.season) } })
+        return { ok: true, message: `Season: ${label}.` }
       }
       case 'time': {
         const h = Number(args.hour)
         const m = Number(args.minute)
-        panelState.set({ ...st, world: { ...(st.world ?? { weather: 'Clear' }), hour: h, minute: m } })
+        panelState.set({ ...st, world: { ...(st.world ?? { weather: 'Clear', season: -1 }), hour: h, minute: m } })
         return { ok: true, message: `Time set to ${pad(h)}:${pad(m)}.` }
       }
       default:

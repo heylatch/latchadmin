@@ -24,6 +24,7 @@ function iconFor(action: string): string {
   if (action === 'bring') return 'arrow-down-left'
   if (action === 'waypoint') return 'map-pin'
   if (action === 'weather') return 'cloud'
+  if (action === 'season') return 'leaf'
   if (action === 'time') return 'clock'
   return 'history'
 }

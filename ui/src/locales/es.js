@@ -901,8 +901,8 @@ export default {
         help: "Ir hasta jugadores y traerlos, curarlos, revivirlos y congelarlos. Incluye las herramientas para sí.",
       },
       "ingame.world": {
-        label: "Clima y hora",
-        help: "Cambiar el clima y la hora del día para todos en el servidor.",
+        label: "Clima, hora y estación",
+        help: "Cambiar el clima, la hora del día y la estación para todos en el servidor.",
       },
     },
   },
@@ -1684,6 +1684,7 @@ export default {
         waypoint: "Se teletransportó al punto de ruta",
         weather: "Cambió el clima",
         time: "Cambió la hora",
+        season: "Cambió la estación",
         link: "Vinculó una cuenta del juego",
       },
       sourceCol: "Origen",

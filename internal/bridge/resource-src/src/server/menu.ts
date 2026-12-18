@@ -9,6 +9,7 @@ import {
   NET,
   OP_PERM,
   SPEED_LEVELS,
+  SEASONS,
   WEATHERS,
   clip,
   hasPerm,
@@ -384,6 +385,18 @@ const ops: Record<string, Op> = {
     const hhmm = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`
     action(ctx.o, 'time', null, hhmm)
     return { message: `Time set to ${hhmm}.`, data: { world: worldState() } }
+  },
+  season: (ctx) => {
+    need('season')
+    const s = SEASONS.find((x) => x.id === Number(ctx.args.season))
+    if (!s) refuse('Pick a season.')
+    let ok = false
+    try {
+      ok = World!.setSeason(s!.id) !== false
+    } catch {}
+    if (!ok) refuse("The game didn't change the season.")
+    action(ctx.o, 'season', null, s!.label)
+    return { message: `Season: ${s!.label}.`, data: { world: worldState() } }
   },
 
   // --- through LatchAdmin ---

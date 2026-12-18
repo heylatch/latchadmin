@@ -172,7 +172,7 @@ async function arcane() {
   const other = new ArcanePlayer(2, NOBODY, "Bram", { discordName: "bramh", steamId: "765", ip: "10.0.0.9" });
   const list = [admin, other];
   const exported = {};
-  const world = { weather: "Clear", hour: 12, minute: 0, setWeather(n) { this.weather = n; return true; }, setTime(h, m) { this.hour = h; this.minute = m; return true; } };
+  const world = { weather: "Clear", hour: 12, minute: 0, season: 2, setWeather(n) { this.weather = n; return true; }, setTime(h, m) { this.hour = h; this.minute = m; return true; }, setSeason(x) { this.season = x; return true; } };
   const s = server(
     { fetch: lp.fetch, Events: ev, PlayerManager: { getAll: () => list }, World: world, Exports: { register: (n, f) => (exported[n] = f) }, Player: ArcanePlayer },
     { LATCHADMIN_BRIDGE_URL: "http://127.0.0.1:1/bridge", LATCHADMIN_BRIDGE_TOKEN: TOKEN },
@@ -180,7 +180,7 @@ async function arcane() {
   check("arcane: token removed from the environment", s.env.LATCHADMIN_BRIDGE_TOKEN === undefined && s.env.LATCHADMIN_BRIDGE_URL);
   await wait(400);
   const hello = lp.events("hello")[0];
-  check("arcane: hello with caps", hello && hello.game === "arcane-mp" && hello.version === "2.0.0" && hello.caps.connecting && hello.caps.menu && hello.caps.freeze && hello.caps.noclip, hello);
+  check("arcane: hello with caps", hello && hello.game === "arcane-mp" && hello.version === "2.0.0" && hello.caps.connecting && hello.caps.menu && hello.caps.freeze && hello.caps.noclip && hello.caps.season, hello);
   const snap = lp.events("players")[0];
   check("arcane: players snapshot, idents, no ip", snap && snap.players.length === 2 && snap.players[1].steamId === "765" && snap.players[1].discordName === "bramh" && !JSON.stringify(snap).includes("10.0.0.9"), snap);
   check("arcane: poll v2 with key", lp.polls[0] && lp.polls[0].url.includes("v=2&rev=") && lp.polls[0].auth === "Bearer " + TOKEN);
@@ -265,6 +265,9 @@ async function arcane() {
   check("menu: godmode", r && r.ok && admin.invulnerable === true && admin.last("latchadmin:self").godmode === true, r);
   r = await act(admin, 4, "weather", { name: "Clear" });
   check("menu: missing perm refused", r && !r.ok && /permission/.test(r.error), r);
+  r = await act(admin, 41, "season", { season: 3 });
+  check("menu: season needs the world permission", r && !r.ok && /permission/.test(r.error) && world.season === 2, r);
+  await wait(700); // give the per-player limit back the call above took
   r = await act(admin, 5, "goto", { accountId: NOBODY });
   check("menu: goto lands next to the target", r && r.ok && admin.position.x === other.position.x + 80, r);
   r = await act(admin, 6, "freeze", { accountId: NOBODY, on: true });

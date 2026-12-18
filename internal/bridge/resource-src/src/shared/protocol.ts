@@ -52,6 +52,7 @@ export interface Caps {
   revive: boolean
   weather: boolean
   time: boolean
+  season: boolean
   waypoint: boolean
   menu: boolean
 }
@@ -106,6 +107,7 @@ export interface WorldState {
   weather: string
   hour: number
   minute: number
+  season: number // 0 spring, 1 summer, 2 autumn, 3 winter; -1 when the game doesn't say
 }
 
 export interface MenuData {
@@ -164,6 +166,14 @@ export interface PageState {
 export const SPEED_LEVELS = 10
 
 // Weather templates Arcane MP's game ships (World.setWeather takes the name; membership isn't validated there).
+// Arcane MP's World.setSeason order.
+export const SEASONS: Array<{ id: number; label: string }> = [
+  { id: 0, label: 'Spring' },
+  { id: 1, label: 'Summer' },
+  { id: 2, label: 'Autumn' },
+  { id: 3, label: 'Winter' },
+]
+
 export const WEATHERS: Array<{ id: string; label: string }> = [
   { id: 'Clear', label: 'Clear' },
   { id: 'LightClouds_01', label: 'Light clouds' },
@@ -198,6 +208,7 @@ export const OP_PERM: Record<string, Need> = {
   freeze: 'ingame.players',
   weather: 'ingame.world',
   time: 'ingame.world',
+  season: 'ingame.world',
   announce: 'console.write',
   kick: 'players.kick',
   warn: 'players.kick',

@@ -18,7 +18,7 @@ export function tabsFor(s: PageState): Array<{ id: Tab; label: string; icon: str
   const out: Array<{ id: Tab; label: string; icon: string }> = []
   if (p.some((x) => x.startsWith('players.')) || hasPerm(p, 'ingame.players')) out.push({ id: 'players', label: 'Players', icon: 'users' })
   if (hasPerm(p, 'ingame.self') && (c.noclip || c.godmode || c.invisible || c.heal || c.revive || c.waypoint)) out.push({ id: 'me', label: 'Me', icon: 'user' })
-  if (hasPerm(p, 'console.write') || (hasPerm(p, 'ingame.world') && (c.weather || c.time))) out.push({ id: 'server', label: 'Server', icon: 'server' })
+  if (hasPerm(p, 'console.write') || (hasPerm(p, 'ingame.world') && (c.weather || c.time || c.season))) out.push({ id: 'server', label: 'Server', icon: 'server' })
   if (hasPerm(p, 'players.whitelist')) out.push({ id: 'whitelist', label: 'Whitelist', icon: 'user-check' })
   if (hasPerm(p, 'players.ban')) out.push({ id: 'bans', label: 'Bans', icon: 'ban' })
   if (hasPerm(p, 'players.view')) out.push({ id: 'log', label: 'Log', icon: 'list' })

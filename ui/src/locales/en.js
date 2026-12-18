@@ -901,8 +901,8 @@ export default {
         help: "Go to and bring players, heal, revive and freeze them. Includes the tools for themselves.",
       },
       "ingame.world": {
-        label: "Weather and time",
-        help: "Change the weather and the time of day for everyone on the server.",
+        label: "Weather, time and season",
+        help: "Change the weather, the time of day and the season for everyone on the server.",
       },
     },
   },
@@ -1684,6 +1684,7 @@ export default {
         waypoint: "Teleported to waypoint",
         weather: "Changed the weather",
         time: "Changed the time",
+        season: "Changed the season",
         link: "Linked an in-game account",
       },
       sourceCol: "Source",

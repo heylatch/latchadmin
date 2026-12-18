@@ -901,8 +901,8 @@ export default {
         help: "Zu Spielern gehen und sie holen, heilen, wiederbeleben und einfrieren. Enthält die Werkzeuge für sich selbst.",
       },
       "ingame.world": {
-        label: "Wetter und Uhrzeit",
-        help: "Wetter und Tageszeit für alle auf dem Server ändern.",
+        label: "Wetter, Uhrzeit und Jahreszeit",
+        help: "Wetter, Tageszeit und Jahreszeit für alle auf dem Server ändern.",
       },
     },
   },
@@ -1684,6 +1684,7 @@ export default {
         waypoint: "Zum Wegpunkt teleportiert",
         weather: "Wetter geändert",
         time: "Uhrzeit geändert",
+        season: "Jahreszeit geändert",
         link: "Spielkonto verknüpft",
       },
       sourceCol: "Quelle",

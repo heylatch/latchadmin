@@ -139,6 +139,7 @@ const ACTIONS: Record<string, string> = {
   bring: 'brought',
   waypoint: 'teleported to a waypoint',
   weather: 'changed the weather',
+  season: 'changed the season',
   time: 'changed the time',
   link: 'linked their game account',
 }
