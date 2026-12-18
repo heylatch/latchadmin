@@ -328,15 +328,12 @@ func (a *App) nudge(id string) {
 
 // Sync is what the resource needs to decide on its own: who may join, who is an admin, and the texts to show.
 type Sync struct {
-	Rev       string        `json:"rev"`
-	MenuKey   string        `json:"menuKey"`
-	Whitelist SyncWhitelist `json:"whitelist"`
-	Bans      []SyncBan     `json:"bans"`
-	Admins    []SyncAdmin   `json:"admins"`
-	// Linked are the game accounts of every panel user. Only a ban on their own accountId turns them away: anyone
-	// can report someone else's Steam, Discord or hardware ID.
-	Linked []string          `json:"linked"`
-	Texts  map[string]string `json:"texts"`
+	Rev       string            `json:"rev"`
+	MenuKey   string            `json:"menuKey"`
+	Whitelist SyncWhitelist     `json:"whitelist"`
+	Bans      []SyncBan         `json:"bans"`
+	Admins    []SyncAdmin       `json:"admins"`
+	Texts     map[string]string `json:"texts"`
 }
 
 // SyncWhitelist is the whitelist as the game needs it.
@@ -355,6 +352,10 @@ type SyncBan struct {
 	HardwareID string `json:"hardwareId"`
 	Reason     string `json:"reason"`
 	Until      string `json:"until"`
+	// Exempt are the game accounts this ban may only reach by accountId: panel users with access to the server whom
+	// the ban's author doesn't outrank. Anyone can report someone else's Steam, Discord or hardware ID, so a ban
+	// must not lock out such a user through one.
+	Exempt []string `json:"exempt"`
 }
 
 // SyncAdmin is a linked panel user with in-game rights on this server. Protected lists the game accounts of panel
@@ -373,7 +374,7 @@ func (a *App) BuildSync(sv store.Server, now time.Time) (Sync, error) {
 	err := a.Players.Read(sv.ID, func(b *players.Book) {
 		s.Whitelist = SyncWhitelist{On: b.Whitelist.On, IDs: b.WhitelistIDs()}
 		for _, x := range b.ActiveBans(now) {
-			sb := SyncBan{ID: x.ID, AccountID: x.AccountID, SteamID: x.SteamID, DiscordID: x.DiscordID, HardwareID: x.HardwareID, Reason: x.Reason}
+			sb := SyncBan{ID: x.ID, AccountID: x.AccountID, SteamID: x.SteamID, DiscordID: x.DiscordID, HardwareID: x.HardwareID, Reason: x.Reason, Exempt: []string{}}
 			if !x.Until.IsZero() {
 				sb.Until = x.Until.UTC().Format(time.RFC3339)
 			}
@@ -384,7 +385,7 @@ func (a *App) BuildSync(sv store.Server, now time.Time) (Sync, error) {
 		return Sync{}, err
 	}
 	s.Admins = a.admins(sv.ID)
-	s.Linked = a.linkedAccounts()
+	a.exemptFromBans(sv.ID, s.Bans)
 	raw, err := json.Marshal(s)
 	if err != nil {
 		return Sync{}, err
@@ -394,18 +395,45 @@ func (a *App) BuildSync(sv store.Server, now time.Time) (Sync, error) {
 	return s, nil
 }
 
-// linkedAccounts lists every panel user's game account, sorted.
-func (a *App) linkedAccounts() []string {
-	out := []string{}
+// exemptFromBans fills each ban's Exempt: the game accounts of users with access to the server whom the ban's
+// author doesn't outrank. A ban whose author is gone exempts every such account.
+func (a *App) exemptFromBans(id string, bans []SyncBan) {
+	if len(bans) == 0 {
+		return
+	}
+	var users []store.User
 	a.Store.Read(func(st *store.State) {
 		for _, u := range st.Users {
-			if u.GameAccountID != "" {
-				out = append(out, u.GameAccountID)
+			if u.GameAccountID != "" && u.CanServer(id) {
+				users = append(users, u)
 			}
 		}
 	})
-	slices.Sort(out)
-	return out
+	if len(users) == 0 {
+		return
+	}
+	authors := map[string]string{}
+	_ = a.Players.Read(id, func(b *players.Book) {
+		for _, x := range b.Bans {
+			authors[x.ID] = x.By
+		}
+	})
+	for i := range bans {
+		author, found := store.User{}, false
+		a.Store.Read(func(st *store.State) {
+			for _, u := range st.Users {
+				if u.Username == authors[bans[i].ID] {
+					author, found = u, true
+				}
+			}
+		})
+		for _, u := range users {
+			if !found || u.ID == author.ID || !author.Outranks(u) {
+				bans[i].Exempt = append(bans[i].Exempt, u.GameAccountID)
+			}
+		}
+		slices.Sort(bans[i].Exempt)
+	}
 }
 
 // admins lists the linked users with in-game rights on a server, by account.

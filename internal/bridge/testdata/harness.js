@@ -156,11 +156,10 @@ const baseSync = (over) =>
       whitelist: { on: true, ids: [WL] },
       bans: [
         { id: "b1", accountId: BANNED, reason: "cheating", until: "" },
-        { id: "b2", accountId: acc(0x44), steamId: "76561198000000001", discordId: "0", reason: "griefing", until: "2999-01-01T10:00:00Z" },
+        { id: "b2", accountId: acc(0x44), steamId: "76561198000000001", discordId: "0", reason: "griefing", until: "2999-01-01T10:00:00Z", exempt: [ADMIN, acc(0x77)] },
         { id: "b3", accountId: acc(0x45), reason: "old", until: "2001-01-01T00:00:00Z" },
       ],
       admins: [{ accountId: ADMIN, user: "deniz", perms: ["ingame.self", "ingame.players", "players.kick", "players.view"] }],
-      linked: [acc(0x77)],
       texts: { notWhitelisted: "Not on the list.", banned: "Banned: {reason}", bannedUntil: "Banned until {until}: {reason}", starting: "Starting.", checking: "Checking access", warnFrom: "Warning from {by}" },
     },
     over || {},
@@ -239,10 +238,10 @@ async function arcane() {
   const flood = lp.reports.slice(reportsBefore).filter((e) => e.type === "rejected");
   check("gate: limited tries aren't reported, the address never is", flood.length === 6 + 20 && !JSON.stringify(lp.reports).includes("198.51.100"), flood.length);
   lp.reports.splice(reportsBefore);
-  // A panel user's game account without in-game rights is protected from reported-id matches too.
+  // An account the ban exempts (a panel user its author doesn't outrank) is only reached by accountId.
   const linkedUser = conn(acc(0x77), { steamId: "76561198000000001" });
   await ev.fire("playerConnecting", linkedUser);
-  check("gate: a linked account is only banned by its own accountId", linkedUser.rejected === "Not on the list.", linkedUser.rejected);
+  check("gate: an exempt account is only banned by its own accountId", linkedUser.rejected === "Not on the list.", linkedUser.rejected);
   await wait(350);
   lp.reports.splice(reportsBefore);
 

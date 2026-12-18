@@ -327,11 +327,13 @@ func TestRankProtection(t *testing.T) {
 	if _, err := a.BanPlayer("s1", modActor, upper); !errors.Is(err, ErrProtected) {
 		t.Fatalf("a different letter case got past the check: %v", err)
 	}
-	if s, err := a.BuildSync(server(t, a, "s1"), time.Now()); err != nil || !slices.Contains(s.Linked, accOwner) || !slices.Contains(s.Linked, accViewer) {
-		t.Fatalf("linked = %v, %v", s.Linked, err)
-	}
 	if _, err := a.BanPlayer("s1", Actor{User: "owner"}, in); err != nil {
 		t.Fatalf("owner can ban any ID: %v", err)
+	}
+	// In the sync the owner's ban reaches the mod's account by any ID, but never the owner's own.
+	sy, err := a.BuildSync(server(t, a, "s1"), time.Now())
+	if err != nil || len(sy.Bans) != 1 || !slices.Contains(sy.Bans[0].Exempt, accOwner) || slices.Contains(sy.Bans[0].Exempt, accMod) {
+		t.Fatalf("bans = %+v, %v", sy.Bans, err)
 	}
 	// The owner outranks the mod; anyone may act on themselves (found by name when the id isn't given).
 	if err := a.KickPlayer("s1", Actor{User: "owner"}, accMod, "x"); err != nil {

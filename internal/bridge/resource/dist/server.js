@@ -511,6 +511,13 @@ var DEFAULT_TEXTS = {
 var current = null;
 var s = (v, max = 256) => typeof v === "string" ? v.slice(0, max) : "";
 var MENU_KEY_RE = /^F([1-9]|1[0-2])$/i;
+function ids(v) {
+  const out = /* @__PURE__ */ new Set();
+  if (Array.isArray(v)) {
+    for (const id of v) if (typeof id === "string" && ACCOUNT_RE.test(id.toLowerCase())) out.add(id.toLowerCase());
+  }
+  return out;
+}
 function parseSync(raw) {
   if (!raw || typeof raw !== "object") return null;
   const r = raw;
@@ -532,7 +539,8 @@ function parseSync(raw) {
         discordId: s(b.discordId, 128),
         hardwareId: s(b.hardwareId, 256),
         reason: s(b.reason, 300),
-        until: s(b.until, 64)
+        until: s(b.until, 64),
+        exempt: ids(b.exempt)
       });
     }
   const admins = /* @__PURE__ */ new Map();
@@ -548,11 +556,6 @@ function parseSync(raw) {
       }
       if (perms.length) admins.set(accountId, { accountId, user: s(a.user, 64), perms, protected: prot });
     }
-  const linked = /* @__PURE__ */ new Set();
-  if (Array.isArray(r.linked)) {
-    for (const id of r.linked) if (typeof id === "string" && ACCOUNT_RE.test(id.toLowerCase())) linked.add(id.toLowerCase());
-  }
-  for (const id of admins.keys()) linked.add(id);
   const texts = { ...DEFAULT_TEXTS };
   if (r.texts && typeof r.texts === "object") {
     for (const [k, v] of Object.entries(r.texts)) if (typeof v === "string" && v) texts[k] = v.slice(0, 400);
@@ -565,7 +568,6 @@ function parseSync(raw) {
     whitelist,
     bans,
     admins,
-    linked,
     texts
   };
 }
@@ -611,15 +613,16 @@ function activeBan(b, now = Date.now()) {
   const t = Date.parse(b.until);
   return !Number.isFinite(t) || t > now;
 }
-function matchBan(ids) {
+function matchBan(ids2) {
   if (!current) return null;
-  const linked = current.linked.has(ids.accountId.trim().toLowerCase());
-  const kinds = linked ? ["accountId"] : ["accountId", "steamId", "discordId", "hardwareId"];
+  const account = ids2.accountId.trim().toLowerCase();
+  const all = ["accountId", "steamId", "discordId", "hardwareId"];
   let found = null;
   for (const b of current.bans) {
     if (!activeBan(b)) continue;
+    const kinds = b.exempt.has(account) ? ["accountId"] : all;
     for (const kind of kinds) {
-      const mine = ids[kind];
+      const mine = ids2[kind];
       const theirs = b[kind];
       if (!usable(mine) || !usable(theirs)) continue;
       if (mine.trim().toLowerCase() !== theirs.trim().toLowerCase()) continue;
@@ -811,8 +814,8 @@ function playerRows(viewer = "") {
   })).sort((a, b) => a.name.localeCompare(b.name));
 }
 function reportRow(o) {
-  const ids = identsOf(o.p);
-  return { accountId: o.accountId, name: o.name, discordName: ids.discordName, steamId: ids.steamId, discordId: ids.discordId, hardwareId: ids.hardwareId };
+  const ids2 = identsOf(o.p);
+  return { accountId: o.accountId, name: o.name, discordName: ids2.discordName, steamId: ids2.steamId, discordId: ids2.discordId, hardwareId: ids2.hardwareId };
 }
 function mePayload(o) {
   const a = admin(o.accountId);

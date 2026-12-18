@@ -10,6 +10,7 @@ export interface SyncBan {
   hardwareId: string
   reason: string
   until: string // '' = permanent
+  exempt: Set<string> // game accounts this ban only reaches by accountId
 }
 export interface Admin {
   accountId: string
@@ -39,8 +40,6 @@ export interface Sync {
   whitelist: Set<string>
   bans: SyncBan[]
   admins: Map<string, Admin>
-  // every panel user's game account: only a ban on their own accountId turns them away
-  linked: Set<string>
   texts: Record<string, string>
 }
 
@@ -48,6 +47,12 @@ export let current: Sync | null = null
 
 const s = (v: unknown, max = 256) => (typeof v === 'string' ? v.slice(0, max) : '')
 const MENU_KEY_RE = /^F([1-9]|1[0-2])$/i
+
+function ids(v: unknown): Set<string> {
+  const out = new Set<string>()
+  if (Array.isArray(v)) for (const id of v) if (typeof id === 'string' && ACCOUNT_RE.test(id.toLowerCase())) out.add(id.toLowerCase())
+  return out
+}
 
 export function parseSync(raw: unknown): Sync | null {
   if (!raw || typeof raw !== 'object') return null
@@ -69,6 +74,7 @@ export function parseSync(raw: unknown): Sync | null {
         hardwareId: s(b.hardwareId, 256),
         reason: s(b.reason, 300),
         until: s(b.until, 64),
+        exempt: ids(b.exempt),
       })
     }
   const admins = new Map<string, Admin>()
@@ -82,9 +88,6 @@ export function parseSync(raw: unknown): Sync | null {
       if (Array.isArray(a.protected)) for (const id of a.protected) if (typeof id === 'string' && ACCOUNT_RE.test(id.toLowerCase())) prot.add(id.toLowerCase())
       if (perms.length) admins.set(accountId, { accountId, user: s(a.user, 64), perms, protected: prot })
     }
-  const linked = new Set<string>()
-  if (Array.isArray(r.linked)) for (const id of r.linked) if (typeof id === 'string' && ACCOUNT_RE.test(id.toLowerCase())) linked.add(id.toLowerCase())
-  for (const id of admins.keys()) linked.add(id)
   const texts: Record<string, string> = { ...DEFAULT_TEXTS }
   if (r.texts && typeof r.texts === 'object')
     for (const [k, v] of Object.entries(r.texts as Record<string, unknown>)) if (typeof v === 'string' && v) texts[k] = v.slice(0, 400)
@@ -96,7 +99,6 @@ export function parseSync(raw: unknown): Sync | null {
     whitelist,
     bans,
     admins,
-    linked,
     texts,
   }
 }
@@ -161,13 +163,14 @@ export type MatchedBy = 'accountId' | 'steamId' | 'discordId' | 'hardwareId'
 
 export function matchBan(ids: { accountId: string; steamId: string; discordId: string; hardwareId: string }): { ban: SyncBan; by: MatchedBy } | null {
   if (!current) return null
-  // A panel user's game account is only turned away by a ban on their own accountId: anyone can report someone else's
-  // Steam, Discord or hardware ID, so those must never lock a panel user out of the game.
-  const linked = current.linked.has(ids.accountId.trim().toLowerCase())
-  const kinds: MatchedBy[] = linked ? ['accountId'] : ['accountId', 'steamId', 'discordId', 'hardwareId']
+  const account = ids.accountId.trim().toLowerCase()
+  const all: MatchedBy[] = ['accountId', 'steamId', 'discordId', 'hardwareId']
   let found: { ban: SyncBan; by: MatchedBy } | null = null
   for (const b of current.bans) {
     if (!activeBan(b)) continue
+    // A panel user the ban's author doesn't outrank is only reached by accountId: anyone can report someone else's
+    // Steam, Discord or hardware ID, so those must not lock such a user out.
+    const kinds: MatchedBy[] = b.exempt.has(account) ? ['accountId'] : all
     for (const kind of kinds) {
       const mine = ids[kind]
       const theirs = b[kind]
