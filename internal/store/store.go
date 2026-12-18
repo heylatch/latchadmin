@@ -32,6 +32,12 @@ type User struct {
 	// TOTPLastStep is the time step of the last code used to sign in; it can't be used again.
 	TOTPLastStep int64     `json:"totpLastStep,omitempty"`
 	CreatedAt    time.Time `json:"createdAt"`
+	// GameAccountID is the game account (Arcane MP accountId, 32 lower-case hex characters) linked to this user with
+	// a link code: in game it gets the in-game rights of this user's permissions. One account belongs to at most one
+	// user. GameName is the player name it had when linked.
+	GameAccountID string    `json:"gameAccountId,omitempty"`
+	GameName      string    `json:"gameName,omitempty"`
+	GameLinkedAt  time.Time `json:"gameLinkedAt,omitzero"`
 }
 
 type Session struct {
@@ -86,11 +92,14 @@ type Server struct {
 	// EmptyWait is how many hours anything waits for this server to empty (0 = DefaultEmptyWait): daily restarts
 	// with RestartWhenEmpty, and game and script updates set to apply when it's empty.
 	EmptyWait int `json:"emptyWait,omitempty"`
-	// In-game notices (the latchadmin bridge resource). NoticesOff turns them off; RestartWarnings are minutes
-	// before a scheduled restart (nil = 10, 5 and 1); NoticeLang is the language of the panel's own notice texts.
+	// The latchadmin resource (in-game notices, admin menu, whitelist and bans). NoticesOff turns the whole
+	// resource off (the name is kept from when it only showed notices); RestartWarnings are minutes before a
+	// scheduled restart (nil = 10, 5 and 1); NoticeLang is the language of the panel's own in-game texts; MenuKey
+	// opens the admin menu (F1 to F12, empty = DefaultMenuKey).
 	NoticesOff      bool   `json:"noticesOff,omitempty"`
 	RestartWarnings []int  `json:"restartWarnings"`
 	NoticeLang      string `json:"noticeLang,omitempty"`
+	MenuKey         string `json:"menuKey,omitempty"`
 	// BridgeKey (sealed) lets the bridge resource ask the panel for notices. Never sent to the browser.
 	BridgeKey string `json:"bridgeKey,omitempty"`
 	// WasRunning is set while the server runs, so a panel restart (e.g. a self-update) brings it back.
@@ -477,6 +486,18 @@ func (s *Store) write(b []byte) error {
 }
 
 // Server returns a copy of a server by id.
+// HasServer reports whether a server exists.
+func (s *Store) HasServer(id string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, sv := range s.st.Servers {
+		if sv.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Store) Server(id string) (Server, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -515,6 +536,27 @@ func (sv Server) CrashLimits() (int, int) {
 		m = DefaultCrashWindow
 	}
 	return n, m
+}
+
+// DefaultMenuKey opens the in-game admin menu when a server has no key set.
+const DefaultMenuKey = "F10"
+
+// ValidMenuKey reports whether k is a key the admin menu can use: F1 to F12.
+func ValidMenuKey(k string) bool {
+	for i := 1; i <= 12; i++ {
+		if k == fmt.Sprintf("F%d", i) {
+			return true
+		}
+	}
+	return false
+}
+
+// Menu is the key that opens the in-game admin menu, with the default filled in.
+func (sv Server) Menu() string {
+	if !ValidMenuKey(sv.MenuKey) {
+		return DefaultMenuKey
+	}
+	return sv.MenuKey
 }
 
 // DefaultEmptyWait is how many hours work waits for a server to empty when the server has no setting.
@@ -620,6 +662,26 @@ func splitLines(b []byte) [][]byte {
 }
 
 // CanServer reports whether a user may see and act on a server.
+// Outranks reports whether u holds every permission and all the server access of t, so u may change t (reset their
+// password, unlink their game account) or act on t's game account (kick, warn, ban, freeze …). Two users with the
+// same rights outrank each other.
+func (u User) Outranks(t User) bool {
+	for _, p := range t.Permissions {
+		if !perms.Has(u.Permissions, p) {
+			return false
+		}
+	}
+	if t.AllServers || perms.Has(t.Permissions, perms.All) {
+		return u.AllServers || perms.Has(u.Permissions, perms.All)
+	}
+	for _, id := range t.Servers {
+		if !u.CanServer(id) {
+			return false
+		}
+	}
+	return true
+}
+
 func (u User) CanServer(id string) bool {
 	if u.AllServers || perms.Has(u.Permissions, perms.All) {
 		return true

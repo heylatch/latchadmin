@@ -17,10 +17,32 @@ var Groups = []Group{
 	{ID: "config", Perms: []string{"config.view", "config.edit"}},
 	{ID: "updates", Perms: []string{"updates.game", "updates.scripts"}},
 	{ID: "panel", Perms: []string{"panel.users", "panel.settings", "panel.update", "panel.latch", "panel.activity"}},
+	// players: the Players tab and the same actions from the in-game menu (players.kick covers warnings too).
+	{ID: "players", Perms: []string{"players.view", "players.whitelist", "players.kick", "players.ban"}},
+	// ingame: the admin menu's own powers. ingame.self is noclip, godmode, invisible, heal/revive self and teleport to
+	// the waypoint; ingame.players works on others (go to, bring, heal, revive, freeze); ingame.world is weather and
+	// time.
+	{ID: "ingame", Perms: []string{"ingame.self", "ingame.players", "ingame.world"}},
+}
+
+// InGame are the permissions that matter inside the game, in a fixed order. In-game announcements use console.write,
+// like the panel's announce button.
+var InGame = []string{"players.view", "players.whitelist", "players.kick", "players.ban", "ingame.self", "ingame.players", "ingame.world", "console.write"}
+
+// InGameOf returns the in-game permissions a set holds, expanded through "all" and implied permissions, in the order
+// of InGame. It is empty, never nil, when there are none.
+func InGameOf(set []string) []string {
+	out := []string{}
+	for _, p := range InGame {
+		if Has(set, p) {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // implied: having the key also grants the value.
-var implied = map[string]string{"console.write": "console.view", "config.edit": "config.view"}
+var implied = map[string]string{"console.write": "console.view", "config.edit": "config.view", "ingame.players": "ingame.self"}
 
 // Valid reports whether p is a known permission.
 func Valid(p string) bool {
