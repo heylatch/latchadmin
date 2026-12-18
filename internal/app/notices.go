@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"crypto/rand"
-	"crypto/subtle"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -18,9 +17,9 @@ import (
 	"github.com/heylatch/latchadmin/internal/supervisor"
 )
 
-// In-game notices: announcements and restart warnings shown on players' screens through the latchadmin bridge
-// resource. The bridge asks for them over a loopback-only address (BridgeURL) with its server's own key; nothing
-// outside this machine can reach that address.
+// In-game notices: announcements and restart warnings shown on players' screens through the latchadmin resource
+// (which also brings the admin menu, whitelist and bans, see ingame.go). The resource asks for them over a
+// loopback-only address (BridgeURL) with its server's own key; nothing outside this machine can reach that address.
 
 // DefaultRestartWarnings are the minutes before a scheduled restart when players are warned.
 var DefaultRestartWarnings = []int{10, 5, 1}
@@ -123,38 +122,20 @@ func (a *App) NoticesConnected(id string) bool {
 	return time.Since(a.notices.seen[id]) < 45*time.Second
 }
 
-// ErrNoticesOff answers a bridge whose server had notices turned off while it ran: it stops asking until the
-// server's next start (which removes it).
-var ErrNoticesOff = errors.New("in-game notices are off for this server")
+// ErrNoticesOff answers a bridge whose server had the latchadmin resource turned off while it ran: it stops asking
+// until the server's next start (which removes it).
+var ErrNoticesOff = errors.New("the latchadmin resource is off for this server")
 
-// BridgePoll answers the bridge resource: it waits up to 25 seconds for notices for the server whose key this is.
+// BridgePoll answers a v1 bridge resource (notices only): it waits up to 25 seconds for notices for the server whose
+// key this is.
 func (a *App) BridgePoll(ctx context.Context, key string) ([]bridge.Notice, error) {
-	id, off := "", false
-	for _, sv := range a.Store.Servers() {
-		if sv.BridgeKey == "" {
-			continue
-		}
-		if want := secret.MustOpen(sv.BridgeKey); want != "" && subtle.ConstantTimeCompare([]byte(want), []byte(key)) == 1 {
-			id, off = sv.ID, sv.NoticesOff
-		}
+	sv, err := a.bridgeServer(key)
+	if err != nil {
+		return nil, err
 	}
-	if id == "" {
-		return nil, errors.New("unknown key")
-	}
-	if off {
-		a.notices.setArmed(id, false) // the bridge stops asking: turning notices on again needs a restart
-		return nil, ErrNoticesOff
-	}
-	mark := func() {
-		a.notices.mu.Lock()
-		if a.notices.seen == nil {
-			a.notices.seen = map[string]time.Time{}
-		}
-		a.notices.seen[id] = time.Now()
-		a.notices.mu.Unlock()
-	}
-	mark()
-	defer mark()
+	id := sv.ID
+	a.markSeen(id)
+	defer a.markSeen(id)
 	if n := a.notices.take(id); len(n) > 0 {
 		return n, nil
 	}
@@ -168,6 +149,10 @@ func (a *App) BridgePoll(ctx context.Context, key string) ([]bridge.Notice, erro
 	case <-timer.C:
 	case <-ctx.Done():
 		return nil, ctx.Err()
+	}
+	// turned off while waiting: what's queued stays queued
+	if cur, ok := a.Store.Server(id); !ok || cur.NoticesOff {
+		return nil, ErrNoticesOff
 	}
 	return a.notices.take(id), nil
 }
@@ -183,22 +168,26 @@ func (a *App) prepareBridge(sv store.Server) []string {
 		}
 		return nil
 	}
-	key := secret.MustOpen(sv.BridgeKey)
-	if key == "" {
-		b := make([]byte, 32)
-		_, _ = rand.Read(b)
-		key = hex.EncodeToString(b)
-		sealed, err := secret.Seal(key)
-		if err != nil {
-			return nil
-		}
-		_ = a.Store.UpdateServer(sv.ID, func(x *store.Server) error { x.BridgeKey = sealed; return nil })
+	// A new key every start: a key read from an earlier run (by another resource in that process, or from a crash
+	// dump) is worth nothing once the server restarts.
+	b := make([]byte, 32)
+	_, _ = rand.Read(b)
+	key := hex.EncodeToString(b)
+	sealed, err := secret.Seal(key)
+	if err != nil {
+		p.Panelf("In-game features are off (notices, admin menu, whitelist and bans): the bridge key can't be sealed: %v", err)
+		return nil
 	}
+	if err := a.Store.UpdateServer(sv.ID, func(x *store.Server) error { x.BridgeKey = sealed; return nil }); err != nil {
+		p.Panelf("In-game features are off (notices, admin menu, whitelist and bans): the bridge key can't be saved: %v", err)
+		return nil
+	}
+	a.game.starting(sv.ID)
 	if changed, err := bridge.Install(sv.Dir); err != nil {
-		p.Panelf("In-game notices are off: %v", err)
+		p.Panelf("In-game features are off (notices, admin menu, whitelist and bans): %v", err)
 		return nil
 	} else if changed {
-		p.Panelf("Installed the latchadmin resource %s (in-game announcements and restart warnings)", bridge.Version())
+		p.Panelf("Installed the latchadmin resource %s (in-game notices, admin menu, whitelist and bans)", bridge.Version())
 	}
 	a.notices.setArmed(sv.ID, true)
 	return []string{"LATCHADMIN_BRIDGE_URL=" + a.BridgeURL, "LATCHADMIN_BRIDGE_TOKEN=" + key}
@@ -212,14 +201,14 @@ func (a *App) Announce(id, title, text, author string) (bool, error) {
 		return false, store.ErrNotFound
 	}
 	if sv.NoticesOff {
-		return false, errors.New("in-game notices are turned off for this server (Settings)")
+		return false, errors.New("the latchadmin resource is off for this server; turn it on in Settings")
 	}
 	if a.Proc(id).Status().State != supervisor.Running {
 		return false, errors.New("the server isn't running")
 	}
 	if !a.notices.isArmed(id) {
-		// Started with notices off (or they were turned off while it ran): nothing in the game would show it.
-		return false, errors.New("in-game notices start with the server's next start; restart it to use them")
+		// Started with the resource off (or it was turned off while it ran): nothing in the game would show it.
+		return false, errors.New("the latchadmin resource starts with the server's next start; restart the server to use in-game features")
 	}
 	title, text = clean(title, 80), clean(text, 400)
 	if title == "" && text == "" {

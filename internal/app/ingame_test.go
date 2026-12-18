@@ -1,0 +1,425 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/heylatch/latchadmin/internal/bridge"
+	"github.com/heylatch/latchadmin/internal/perms"
+	"github.com/heylatch/latchadmin/internal/players"
+	"github.com/heylatch/latchadmin/internal/secret"
+	"github.com/heylatch/latchadmin/internal/store"
+)
+
+const (
+	accOwner  = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	accMod    = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	accOther  = "cccccccccccccccccccccccccccccccc"
+	accViewer = "dddddddddddddddddddddddddddddddd"
+	accPlayer = "0123456789abcdef0123456789abcdef"
+)
+
+var testKey = strings.Repeat("k1", 32)
+
+// gameApp is a panel with one server (s1, key testKey) and users linked to game accounts: an owner, a moderator on
+// s1, a moderator on another server, a console viewer and an unlinked owner.
+func gameApp(t *testing.T) *App {
+	t.Helper()
+	a, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := secret.Seal(testKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = a.Store.Update(func(st *store.State) error {
+		st.Servers = append(st.Servers, store.Server{ID: "s1", Name: "Main", Game: "arcane-mp", Dir: t.TempDir(), BridgeKey: sealed},
+			store.Server{ID: "s2", Name: "Other", Game: "arcane-mp", Dir: t.TempDir()})
+		st.Users = append(st.Users,
+			store.User{ID: "u1", Username: "owner", Permissions: []string{perms.All}, AllServers: true, GameAccountID: accOwner},
+			store.User{ID: "u2", Username: "mod", Permissions: []string{"players.kick", "server.control"}, Servers: []string{"s1"}, GameAccountID: accMod},
+			store.User{ID: "u3", Username: "other", Permissions: []string{"players.ban"}, Servers: []string{"s2"}, GameAccountID: accOther},
+			store.User{ID: "u4", Username: "viewer", Permissions: []string{"console.view"}, AllServers: true, GameAccountID: accViewer},
+			store.User{ID: "u5", Username: "unlinked", Permissions: []string{perms.All}, AllServers: true},
+		)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+func server(t *testing.T, a *App, id string) store.Server {
+	t.Helper()
+	sv, ok := a.Store.Server(id)
+	if !ok {
+		t.Fatal("no server", id)
+	}
+	return sv
+}
+
+func report(t *testing.T, a *App, events ...string) {
+	t.Helper()
+	var raw []json.RawMessage
+	for _, e := range events {
+		raw = append(raw, json.RawMessage(e))
+	}
+	if err := a.BridgeReport(testKey, raw); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBuildSync(t *testing.T) {
+	a := gameApp(t)
+	now := time.Now()
+	s, err := a.BuildSync(server(t, a, "s1"), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Only linked users with in-game rights on this server, sorted by account.
+	if len(s.Admins) != 2 || s.Admins[0].AccountID != accOwner || s.Admins[1].AccountID != accMod {
+		t.Fatalf("admins = %+v", s.Admins)
+	}
+	if !slices.Equal(s.Admins[0].Perms, perms.InGame) || !slices.Equal(s.Admins[1].Perms, []string{"players.kick"}) {
+		t.Fatalf("perms = %v / %v", s.Admins[0].Perms, s.Admins[1].Perms)
+	}
+	if s.MenuKey != "F10" || s.Texts["warnAck"] != "I understand" || s.Whitelist.On || len(s.Whitelist.IDs) != 0 || len(s.Bans) != 0 {
+		t.Fatalf("sync = %+v", s)
+	}
+	again, _ := a.BuildSync(server(t, a, "s1"), now)
+	if again.Rev != s.Rev || s.Rev == "" {
+		t.Fatalf("rev not stable: %q %q", s.Rev, again.Rev)
+	}
+
+	prev := s.Rev
+	step := func(name string, change func(), at time.Time) Sync {
+		t.Helper()
+		change()
+		x, err := a.BuildSync(server(t, a, "s1"), at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if x.Rev == prev {
+			t.Fatalf("%s: rev didn't change", name)
+		}
+		prev = x.Rev
+		return x
+	}
+	panel := Actor{User: "owner", Source: players.SourcePanel}
+	x := step("whitelist", func() {
+		if _, err := a.WhitelistAdd("s1", panel, accPlayer, "Ann", ""); err != nil {
+			t.Fatal(err)
+		}
+	}, now)
+	if !slices.Equal(x.Whitelist.IDs, []string{accPlayer}) {
+		t.Fatalf("whitelist ids = %v", x.Whitelist.IDs)
+	}
+	x = step("menu key + language", func() {
+		_ = a.Store.UpdateServer("s1", func(sv *store.Server) error { sv.MenuKey, sv.NoticeLang = "F7", "tr"; return nil })
+	}, now)
+	if x.MenuKey != "F7" || x.Texts["warnAck"] != "Anladım" {
+		t.Fatalf("sync = %+v", x)
+	}
+	step("perms", func() {
+		_ = a.Store.Update(func(st *store.State) error { st.Users[1].Permissions = []string{"ingame.players"}; return nil })
+	}, now)
+	x = step("ban", func() {
+		_, err := a.BanPlayer("s1", panel, BanInput{AccountID: accPlayer, Reason: "cheating", Hours: 1, Idents: []players.IdentRef{{Kind: "steamId", Value: "7656119"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}, now)
+	if len(x.Bans) != 1 || x.Bans[0].Until == "" || x.Bans[0].SteamID != "7656119" || x.Bans[0].AccountID != accPlayer {
+		t.Fatalf("bans = %+v", x.Bans)
+	}
+	// The ban runs out: it leaves the sync and the rev changes.
+	x = step("ban expired", func() {}, now.Add(2*time.Hour))
+	if len(x.Bans) != 0 {
+		t.Fatalf("expired ban in sync: %+v", x.Bans)
+	}
+	// Unlinking drops the admin.
+	x = step("unlink", func() {
+		if _, err := a.UnlinkGame("u2"); err != nil {
+			t.Fatal(err)
+		}
+	}, now.Add(2*time.Hour))
+	if len(x.Admins) != 1 {
+		t.Fatalf("admins after unlink = %+v", x.Admins)
+	}
+}
+
+func TestReportEvents(t *testing.T) {
+	a := gameApp(t)
+	report(t, a,
+		`{"type":"hello","game":"arcane-mp","version":"2.0.0","caps":{"kick":true,"noclip":false,"bad key!":true}}`,
+		`{"type":"join","accountId":"`+strings.ToUpper(accPlayer)+`","name":"Ann","discordName":"ann#1","steamId":"765","hardwareId":"0"}`,
+		`{"type":"join","accountId":"short","name":"Nope"}`,
+		`{"type":"rejected","accountId":"`+accOther+`","name":"Cid","why":"whitelist"}`,
+		`{"type":"rejected","accountId":"`+accViewer+`","name":"Dan","why":"ban","banId":"b1","matchedBy":"hardwareId"}`,
+		`{"type":"action","actor":{"accountId":"`+accMod+`","name":"ModInGame"},"action":"noclip.on"}`,
+		`{"type":"action","actor":{"accountId":"`+accOther+`","name":"Faker"},"action":"godmode.on"}`,
+		`{"type":"action","actor":{"accountId":"`+accMod+`","name":"x"},"action":"format.c"}`,
+	)
+	info := a.GameInfoOf("s1")
+	if info.Game != "arcane-mp" || !info.Caps["kick"] || info.Caps["noclip"] || len(info.Caps) != 2 {
+		t.Fatalf("info = %+v", info)
+	}
+	online := a.Online("s1")
+	if len(online) != 1 || online[0].AccountID != accPlayer || online[0].SteamID != "765" || online[0].HardwareID != "" {
+		t.Fatalf("online = %+v", online)
+	}
+	_ = a.Players.Read("s1", func(b *players.Book) {
+		if s, ok := b.SeenCopy(accPlayer); !ok || s.Sessions != 1 || s.DiscordName != "ann#1" {
+			t.Fatalf("seen = %+v", s)
+		}
+		if r, ok := b.Request(accOther); !ok || r.Name != "Cid" {
+			t.Fatalf("request = %+v", r)
+		}
+	})
+	log := a.Players.LogTail("s1", players.LogQuery{})
+	actions := []string{}
+	for _, e := range log {
+		actions = append(actions, e.Action)
+		switch {
+		case e.Action == "noclip.on" && (e.Actor != "mod" || e.Unverified):
+			t.Errorf("admin action logged as %+v", e)
+		case e.Action == "godmode.on" && (!e.Unverified || e.Actor != "Faker"):
+			t.Errorf("unverified action logged as %+v", e)
+		case e.Action == "ban.evade" && !strings.Contains(e.Detail, "hardwareId"):
+			t.Errorf("evade detail %q", e.Detail)
+		}
+	}
+	if strings.Join(actions, ",") != "godmode.on,noclip.on,ban.evade,rejected,join" {
+		t.Fatalf("log = %v", actions)
+	}
+
+	// A snapshot replaces the list; then the server stops and the time is counted.
+	report(t, a, `{"type":"players","players":[{"accountId":"`+accPlayer+`","name":"Ann"},{"accountId":"`+accMod+`","name":"Mod"}]}`)
+	if a.OnlineCount("s1") != 2 {
+		t.Fatalf("online after snapshot = %d", a.OnlineCount("s1"))
+	}
+	report(t, a, `{"type":"leave","accountId":"`+accMod+`","name":"Mod"}`)
+	if a.OnlineCount("s1") != 1 {
+		t.Fatal("leave ignored")
+	}
+	a.gameStopped("s1")
+	if a.OnlineCount("s1") != 0 || a.GameInfoOf("s1").Caps != nil {
+		t.Fatal("stop didn't clear the in-game state")
+	}
+	// A report that arrives after the stop doesn't bring the list back.
+	report(t, a, `{"type":"hello","game":"arcane-mp","caps":{"kick":true}}`, `{"type":"players","players":[{"accountId":"`+accPlayer+`","name":"Ann"}]}`, `{"type":"join","accountId":"`+accMod+`","name":"Mod"}`)
+	if a.OnlineCount("s1") != 0 || a.GameInfoOf("s1").Caps != nil {
+		t.Fatal("a late report re-created the online list")
+	}
+	a.game.starting("s1") // the next start
+
+	// A warning given while away is delivered at the next join; acknowledging it marks it seen.
+	w, err := a.WarnPlayer("s1", Actor{User: "owner", Source: players.SourcePanel}, accPlayer, "no rdm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(a.game.takeCommands("s1")) != 0 {
+		t.Fatal("warning queued for an offline player")
+	}
+	report(t, a, `{"type":"join","accountId":"`+accPlayer+`","name":"Ann"}`)
+	cmds := a.game.takeCommands("s1")
+	if len(cmds) != 1 || cmds[0].Type != "warn" || cmds[0].WarnID != w.ID || cmds[0].By != "owner" {
+		t.Fatalf("commands = %+v", cmds)
+	}
+	report(t, a, `{"type":"warnSeen","warnId":"`+w.ID+`","accountId":"`+accPlayer+`"}`)
+	_ = a.Players.Read("s1", func(b *players.Book) {
+		if len(b.Unseen(accPlayer)) != 0 {
+			t.Fatal("warning not marked seen")
+		}
+	})
+}
+
+func TestPollV2(t *testing.T) {
+	a := gameApp(t)
+	pollWait, pollCheck = 400*time.Millisecond, 50*time.Millisecond
+	defer func() { pollWait, pollCheck = 25*time.Second, 3*time.Second }()
+	ctx := context.Background()
+
+	// An unknown rev gets the sync at once.
+	start := time.Now()
+	res, err := a.BridgePollV2(ctx, testKey, "")
+	if err != nil || res.Sync == nil || time.Since(start) > 200*time.Millisecond {
+		t.Fatalf("first poll: %+v %v", res, err)
+	}
+	rev := res.Sync.Rev
+
+	// Up to date and nothing waiting: held until the deadline, then empty.
+	start = time.Now()
+	res, err = a.BridgePollV2(ctx, testKey, rev)
+	if err != nil || res.Sync != nil || len(res.Commands) != 0 || time.Since(start) < 350*time.Millisecond {
+		t.Fatalf("idle poll: %+v %v after %v", res, err, time.Since(start))
+	}
+
+	// A kick wakes a waiting poll.
+	report(t, a, `{"type":"join","accountId":"`+accPlayer+`","name":"Ann"}`)
+	go func() {
+		time.Sleep(30 * time.Millisecond)
+		_ = a.KickPlayer("s1", Actor{User: "owner", Source: players.SourcePanel}, accPlayer, "afk")
+	}()
+	start = time.Now()
+	res, err = a.BridgePollV2(ctx, testKey, rev)
+	if err != nil || len(res.Commands) != 1 || res.Commands[0].Reason != "Kicked: afk" || time.Since(start) > 300*time.Millisecond {
+		t.Fatalf("kick poll: %+v %v", res, err)
+	}
+
+	// A change nobody announced (a user's rights) is found by the periodic check.
+	go func() {
+		time.Sleep(30 * time.Millisecond)
+		_ = a.Store.Update(func(st *store.State) error { st.Users[1].Permissions = []string{"players.ban"}; return nil })
+	}()
+	res, err = a.BridgePollV2(ctx, testKey, rev)
+	if err != nil || res.Sync == nil || res.Sync.Rev == rev {
+		t.Fatalf("rights poll: %+v %v", res, err)
+	}
+
+	// Bad key; resource turned off.
+	if _, err := a.BridgePollV2(ctx, strings.Repeat("x", 64), ""); err != ErrUnknownKey {
+		t.Fatalf("bad key: %v", err)
+	}
+	// Turned off with a command and a notice waiting: refused, and both stay queued for when it's on again.
+	a.game.pushCommand("s1", Command{ID: "c9", Type: "kick", AccountID: accPlayer, Reason: "x"})
+	a.notices.push("s1", bridge.Notice{ID: "n9", Kind: "announce"})
+	_ = a.Store.UpdateServer("s1", func(sv *store.Server) error { sv.NoticesOff = true; return nil })
+	if _, err := a.BridgePollV2(ctx, testKey, ""); err != ErrNoticesOff {
+		t.Fatalf("off: %v", err)
+	}
+	_ = a.Store.UpdateServer("s1", func(sv *store.Server) error { sv.NoticesOff = false; return nil })
+	res, err = a.BridgePollV2(ctx, testKey, "")
+	if err != nil || len(res.Commands) != 1 || res.Commands[0].ID != "c9" || len(res.Notices) != 1 || res.Notices[0].ID != "n9" {
+		t.Fatalf("queue lost while off: %+v %v", res, err)
+	}
+}
+
+func TestRankProtection(t *testing.T) {
+	a := gameApp(t)
+	report(t, a, `{"type":"join","accountId":"`+accOwner+`","name":"Owner"}`, `{"type":"join","accountId":"`+accMod+`","name":"Mod"}`)
+	modActor := Actor{User: "mod", UserID: "u2", Source: players.SourcePanel}
+	if err := a.KickPlayer("s1", modActor, accOwner, "x"); !errors.Is(err, ErrProtected) {
+		t.Fatalf("mod kicked the owner: %v", err)
+	}
+	if _, err := a.WarnPlayer("s1", modActor, accOwner, "x"); !errors.Is(err, ErrProtected) {
+		t.Fatalf("mod warned the owner: %v", err)
+	}
+	if _, err := a.BanPlayer("s1", Actor{User: "other", UserID: "u3"}, BanInput{AccountID: accOwner, Reason: "x"}); !errors.Is(err, ErrProtected) {
+		t.Fatalf("banned the owner: %v", err)
+	}
+	// The owner outranks the mod; anyone may act on themselves (found by name when the id isn't given).
+	if err := a.KickPlayer("s1", Actor{User: "owner"}, accMod, "x"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.WarnPlayer("s1", Actor{User: "mod"}, accMod, "x"); err != nil {
+		t.Fatal(err)
+	}
+	// Unknown actor and a linked target: refused.
+	if err := a.KickPlayer("s1", Actor{User: "ghost"}, accMod, "x"); !errors.Is(err, ErrProtected) {
+		t.Fatalf("unknown actor: %v", err)
+	}
+	// The sync tells the resource whom each admin can't touch.
+	s, err := a.BuildSync(server(t, a, "s1"), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Admins) != 2 || len(s.Admins[0].Protected) != 0 || !slices.Equal(s.Admins[1].Protected, []string{accOwner, accOther, accViewer}) {
+		t.Fatalf("protected = %+v", s.Admins)
+	}
+}
+
+func TestBridgeKeyChangesEveryStart(t *testing.T) {
+	a := gameApp(t)
+	t.Cleanup(a.Proc("s1").CloseLog)
+	a.BridgeURL = "http://127.0.0.1:1/bridge"
+	sv := server(t, a, "s1")
+	a.gameStopped("s1")
+	first := a.prepareBridge(sv)
+	second := a.prepareBridge(server(t, a, "s1"))
+	if len(first) != 2 || len(second) != 2 || first[1] == second[1] || !strings.HasPrefix(second[1], "LATCHADMIN_BRIDGE_TOKEN=") {
+		t.Fatalf("env = %v / %v", first, second)
+	}
+	key := strings.TrimPrefix(second[1], "LATCHADMIN_BRIDGE_TOKEN=")
+	if got := secret.MustOpen(server(t, a, "s1").BridgeKey); got != key {
+		t.Fatal("stored key isn't the one handed to the server")
+	}
+	if _, err := a.bridgeServer(strings.TrimPrefix(first[1], "LATCHADMIN_BRIDGE_TOKEN=")); err != ErrUnknownKey {
+		t.Fatalf("old key still works: %v", err)
+	}
+	// The start also lets the server report again.
+	if err := a.BridgeReport(key, []json.RawMessage{json.RawMessage(`{"type":"join","accountId":"` + accPlayer + `","name":"Ann"}`)}); err != nil || a.OnlineCount("s1") != 1 {
+		t.Fatalf("report after start: %v, %d online", err, a.OnlineCount("s1"))
+	}
+}
+
+func TestWhitelistRequestFlood(t *testing.T) {
+	a := gameApp(t)
+	t.Cleanup(a.Proc("s1").CloseLog)
+	rejected := func(acc string) string {
+		return `{"type":"rejected","accountId":"` + acc + `","name":"P","why":"whitelist"}`
+	}
+	// The same player again and again: one request, tries counted.
+	for range 5 {
+		report(t, a, rejected(accPlayer))
+	}
+	_ = a.Players.Read("s1", func(b *players.Book) {
+		if r, ok := b.Request(accPlayer); !ok || r.Tries != 5 || len(b.Requests) != 1 {
+			t.Fatalf("requests = %+v", b.Requests)
+		}
+	})
+	// Many new accounts in a minute: capped.
+	for i := range 25 {
+		report(t, a, rejected(fmt.Sprintf("%032x", i+1)))
+	}
+	_ = a.Players.Read("s1", func(b *players.Book) {
+		if len(b.Requests) != newRequestsPerMin {
+			t.Fatalf("%d requests kept", len(b.Requests))
+		}
+	})
+}
+
+func TestBanTakesOnlyPickedIdents(t *testing.T) {
+	a := gameApp(t)
+	report(t, a, `{"type":"join","accountId":"`+accPlayer+`","name":"Ann","discordId":"42","hardwareId":"HW1"}`)
+	// Nothing is filled in from what the game reported: only the identifiers picked are banned.
+	b, err := a.BanPlayer("s1", Actor{User: "owner", Source: players.SourcePanel}, BanInput{AccountID: accPlayer, Reason: "cheats"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.Name != "Ann" || b.IDs != (players.IDs{}) || !b.Until.IsZero() {
+		t.Fatalf("ban = %+v", b)
+	}
+	cmds := a.game.takeCommands("s1")
+	if len(cmds) != 1 || cmds[0].Type != "kick" || cmds[0].Reason != "You're banned from this server: cheats" {
+		t.Fatalf("commands = %+v", cmds)
+	}
+	// A value the panel never saw is fine; it only has to be usable.
+	b, err = a.BanPlayer("s1", Actor{User: "owner"}, BanInput{AccountID: accPlayer, Reason: "x", Idents: []players.IdentRef{{Kind: "hardwareId", Value: "HW1"}, {Kind: "steamId", Value: "7656"}}})
+	if err != nil || b.HardwareID != "HW1" || b.SteamID != "7656" || b.DiscordID != "" {
+		t.Fatalf("picked ban = %+v %v", b, err)
+	}
+	for _, in := range []BanInput{
+		{AccountID: "nope", Reason: "x"},
+		{AccountID: accPlayer, Reason: ""},
+		{AccountID: accPlayer, Reason: strings.Repeat("r", 201)},
+		{AccountID: accPlayer, Reason: "x", Hours: 9000},
+		{AccountID: accPlayer, Reason: "x", Idents: []players.IdentRef{{Kind: "steamId", Value: "has space"}}},
+		{AccountID: accPlayer, Reason: "x", Idents: []players.IdentRef{{Kind: "steamId", Value: "0"}}},
+		{AccountID: accPlayer, Reason: "x", Idents: []players.IdentRef{{Kind: "ip", Value: "1.2.3.4"}}},
+		{AccountID: accPlayer, Reason: "x", Idents: []players.IdentRef{{Kind: "steamId", Value: "1"}, {Kind: "steamId", Value: "2"}}},
+		{AccountID: accPlayer, Reason: "x", Idents: []players.IdentRef{{Kind: "steamId", Value: "1"}, {Kind: "discordId", Value: "2"}, {Kind: "hardwareId", Value: "3"}, {Kind: "steamId", Value: "1"}}},
+	} {
+		if _, err := a.BanPlayer("s1", Actor{User: "owner"}, in); !IsInput(err) {
+			t.Errorf("%+v: %v", in, err)
+		}
+	}
+}

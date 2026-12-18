@@ -1,0 +1,726 @@
+package app
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/heylatch/latchadmin/internal/perms"
+	"github.com/heylatch/latchadmin/internal/players"
+	"github.com/heylatch/latchadmin/internal/store"
+)
+
+// Player actions shared by the panel's Players tab and the in-game admin menu. Each one changes the server's player
+// book, writes the player log and the panel's audit log, and wakes the server's resource so the game sees it at once.
+
+// Actor is who does a player action: a panel user, in the panel (Source "panel") or in game through their linked
+// account (Source "game", AccountID set).
+type Actor struct {
+	User      string
+	UserID    string // the panel user's id; found by User when empty
+	AccountID string
+	Source    string
+}
+
+func (by Actor) log(e players.LogEntry) players.LogEntry {
+	e.Source, e.Actor, e.ActorID = by.Source, by.User, by.AccountID
+	if e.Source == "" {
+		e.Source = players.SourcePanel
+	}
+	return e
+}
+
+func (a *App) audit(by Actor, action, server string, detail map[string]string) {
+	if by.Source == players.SourceGame {
+		if detail == nil {
+			detail = map[string]string{}
+		}
+		detail["via"] = "game"
+	}
+	a.Store.Audit(by.User, action, server, detail)
+}
+
+// errInput is an error in what the admin entered; the message tells them what to fix.
+type errInput struct{ msg string }
+
+func (e *errInput) Error() string { return e.msg }
+
+// IsInput reports whether err is about the admin's input (shown as is, with status 400).
+func IsInput(err error) bool {
+	var e *errInput
+	return errors.As(err, &e)
+}
+
+func inputf(format string, a ...any) error { return &errInput{fmt.Sprintf(format, a...)} }
+
+// ErrProtected refuses an action on the game account of a panel user the actor doesn't outrank.
+var ErrProtected = errors.New("this player is linked to a panel user with rights you don't have, so you can't do that to them")
+
+// userOf returns the panel user acting.
+func (a *App) userOf(by Actor) (store.User, bool) {
+	var found store.User
+	ok := false
+	a.Store.Read(func(st *store.State) {
+		for _, u := range st.Users {
+			if (by.UserID != "" && u.ID == by.UserID) || (by.UserID == "" && strings.EqualFold(u.Username, by.User)) {
+				found, ok = u, true
+			}
+		}
+	})
+	return found, ok
+}
+
+// guardTarget refuses an action on a game account linked to a panel user the actor doesn't outrank (see
+// store.User.Outranks). Acting on your own account is fine.
+func (a *App) guardTarget(by Actor, accountID string) error {
+	actor, ok := a.userOf(by)
+	var target store.User
+	linked := false
+	a.Store.Read(func(st *store.State) {
+		for _, u := range st.Users {
+			if u.GameAccountID == accountID {
+				target, linked = u, true
+			}
+		}
+	})
+	if !linked || (ok && (target.ID == actor.ID || actor.Outranks(target))) {
+		return nil
+	}
+	return ErrProtected
+}
+
+func reason(s string) (string, error) {
+	r := players.Text(s, players.MaxReason+1)
+	if r == "" {
+		return "", inputf("Write a reason.")
+	}
+	if len([]rune(r)) > players.MaxReason {
+		return "", inputf("Keep the reason under %d characters.", players.MaxReason)
+	}
+	return r, nil
+}
+
+func account(s string) (string, error) {
+	id, ok := players.AccountID(s)
+	if !ok {
+		return "", inputf("That isn't an account id: it has 32 characters, 0-9 and a-f.")
+	}
+	return id, nil
+}
+
+func (a *App) serverName(id string) (store.Server, error) {
+	sv, ok := a.Store.Server(id)
+	if !ok {
+		return sv, store.ErrNotFound
+	}
+	return sv, nil
+}
+
+// nameOf returns the best known name of an account on a server.
+func (a *App) nameOf(id, accountID string) string {
+	if p, ok := a.OnlinePlayerOf(id, accountID); ok && p.Name != "" {
+		return p.Name
+	}
+	name := ""
+	_ = a.Players.Read(id, func(b *players.Book) { name = b.NameOf(accountID) })
+	return name
+}
+
+// KickPlayer removes an online player from the server, showing them the reason.
+func (a *App) KickPlayer(id string, by Actor, accountID, why string) error {
+	sv, err := a.serverName(id)
+	if err != nil {
+		return err
+	}
+	if accountID, err = account(accountID); err != nil {
+		return err
+	}
+	if why, err = reason(why); err != nil {
+		return err
+	}
+	if err := a.guardTarget(by, accountID); err != nil {
+		return err
+	}
+	p, ok := a.OnlinePlayerOf(id, accountID)
+	if !ok {
+		return inputf("That player isn't online.")
+	}
+	text := fill(textsFor(sv.NoticeLang)["kicked"], map[string]string{"reason": why})
+	a.game.pushCommand(id, Command{ID: newNoticeID(), Type: "kick", AccountID: accountID, Reason: text})
+	a.nudge(id)
+	a.Players.Log(id, by.log(players.LogEntry{Action: "kick", Target: p.Name, TargetID: accountID, Detail: why}))
+	a.audit(by, "player.kick", sv.Name, map[string]string{"player": p.Name, "accountId": accountID, "reason": why})
+	return nil
+}
+
+// WarnPlayer stores a warning. An online player sees it at once, an offline one when they next join; they must
+// acknowledge it.
+func (a *App) WarnPlayer(id string, by Actor, accountID, why string) (players.Warning, error) {
+	sv, err := a.serverName(id)
+	if err != nil {
+		return players.Warning{}, err
+	}
+	if accountID, err = account(accountID); err != nil {
+		return players.Warning{}, err
+	}
+	if why, err = reason(why); err != nil {
+		return players.Warning{}, err
+	}
+	if err := a.guardTarget(by, accountID); err != nil {
+		return players.Warning{}, err
+	}
+	w := players.Warning{ID: players.NewID("w"), AccountID: accountID, Name: a.nameOf(id, accountID), Reason: why, By: by.User, At: time.Now().UTC()}
+	if err := a.Players.Update(id, func(b *players.Book) error { b.AddWarning(w); return nil }); err != nil {
+		return w, err
+	}
+	if _, online := a.OnlinePlayerOf(id, accountID); online {
+		a.game.pushCommand(id, Command{ID: newNoticeID(), Type: "warn", AccountID: accountID, WarnID: w.ID, Reason: why, By: by.User})
+		a.nudge(id)
+	}
+	a.Players.Log(id, by.log(players.LogEntry{Action: "warn", Target: w.Name, TargetID: accountID, Detail: why}))
+	a.audit(by, "player.warn", sv.Name, map[string]string{"player": w.Name, "accountId": accountID, "reason": why})
+	return w, nil
+}
+
+// BanInput is a new ban. Hours 0 bans for good. A missing name is filled from what the panel knows about the account.
+// Idents are the other identifiers the ban also covers, as the admin picked them: only those, nothing is added.
+type BanInput struct {
+	AccountID string
+	Name      string
+	Reason    string
+	Hours     int
+	Idents    []players.IdentRef
+}
+
+// MaxBanIdents is the most identifiers a ban takes besides the account (one of each kind).
+const MaxBanIdents = 3
+
+// banIdents checks the identifiers picked for a ban: a known kind, a usable value, one value per kind. The value
+// doesn't have to be one the panel has seen.
+func banIdents(refs []players.IdentRef) (players.IDs, error) {
+	var ids players.IDs
+	if len(refs) > MaxBanIdents {
+		return ids, inputf("A ban covers at most one Steam, Discord and hardware ID.")
+	}
+	for _, r := range refs {
+		kind := strings.TrimSpace(r.Kind)
+		if !players.ValidKind(kind) {
+			return ids, inputf("%q isn't a kind of identifier: use steamId, discordId or hardwareId.", players.Text(r.Kind, 20))
+		}
+		v := players.CleanIdent(r.Value)
+		if v == "" {
+			return ids, inputf("%q isn't a usable identifier: up to 128 characters without spaces, and not a placeholder like 0.", players.Text(r.Value, 40))
+		}
+		if cur := ids.Get(kind); cur != "" && cur != v {
+			return ids, inputf("Pick one value per kind of identifier.")
+		}
+		ids.Set(kind, v)
+	}
+	return ids, nil
+}
+
+// BanPlayer bans an account (and the other identifiers picked) and kicks it when it's online.
+func (a *App) BanPlayer(id string, by Actor, in BanInput) (players.Ban, error) {
+	sv, err := a.serverName(id)
+	if err != nil {
+		return players.Ban{}, err
+	}
+	acc, err := account(in.AccountID)
+	if err != nil {
+		return players.Ban{}, err
+	}
+	why, err := reason(in.Reason)
+	if err != nil {
+		return players.Ban{}, err
+	}
+	if in.Hours < 0 || in.Hours > players.MaxHours {
+		return players.Ban{}, inputf("A ban lasts 1 to %d hours, or 0 for a permanent ban.", players.MaxHours)
+	}
+	ids, err := banIdents(in.Idents)
+	if err != nil {
+		return players.Ban{}, err
+	}
+	if err := a.guardTarget(by, acc); err != nil {
+		return players.Ban{}, err
+	}
+	now := time.Now().UTC()
+	ban := players.Ban{ID: players.NewID("b"), AccountID: acc, Name: players.Text(in.Name, players.MaxName), IDs: ids, Reason: why, By: by.User, At: now}
+	if in.Hours > 0 {
+		ban.Until = now.Add(time.Duration(in.Hours) * time.Hour)
+	}
+	online, isOnline := a.OnlinePlayerOf(id, acc)
+	if isOnline && ban.Name == "" {
+		ban.Name = online.Name
+	}
+	err = a.Players.Update(id, func(b *players.Book) error {
+		if ban.Name == "" {
+			ban.Name = b.NameOf(acc)
+		}
+		b.AddBan(ban, now)
+		return nil
+	})
+	if err != nil {
+		return ban, err
+	}
+	if isOnline {
+		a.game.pushCommand(id, Command{ID: newNoticeID(), Type: "kick", AccountID: acc, Reason: banText(sv.NoticeLang, ban)})
+	}
+	a.nudge(id)
+	length := "permanent"
+	if in.Hours > 0 {
+		length = fmt.Sprintf("%dh", in.Hours)
+	}
+	a.Players.Log(id, by.log(players.LogEntry{Action: "ban", Target: ban.Name, TargetID: acc, Detail: length + ": " + why}))
+	detail := map[string]string{"player": ban.Name, "accountId": acc, "reason": why, "hours": fmt.Sprint(in.Hours)}
+	for _, kind := range players.IdentKinds {
+		if v := ids.Get(kind); v != "" {
+			detail[kind] = v
+		}
+	}
+	a.audit(by, "player.ban", sv.Name, detail)
+	return ban, nil
+}
+
+// banText is what a banned player sees, in the server's language.
+func banText(lang string, b players.Ban) string {
+	t := textsFor(lang)
+	if b.Until.IsZero() {
+		return fill(t["banned"], map[string]string{"reason": b.Reason})
+	}
+	return fill(t["bannedUntil"], map[string]string{"reason": b.Reason, "until": b.Until.UTC().Format("2006-01-02 15:04") + " UTC"})
+}
+
+// LiftBan ends a ban early.
+func (a *App) LiftBan(id string, by Actor, banID string) (players.Ban, error) {
+	sv, err := a.serverName(id)
+	if err != nil {
+		return players.Ban{}, err
+	}
+	var ban players.Ban
+	err = a.Players.Update(id, func(b *players.Book) error {
+		var err error
+		ban, err = b.LiftBan(strings.TrimSpace(banID), by.User, time.Now().UTC())
+		if errors.Is(err, players.ErrNotFound) {
+			return store.ErrNotFound
+		}
+		if err != nil {
+			return inputf("This ban isn't active anymore.")
+		}
+		return nil
+	})
+	if err != nil {
+		return ban, err
+	}
+	a.nudge(id)
+	a.Players.Log(id, by.log(players.LogEntry{Action: "unban", Target: ban.Name, TargetID: ban.AccountID, Detail: ban.Reason}))
+	a.audit(by, "player.unban", sv.Name, map[string]string{"player": ban.Name, "accountId": ban.AccountID, "ban": ban.ID})
+	return ban, nil
+}
+
+// SetWhitelist turns the whitelist on or off.
+func (a *App) SetWhitelist(id string, by Actor, on bool) error {
+	sv, err := a.serverName(id)
+	if err != nil {
+		return err
+	}
+	changed := false
+	if err := a.Players.Update(id, func(b *players.Book) error {
+		changed = b.Whitelist.On != on
+		b.Whitelist.On = on
+		return nil
+	}); err != nil {
+		return err
+	}
+	if !changed {
+		return nil
+	}
+	a.nudge(id)
+	action := "whitelist.off"
+	if on {
+		action = "whitelist.on"
+	}
+	a.Players.Log(id, by.log(players.LogEntry{Action: action}))
+	a.audit(by, action, sv.Name, nil)
+	return nil
+}
+
+// WhitelistAdd puts an account on the whitelist (and drops its request).
+func (a *App) WhitelistAdd(id string, by Actor, accountID, name, note string) (players.Entry, error) {
+	sv, err := a.serverName(id)
+	if err != nil {
+		return players.Entry{}, err
+	}
+	if accountID, err = account(accountID); err != nil {
+		return players.Entry{}, err
+	}
+	name = players.Text(name, players.MaxName+1)
+	note = players.Text(note, players.MaxNote+1)
+	if len([]rune(name)) > players.MaxName {
+		return players.Entry{}, inputf("Keep the name under %d characters.", players.MaxName)
+	}
+	if len([]rune(note)) > players.MaxNote {
+		return players.Entry{}, inputf("Keep the note under %d characters.", players.MaxNote)
+	}
+	if name == "" {
+		name = a.nameOf(id, accountID)
+	}
+	e := players.Entry{AccountID: accountID, Name: name, Note: note, AddedBy: by.User, AddedAt: time.Now().UTC()}
+	if err := a.Players.Update(id, func(b *players.Book) error { b.AddEntry(e); return nil }); err != nil {
+		return e, err
+	}
+	a.nudge(id)
+	a.Players.Log(id, by.log(players.LogEntry{Action: "whitelist.add", Target: name, TargetID: accountID, Detail: note}))
+	a.audit(by, "whitelist.add", sv.Name, map[string]string{"player": name, "accountId": accountID})
+	return e, nil
+}
+
+// WhitelistRemove takes an account off the whitelist.
+func (a *App) WhitelistRemove(id string, by Actor, accountID string) error {
+	sv, err := a.serverName(id)
+	if err != nil {
+		return err
+	}
+	if accountID, err = account(accountID); err != nil {
+		return err
+	}
+	var e players.Entry
+	if err := a.Players.Update(id, func(b *players.Book) error {
+		var err error
+		if e, err = b.RemoveEntry(accountID); err != nil {
+			return store.ErrNotFound
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	a.nudge(id)
+	a.Players.Log(id, by.log(players.LogEntry{Action: "whitelist.remove", Target: e.Name, TargetID: accountID}))
+	a.audit(by, "whitelist.remove", sv.Name, map[string]string{"player": e.Name, "accountId": accountID})
+	return nil
+}
+
+// ApproveRequest puts a player the whitelist turned away on it.
+func (a *App) ApproveRequest(id string, by Actor, accountID string) (players.Entry, error) {
+	sv, err := a.serverName(id)
+	if err != nil {
+		return players.Entry{}, err
+	}
+	if accountID, err = account(accountID); err != nil {
+		return players.Entry{}, err
+	}
+	var e players.Entry
+	if err := a.Players.Update(id, func(b *players.Book) error {
+		var err error
+		if e, err = b.Approve(accountID, by.User, time.Now().UTC()); err != nil {
+			return store.ErrNotFound
+		}
+		return nil
+	}); err != nil {
+		return e, err
+	}
+	a.nudge(id)
+	a.Players.Log(id, by.log(players.LogEntry{Action: "request.approve", Target: e.Name, TargetID: accountID}))
+	a.audit(by, "whitelist.approve", sv.Name, map[string]string{"player": e.Name, "accountId": accountID})
+	return e, nil
+}
+
+// DenyRequest removes a whitelist request; the player shows up again if they try again.
+func (a *App) DenyRequest(id string, by Actor, accountID string) error {
+	sv, err := a.serverName(id)
+	if err != nil {
+		return err
+	}
+	if accountID, err = account(accountID); err != nil {
+		return err
+	}
+	var r players.Request
+	if err := a.Players.Update(id, func(b *players.Book) error {
+		var err error
+		if r, err = b.Deny(accountID); err != nil {
+			return store.ErrNotFound
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	a.Players.Log(id, by.log(players.LogEntry{Action: "request.deny", Target: r.Name, TargetID: accountID}))
+	a.audit(by, "whitelist.deny", sv.Name, map[string]string{"player": r.Name, "accountId": accountID})
+	return nil
+}
+
+// ---------- calls from the in-game menu ----------
+
+// CallActor is the player the resource says made a call, taken from the server's own player object.
+type CallActor struct {
+	AccountID string `json:"accountId"`
+	Name      string `json:"name"`
+}
+
+// CallResult answers a call. Code is a stable name for the error, for the menu to show its own text.
+type CallResult struct {
+	OK    bool   `json:"ok"`
+	Data  any    `json:"data,omitempty"`
+	Error string `json:"error,omitempty"`
+	Code  string `json:"code,omitempty"`
+}
+
+func failed(code, msg string) CallResult { return CallResult{Error: msg, Code: code} }
+
+// callPerms is the permission each call needs ("" = checked by the call itself).
+var callPerms = map[string]string{
+	"link": "", "announce": "console.write", "kick": "players.kick", "warn": "players.kick", "ban": "players.ban",
+	"unban": "players.ban", "whitelist.set": "players.whitelist", "whitelist.add": "players.whitelist",
+	"whitelist.remove": "players.whitelist", "request.approve": "players.whitelist", "request.deny": "players.whitelist",
+	"lists": "", "history": "",
+}
+
+// gameActorOps are the calls a player makes from the game itself; the panel takes them only from a player its list
+// says is on the server.
+var gameActorOps = map[string]bool{
+	"link": true, "announce": true, "kick": true, "warn": true, "ban": true, "unban": true, "whitelist.set": true,
+	"whitelist.add": true, "whitelist.remove": true, "request.approve": true, "request.deny": true, "lists": true,
+	"history": true,
+}
+
+// CallArgs are the arguments a call may carry.
+type CallArgs struct {
+	Code      string `json:"code"`
+	Title     string `json:"title"`
+	Text      string `json:"text"`
+	AccountID string `json:"accountId"`
+	Name      string `json:"name"`
+	Reason    string `json:"reason"`
+	Hours     int    `json:"hours"`
+	BanID     string `json:"banId"`
+	On        bool   `json:"on"`
+	Note      string `json:"note"`
+	// Idents are the identifiers a ban also covers, as the admin picked them.
+	Idents []players.IdentRef `json:"idents"`
+}
+
+// BridgeCall runs an admin action from the in-game menu. The error is only for a bad key or a resource that's off;
+// everything else is in the result.
+func (a *App) BridgeCall(key, op string, actor CallActor, rawArgs json.RawMessage) (CallResult, error) {
+	sv, err := a.bridgeServer(key)
+	if err != nil {
+		return CallResult{}, err
+	}
+	id := sv.ID
+	a.markSeen(id)
+	a.game.mu.Lock()
+	a.game.init()
+	calls := a.game.calls
+	a.game.mu.Unlock()
+	if ok, _ := calls.Take(id); !ok {
+		return failed("rateLimited", "Too many requests. Wait a moment."), nil
+	}
+	need, known := callPerms[op]
+	if !known {
+		return failed("unknownOp", "Unknown action."), nil
+	}
+	acc, ok := players.AccountID(actor.AccountID)
+	if !ok {
+		return failed("invalid", "The player's account id is missing."), nil
+	}
+	var args CallArgs
+	if len(rawArgs) > 0 && string(rawArgs) != "null" {
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return failed("invalid", "Invalid arguments."), nil
+		}
+	}
+	if gameActorOps[op] {
+		if _, online := a.OnlinePlayerOf(id, acc); !online {
+			return failed("notOnline", "LatchAdmin doesn't see you on this server yet. Wait a moment and try again."), nil
+		}
+	}
+	if op == "link" {
+		return a.callLink(sv, acc, players.Text(actor.Name, players.MaxName), args.Code), nil
+	}
+	u, ok := a.linkedUser(acc)
+	if !ok {
+		return failed("notLinked", "Your game account isn't linked to a panel user."), nil
+	}
+	if !u.CanServer(id) || (need != "" && !perms.Has(u.Permissions, need)) {
+		return failed("forbidden", "You don't have permission to do this."), nil
+	}
+	by := Actor{User: u.Username, UserID: u.ID, AccountID: acc, Source: players.SourceGame}
+	res, err := a.runCall(sv, u, by, op, args)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrProtected):
+			return failed("protected", sentenceCase(err.Error())), nil
+		case IsInput(err):
+			return failed("invalid", err.Error()), nil
+		case errors.Is(err, store.ErrNotFound):
+			return failed("notFound", "Not found: it may have been removed meanwhile."), nil
+		default:
+			return failed("failed", err.Error()), nil
+		}
+	}
+	return res, nil
+}
+
+func (a *App) linkedUser(accountID string) (store.User, bool) {
+	var found store.User
+	ok := false
+	a.Store.Read(func(st *store.State) {
+		for _, u := range st.Users {
+			if u.GameAccountID == accountID {
+				found, ok = u, true
+			}
+		}
+	})
+	return found, ok
+}
+
+func (a *App) callLink(sv store.Server, accountID, name, code string) CallResult {
+	a.game.mu.Lock()
+	a.game.init()
+	fails, failsAcc := a.game.linkFails, a.game.linkFailsAcc
+	a.game.mu.Unlock()
+	if ok, _ := failsAcc.Take(accountID); !ok {
+		return failed("rateLimited", "Too many wrong codes. Wait a few minutes.")
+	}
+	if ok, _ := fails.Take(sv.ID); !ok {
+		failsAcc.Refund(accountID)
+		return failed("rateLimited", "Too many wrong codes. Wait a few minutes.")
+	}
+	userID, ok := a.takeLinkCode(code)
+	if !ok {
+		return failed("badCode", "That code is wrong or expired. Make a new one in the panel (your account, In-game account).")
+	}
+	fails.Refund(sv.ID)
+	failsAcc.Refund(accountID)
+	u, err := a.LinkGame(userID, accountID, name)
+	if err != nil {
+		return failed("failed", "The panel user for this code is gone.")
+	}
+	a.Players.Log(sv.ID, players.LogEntry{Source: players.SourceGame, Actor: name, ActorID: accountID, Action: "link", Detail: u.Username})
+	a.Store.Audit(u.Username, "game.link", sv.Name, map[string]string{"accountId": accountID, "player": name, "via": "game"})
+	return CallResult{OK: true, Data: map[string]string{"user": u.Username}}
+}
+
+// ListsData answers the menu's "lists" call: the parts the user may see.
+type ListsData struct {
+	Whitelist *ListsWhitelist    `json:"whitelist,omitempty"`
+	Requests  []players.Request  `json:"requests,omitempty"`
+	Bans      []players.Ban      `json:"bans,omitempty"`
+	Log       []players.LogEntry `json:"log,omitempty"`
+}
+
+// ListsWhitelist is the whitelist in a lists answer.
+type ListsWhitelist struct {
+	On      bool            `json:"on"`
+	Entries []players.Entry `json:"entries"`
+}
+
+// HistoryData answers the menu's "history" call. Seen is null for an account never seen. Idents are the account's
+// identifiers with how far each is trusted (for the ban form). A user with players.ban but not players.view gets
+// only the identifiers.
+type HistoryData struct {
+	Seen     *players.Seen     `json:"seen"`
+	Warnings []players.Warning `json:"warnings"`
+	Bans     []players.Ban     `json:"bans"`
+	Idents   []players.Ident   `json:"idents"`
+}
+
+func (a *App) runCall(sv store.Server, u store.User, by Actor, op string, args CallArgs) (CallResult, error) {
+	id := sv.ID
+	ok := CallResult{OK: true}
+	switch op {
+	case "announce":
+		if _, err := a.Announce(id, args.Title, args.Text, u.Username); err != nil {
+			return ok, inputf("%s", sentenceCase(err.Error()))
+		}
+		a.Players.Log(id, by.log(players.LogEntry{Action: "announce", Detail: strings.TrimSpace(clean(args.Title, 80) + " " + clean(args.Text, 400))}))
+		a.audit(by, "server.announce", sv.Name, map[string]string{"title": args.Title, "text": args.Text})
+		return ok, nil
+	case "kick":
+		return ok, a.KickPlayer(id, by, args.AccountID, args.Reason)
+	case "warn":
+		w, err := a.WarnPlayer(id, by, args.AccountID, args.Reason)
+		ok.Data = map[string]string{"warnId": w.ID}
+		return ok, err
+	case "ban":
+		b, err := a.BanPlayer(id, by, BanInput{AccountID: args.AccountID, Name: args.Name, Reason: args.Reason, Hours: args.Hours, Idents: args.Idents})
+		ok.Data = map[string]string{"banId": b.ID}
+		return ok, err
+	case "unban":
+		_, err := a.LiftBan(id, by, args.BanID)
+		return ok, err
+	case "whitelist.set":
+		return ok, a.SetWhitelist(id, by, args.On)
+	case "whitelist.add":
+		_, err := a.WhitelistAdd(id, by, args.AccountID, args.Name, args.Note)
+		return ok, err
+	case "whitelist.remove":
+		return ok, a.WhitelistRemove(id, by, args.AccountID)
+	case "request.approve":
+		_, err := a.ApproveRequest(id, by, args.AccountID)
+		return ok, err
+	case "request.deny":
+		return ok, a.DenyRequest(id, by, args.AccountID)
+	case "lists":
+		canWL, canBan, canView := perms.Has(u.Permissions, "players.whitelist"), perms.Has(u.Permissions, "players.ban"), perms.Has(u.Permissions, "players.view")
+		if !canWL && !canBan && !canView && !perms.Has(u.Permissions, "players.kick") {
+			return failed("forbidden", "You don't have permission to do this."), nil
+		}
+		var d ListsData
+		now := time.Now()
+		if err := a.Players.Read(id, func(b *players.Book) {
+			if canWL {
+				d.Whitelist = &ListsWhitelist{On: b.Whitelist.On, Entries: append([]players.Entry{}, b.Whitelist.Entries...)}
+				d.Requests = append([]players.Request{}, b.Requests...)
+			}
+			if canBan {
+				d.Bans = b.ActiveBans(now)
+			}
+		}); err != nil {
+			return ok, err
+		}
+		if canView {
+			d.Log = a.Players.LogTail(id, players.LogQuery{Limit: 50})
+		}
+		ok.Data = d
+		return ok, nil
+	case "history":
+		canView := perms.Has(u.Permissions, "players.view")
+		if !canView && !perms.Has(u.Permissions, "players.ban") {
+			return failed("forbidden", "You don't have permission to do this."), nil
+		}
+		acc, err := account(args.AccountID)
+		if err != nil {
+			return ok, err
+		}
+		d := HistoryData{Warnings: []players.Warning{}, Bans: []players.Ban{}}
+		if err := a.Players.Read(id, func(b *players.Book) {
+			d.Idents = b.IdentsOf(acc)
+			if !canView {
+				return
+			}
+			if s, found := b.SeenCopy(acc); found {
+				d.Seen = &s
+			}
+			d.Warnings, d.Bans = b.WarningsOf(acc), b.BansOf(acc)
+		}); err != nil {
+			return ok, err
+		}
+		ok.Data = d
+		return ok, nil
+	}
+	return failed("unknownOp", "Unknown action."), nil
+}
+
+// sentenceCase starts s with a capital letter and ends it with a full stop.
+func sentenceCase(s string) string {
+	if s == "" {
+		return s
+	}
+	s = strings.ToUpper(s[:1]) + s[1:]
+	if !strings.HasSuffix(s, ".") {
+		s += "."
+	}
+	return s
+}

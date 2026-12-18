@@ -31,6 +31,7 @@ import (
 	"github.com/heylatch/latchadmin/internal/metrics"
 	"github.com/heylatch/latchadmin/internal/notify"
 	"github.com/heylatch/latchadmin/internal/perms"
+	"github.com/heylatch/latchadmin/internal/players"
 	"github.com/heylatch/latchadmin/internal/release"
 	"github.com/heylatch/latchadmin/internal/resources"
 	"github.com/heylatch/latchadmin/internal/secret"
@@ -130,6 +131,8 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/latch/library", s.api(signedIn, s.latchLibrary))
 	m.HandleFunc("POST /api/servers/{id}/scripts/{script}/install", s.api("updates.scripts", s.scriptInstall))
 	m.HandleFunc("PUT /api/servers/{id}/scripts/{script}/policy", s.api("updates.scripts", s.scriptPolicy))
+	// Players: the Players tab, in-game account links
+	s.playerRoutes()
 	// UI
 	m.HandleFunc("/", s.static)
 }
@@ -150,7 +153,7 @@ func userView(u store.User) map[string]any {
 	if servers == nil {
 		servers = []string{}
 	}
-	return map[string]any{"id": u.ID, "username": u.Username, "permissions": u.Permissions, "allServers": u.AllServers || perms.Has(u.Permissions, perms.All), "servers": servers, "totp": u.TOTPSecret != "", "createdAt": u.CreatedAt}
+	return map[string]any{"id": u.ID, "username": u.Username, "permissions": u.Permissions, "allServers": u.AllServers || perms.Has(u.Permissions, perms.All), "servers": servers, "totp": u.TOTPSecret != "", "createdAt": u.CreatedAt, "game": gameView(u)}
 }
 
 var usernameRe = regexp.MustCompile(`^[A-Za-z0-9_.-]{3,32}$`)
@@ -326,6 +329,43 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request, u ctxUse
 	return nil
 }
 
+// reauth asks a signed-in user to prove it's them again before a sensitive change: the current password, and the
+// authenticator code when 2FA is on (each code works once, as at sign-in).
+func (s *Server) reauth(u ctxUser, password, code string) error {
+	if password == "" {
+		return fail(400, "passwordRequired", "Enter your password.")
+	}
+	if !auth.CheckPassword(u.PasswordHash, password) {
+		s.App.Store.Audit(u.Username, "reauth.failed", "", nil)
+		return fail(400, "badPassword", "Your password is wrong.")
+	}
+	if u.TOTPSecret == "" {
+		return nil
+	}
+	if strings.TrimSpace(code) == "" {
+		return fail(400, "codeRequired", "Enter the code from your authenticator app.")
+	}
+	sec, err := secret.Open(u.TOTPSecret)
+	if err != nil || sec == "" {
+		return fail(400, "totpUnreadable", "Two-factor settings can't be read on this machine. Ask an owner to reset your 2FA.")
+	}
+	step, ok := auth.MatchTOTP(sec, code, u.TOTPLastStep)
+	if !ok {
+		return fail(400, "badCode", "That code is wrong, expired or already used.")
+	}
+	return s.App.Store.Update(func(st *store.State) error {
+		for i := range st.Users {
+			if st.Users[i].ID == u.ID {
+				if st.Users[i].TOTPLastStep >= step {
+					return fail(400, "badCode", "That code is wrong, expired or already used.")
+				}
+				st.Users[i].TOTPLastStep = step
+			}
+		}
+		return nil
+	})
+}
+
 func (s *Server) setUser(id string, fn func(*store.User)) error {
 	return s.App.Store.Update(func(st *store.State) error {
 		for i := range st.Users {
@@ -429,22 +469,7 @@ func grantable(me ctxUser, set []string) ([]string, error) {
 
 // outranks: a user may only change someone whose permissions and server access they hold themselves, so nobody
 // can take over (reset the password of) an account more powerful than their own.
-func outranks(me ctxUser, target store.User) bool {
-	for _, p := range target.Permissions {
-		if !perms.Has(me.Permissions, p) {
-			return false
-		}
-	}
-	if target.AllServers || perms.Has(target.Permissions, perms.All) {
-		return me.AllServers || perms.Has(me.Permissions, perms.All)
-	}
-	for _, id := range target.Servers {
-		if !me.CanServer(id) {
-			return false
-		}
-	}
-	return true
-}
+func outranks(me ctxUser, target store.User) bool { return me.Outranks(target) }
 
 // setUserChecked changes a user and, in the same store update, refuses a change that leaves nobody with all
 // permissions.
@@ -621,6 +646,13 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, me ctxUser) 
 	}
 	if hash != "" || in.ResetTOTP {
 		s.endSessions(id, "")
+	}
+	if hash != "" {
+		// A reset password means the account may have been someone else's for a while: its game account loses the
+		// in-game rights until the user links it again.
+		if was, err := s.App.UnlinkGame(id); err == nil && was != "" {
+			s.App.Store.Audit(me.Username, "game.unlink", target.Username, map[string]string{"accountId": was, "why": "password reset"})
+		}
 	}
 	detail := map[string]string{"password": fmt.Sprint(hash != ""), "resetTotp": fmt.Sprint(in.ResetTOTP)}
 	if in.Permissions != nil {
@@ -835,6 +867,22 @@ type serverView struct {
 	Warnings []string `json:"warnings"`
 	// Waiting is what waits for the server to empty: a daily restart, a game update, script reloads.
 	Waiting *app.EmptyWait `json:"waiting,omitempty"`
+	// InGame is what the latchadmin resource's in-game side looks like right now.
+	InGame inGameView `json:"ingame"`
+}
+
+// inGameView sums up a server's in-game features for the server page. Caps is null until the running resource has
+// said what works in this game.
+type inGameView struct {
+	MenuKey     string          `json:"menuKey"`
+	Caps        map[string]bool `json:"caps"`
+	Game        string          `json:"game,omitempty"`
+	Version     string          `json:"version,omitempty"`
+	WhitelistOn bool            `json:"whitelistOn"`
+	ActiveBans  int             `json:"activeBans"`
+	OnlineCount int             `json:"onlineCount"`
+	// Error is set when the server's player list can't be read (players/<id>.json damaged).
+	Error string `json:"error,omitempty"`
 }
 
 type restartView struct {
@@ -905,6 +953,25 @@ func (s *Server) view(sv store.Server, set []string) serverView {
 		v.Warnings = []string{}
 	}
 	v.Waiting = s.App.Waiting(sv.ID)
+	info := s.App.GameInfoOf(sv.ID)
+	v.InGame = inGameView{MenuKey: sv.Menu(), Caps: info.Caps, Game: info.Game, Version: info.Version, OnlineCount: s.App.OnlineCount(sv.ID)}
+	if err := s.App.Players.Read(sv.ID, func(b *players.Book) {
+		v.InGame.WhitelistOn = b.Whitelist.On
+		v.InGame.ActiveBans = len(b.ActiveBans(time.Now()))
+	}); err != nil {
+		v.InGame.Error = sentence(err.Error())
+	}
+	// Nothing in the game checks the whitelist or bans while the resource is off (or the panel runs without its
+	// bridge, so the resource can't be installed).
+	if sv.NoticesOff || s.App.BridgeURL == "" {
+		if v.InGame.WhitelistOn {
+			v.Warnings = append(v.Warnings, "whitelistResourceOff")
+		}
+		if v.InGame.ActiveBans > 0 {
+			v.Warnings = append(v.Warnings, "bansResourceOff")
+		}
+	}
+	v.MenuKey = sv.Menu()
 	v.Commands = s.App.Proc(sv.ID).Commands()
 	v.TokenSet = app.TokenSet(sv.Dir)
 	if j := s.App.Jobs.Active(sv.ID); j != nil {
@@ -1016,10 +1083,11 @@ func (s *Server) patchServer(w http.ResponseWriter, r *http.Request, u ctxUser) 
 		WhenEmpty   *bool            // daily restarts wait for the server to empty
 		EmptyWait   *int             // hours anything waits for the server to empty
 		GameUpdate  *string
-		Keep        *int // game versions kept in backups/
-		NoticesOff  *bool
+		Keep        *int  // game versions kept in backups/
+		NoticesOff  *bool // the whole latchadmin resource (notices, admin menu, whitelist and bans)
 		Warnings    *[]int
 		NoticeLang  *string
+		MenuKey     *string // F1 to F12
 	}
 	if err := decode(r, &in); err != nil {
 		return err
@@ -1085,8 +1153,11 @@ func (s *Server) patchServer(w http.ResponseWriter, r *http.Request, u ctxUser) 
 		}
 		sort.Sort(sort.Reverse(sort.IntSlice(warnings)))
 	}
-	if in.NoticeLang != nil && *in.NoticeLang != "en" && *in.NoticeLang != "tr" {
-		return badRequest(errors.New("notice language must be en or tr"))
+	if in.NoticeLang != nil && !app.ValidNoticeLang(*in.NoticeLang) {
+		return fail(400, "badNoticeLang", "The in-game language must be one of "+strings.Join(app.NoticeLangs, ", ")+".")
+	}
+	if in.MenuKey != nil && !store.ValidMenuKey(*in.MenuKey) {
+		return fail(400, "badMenuKey", "The admin menu key must be one of F1 to F12.")
 	}
 	// The server reads its port from server.json: change it there first, so the panel and the server agree (as
 	// saving server.json updates the panel's copy).
@@ -1145,6 +1216,9 @@ func (s *Server) patchServer(w http.ResponseWriter, r *http.Request, u ctxUser) 
 		}
 		if in.NoticeLang != nil {
 			x.NoticeLang = *in.NoticeLang
+		}
+		if in.MenuKey != nil {
+			x.MenuKey = *in.MenuKey
 		}
 		return nil
 	}); err != nil {
@@ -2083,6 +2157,7 @@ func (s *Server) announce(w http.ResponseWriter, r *http.Request, u ctxUser) err
 		return badRequest(err)
 	}
 	s.App.Store.Audit(u.Username, "server.announce", sv.Name, map[string]string{"title": in.Title, "text": in.Text})
+	s.App.Players.Log(sv.ID, players.LogEntry{Source: players.SourcePanel, Actor: u.Username, Action: "announce", Detail: strings.TrimSpace(in.Title + " " + in.Text)})
 	writeJSON(w, 200, map[string]bool{"connected": connected})
 	return nil
 }
@@ -2098,37 +2173,6 @@ func (s *Server) resmon(w http.ResponseWriter, r *http.Request, _ ctxUser) error
 	}
 	writeJSON(w, 200, s.App.ResourcePerformance(sv.ID, time.Now().Add(-window), 6))
 	return nil
-}
-
-// BridgeHandler serves the latchadmin bridge resource. main runs it on a loopback-only listener, apart from the
-// panel itself, so it's out of reach of anything but this machine. The bridge proves which server it is with the
-// key LatchAdmin gave that server.
-func (s *Server) BridgeHandler() http.Handler {
-	m := http.NewServeMux()
-	m.HandleFunc("GET /bridge/poll", func(w http.ResponseWriter, r *http.Request) {
-		key, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if !ok || len(key) < 32 {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return
-		}
-		notices, err := s.App.BridgePoll(r.Context(), key)
-		if errors.Is(err, app.ErrNoticesOff) {
-			// Not a bad key: the bridge stops asking quietly instead of complaining every minute.
-			http.Error(w, "notices are off", http.StatusGone)
-			return
-		}
-		if err != nil {
-			if r.Context().Err() == nil {
-				http.Error(w, "unauthorized", http.StatusUnauthorized)
-			}
-			return
-		}
-		if notices == nil {
-			notices = []bridge.Notice{}
-		}
-		writeJSON(w, 200, map[string]any{"notices": notices})
-	})
-	return m
 }
 
 // ---------- Frameworks and database ----------
