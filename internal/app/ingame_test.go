@@ -322,6 +322,14 @@ func TestRankProtection(t *testing.T) {
 	if _, err := a.BanPlayer("s1", modActor, in); !errors.Is(err, ErrProtected) {
 		t.Fatalf("mod banned the owner's Discord ID: %v", err)
 	}
+	upper := BanInput{AccountID: accPlayer, Reason: "x", Idents: []players.IdentRef{{Kind: "hardwareId", Value: "HW-OWNER"}}}
+	report(t, a, `{"type":"leave","accountId":"`+accOwner+`","name":"Owner"}`, `{"type":"join","accountId":"`+accOwner+`","name":"Owner","hardwareId":"hw-owner"}`)
+	if _, err := a.BanPlayer("s1", modActor, upper); !errors.Is(err, ErrProtected) {
+		t.Fatalf("a different letter case got past the check: %v", err)
+	}
+	if s, err := a.BuildSync(server(t, a, "s1"), time.Now()); err != nil || !slices.Contains(s.Linked, accOwner) || !slices.Contains(s.Linked, accViewer) {
+		t.Fatalf("linked = %v, %v", s.Linked, err)
+	}
 	if _, err := a.BanPlayer("s1", Actor{User: "owner"}, in); err != nil {
 		t.Fatalf("owner can ban any ID: %v", err)
 	}
@@ -413,7 +421,7 @@ func TestBanTakesOnlyPickedIdents(t *testing.T) {
 	}
 	// A value the panel never saw is fine; it only has to be usable.
 	b, err = a.BanPlayer("s1", Actor{User: "owner"}, BanInput{AccountID: accPlayer, Reason: "x", Idents: []players.IdentRef{{Kind: "hardwareId", Value: "HW1"}, {Kind: "steamId", Value: "7656"}}})
-	if err != nil || b.HardwareID != "HW1" || b.SteamID != "7656" || b.DiscordID != "" {
+	if err != nil || b.HardwareID != "hw1" || b.SteamID != "7656" || b.DiscordID != "" {
 		t.Fatalf("picked ban = %+v %v", b, err)
 	}
 	for _, in := range []BanInput{

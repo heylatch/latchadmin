@@ -548,6 +548,11 @@ function parseSync(raw) {
       }
       if (perms.length) admins.set(accountId, { accountId, user: s(a.user, 64), perms, protected: prot });
     }
+  const linked = /* @__PURE__ */ new Set();
+  if (Array.isArray(r.linked)) {
+    for (const id of r.linked) if (typeof id === "string" && ACCOUNT_RE.test(id.toLowerCase())) linked.add(id.toLowerCase());
+  }
+  for (const id of admins.keys()) linked.add(id);
   const texts = { ...DEFAULT_TEXTS };
   if (r.texts && typeof r.texts === "object") {
     for (const [k, v] of Object.entries(r.texts)) if (typeof v === "string" && v) texts[k] = v.slice(0, 400);
@@ -560,6 +565,7 @@ function parseSync(raw) {
     whitelist,
     bans,
     admins,
+    linked,
     texts
   };
 }
@@ -607,7 +613,8 @@ function activeBan(b, now = Date.now()) {
 }
 function matchBan(ids) {
   if (!current) return null;
-  const kinds = admin(ids.accountId) ? ["accountId"] : ["accountId", "steamId", "discordId", "hardwareId"];
+  const linked = current.linked.has(ids.accountId.trim().toLowerCase());
+  const kinds = linked ? ["accountId"] : ["accountId", "steamId", "discordId", "hardwareId"];
   let found = null;
   for (const b of current.bans) {
     if (!activeBan(b)) continue;

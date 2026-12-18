@@ -260,7 +260,8 @@ func CleanIdent(s string) string {
 			return ""
 		}
 	}
-	return s
+	// Compared case-insensitively everywhere (the resource lowercases too), so one value can't be two.
+	return strings.ToLower(s)
 }
 
 // NewID returns a short random id with a prefix ("b" for bans, "w" for warnings).

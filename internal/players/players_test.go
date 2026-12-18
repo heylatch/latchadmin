@@ -42,6 +42,7 @@ func TestCleanIdent(t *testing.T) {
 		{"a b", ""},
 		{"undefined", ""},
 		{"hw-1", "hw-1"},
+		{" HW-ABC ", "hw-abc"},
 		{strings.Repeat("x", 200), ""},
 	}
 	for _, c := range cases {

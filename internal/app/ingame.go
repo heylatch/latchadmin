@@ -328,12 +328,15 @@ func (a *App) nudge(id string) {
 
 // Sync is what the resource needs to decide on its own: who may join, who is an admin, and the texts to show.
 type Sync struct {
-	Rev       string            `json:"rev"`
-	MenuKey   string            `json:"menuKey"`
-	Whitelist SyncWhitelist     `json:"whitelist"`
-	Bans      []SyncBan         `json:"bans"`
-	Admins    []SyncAdmin       `json:"admins"`
-	Texts     map[string]string `json:"texts"`
+	Rev       string        `json:"rev"`
+	MenuKey   string        `json:"menuKey"`
+	Whitelist SyncWhitelist `json:"whitelist"`
+	Bans      []SyncBan     `json:"bans"`
+	Admins    []SyncAdmin   `json:"admins"`
+	// Linked are the game accounts of every panel user. Only a ban on their own accountId turns them away: anyone
+	// can report someone else's Steam, Discord or hardware ID.
+	Linked []string          `json:"linked"`
+	Texts  map[string]string `json:"texts"`
 }
 
 // SyncWhitelist is the whitelist as the game needs it.
@@ -381,6 +384,7 @@ func (a *App) BuildSync(sv store.Server, now time.Time) (Sync, error) {
 		return Sync{}, err
 	}
 	s.Admins = a.admins(sv.ID)
+	s.Linked = a.linkedAccounts()
 	raw, err := json.Marshal(s)
 	if err != nil {
 		return Sync{}, err
@@ -388,6 +392,20 @@ func (a *App) BuildSync(sv store.Server, now time.Time) (Sync, error) {
 	sum := sha256.Sum256(raw)
 	s.Rev = hex.EncodeToString(sum[:6])
 	return s, nil
+}
+
+// linkedAccounts lists every panel user's game account, sorted.
+func (a *App) linkedAccounts() []string {
+	out := []string{}
+	a.Store.Read(func(st *store.State) {
+		for _, u := range st.Users {
+			if u.GameAccountID != "" {
+				out = append(out, u.GameAccountID)
+			}
+		}
+	})
+	slices.Sort(out)
+	return out
 }
 
 // admins lists the linked users with in-game rights on a server, by account.

@@ -160,6 +160,7 @@ const baseSync = (over) =>
         { id: "b3", accountId: acc(0x45), reason: "old", until: "2001-01-01T00:00:00Z" },
       ],
       admins: [{ accountId: ADMIN, user: "deniz", perms: ["ingame.self", "ingame.players", "players.kick", "players.view"] }],
+      linked: [acc(0x77)],
       texts: { notWhitelisted: "Not on the list.", banned: "Banned: {reason}", bannedUntil: "Banned until {until}: {reason}", starting: "Starting.", checking: "Checking access", warnFrom: "Warning from {by}" },
     },
     over || {},
@@ -237,6 +238,12 @@ async function arcane() {
   await wait(350);
   const flood = lp.reports.slice(reportsBefore).filter((e) => e.type === "rejected");
   check("gate: limited tries aren't reported, the address never is", flood.length === 6 + 20 && !JSON.stringify(lp.reports).includes("198.51.100"), flood.length);
+  lp.reports.splice(reportsBefore);
+  // A panel user's game account without in-game rights is protected from reported-id matches too.
+  const linkedUser = conn(acc(0x77), { steamId: "76561198000000001" });
+  await ev.fire("playerConnecting", linkedUser);
+  check("gate: a linked account is only banned by its own accountId", linkedUser.rejected === "Not on the list.", linkedUser.rejected);
+  await wait(350);
   lp.reports.splice(reportsBefore);
 
   // Admin status reaches the client on hello; others hear "not admin".
