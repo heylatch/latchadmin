@@ -1,0 +1,22 @@
+{
+  "name": "latchadmin-resource-src",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Source of the latchadmin game resource (notices, admin menu, whitelist and ban gate). `npm run build` writes ../resource/, which LatchAdmin embeds and installs into each server.",
+  "license": "MIT",
+  "scripts": {
+    "build": "node build.mjs",
+    "typecheck": "tsc -p tsconfig.server.json && tsc -p tsconfig.client.json && tsc -p tsconfig.web.json",
+    "check": "npm run typecheck && npm run build"
+  },
+  "devDependencies": {
+    "@hogwartsmp/types": "1.18.2",
+    "@types/node": "^22.20.7",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "esbuild": "0.25.12",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "typescript": "5.9.3"
+  }
+}
