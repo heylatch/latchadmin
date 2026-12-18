@@ -1703,6 +1703,7 @@ export default {
       source: {
         panel: "Панель",
         game: "Игра",
+        script: "Скрипт",
       },
       rejected: {
         whitelist: "Отказано: нет в вайтлисте",
@@ -1738,6 +1739,7 @@ export default {
         goto: "Телепорт к игроку",
         bring: "Телепорт игрока к себе",
         waypoint: "Телепорт к метке",
+        teleport: "Телепортировал",
         weather: "Сменил погоду",
         time: "Сменил время",
         season: "Сменил сезон",
