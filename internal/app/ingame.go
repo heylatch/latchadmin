@@ -450,7 +450,7 @@ func (a *App) admins(id string) []SyncAdmin {
 			}
 			ad := SyncAdmin{AccountID: u.GameAccountID, User: u.Username, Perms: p, Protected: []string{}}
 			for _, t := range st.Users {
-				if t.GameAccountID != "" && t.ID != u.ID && !u.Outranks(t) {
+				if t.GameAccountID != "" && t.ID != u.ID && t.CanServer(id) && !u.Outranks(t) {
 					ad.Protected = append(ad.Protected, t.GameAccountID)
 				}
 			}

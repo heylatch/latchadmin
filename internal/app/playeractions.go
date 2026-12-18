@@ -77,13 +77,14 @@ func (a *App) userOf(by Actor) (store.User, bool) {
 
 // guardTarget refuses an action on a game account linked to a panel user the actor doesn't outrank (see
 // store.User.Outranks). Acting on your own account is fine.
-func (a *App) guardTarget(by Actor, accountID string) error {
+func (a *App) guardTarget(id string, by Actor, accountID string) error {
 	actor, ok := a.userOf(by)
 	var target store.User
 	linked := false
 	a.Store.Read(func(st *store.State) {
 		for _, u := range st.Users {
-			if u.GameAccountID == accountID {
+			// Only users with access to this server have a rank here; anyone else is a player like any other on it.
+			if u.GameAccountID == accountID && u.CanServer(id) {
 				target, linked = u, true
 			}
 		}
@@ -113,7 +114,7 @@ func (a *App) guardIdents(id string, by Actor, ids players.IDs) error {
 		return err
 	}
 	for _, acc := range accounts {
-		if a.guardTarget(by, acc) != nil {
+		if a.guardTarget(id, by, acc) != nil {
 			return ErrProtectedIdent
 		}
 	}
@@ -169,7 +170,7 @@ func (a *App) KickPlayer(id string, by Actor, accountID, why string) error {
 	if why, err = reason(why); err != nil {
 		return err
 	}
-	if err := a.guardTarget(by, accountID); err != nil {
+	if err := a.guardTarget(id, by, accountID); err != nil {
 		return err
 	}
 	p, ok := a.OnlinePlayerOf(id, accountID)
@@ -197,7 +198,7 @@ func (a *App) WarnPlayer(id string, by Actor, accountID, why string) (players.Wa
 	if why, err = reason(why); err != nil {
 		return players.Warning{}, err
 	}
-	if err := a.guardTarget(by, accountID); err != nil {
+	if err := a.guardTarget(id, by, accountID); err != nil {
 		return players.Warning{}, err
 	}
 	w := players.Warning{ID: players.NewID("w"), AccountID: accountID, Name: a.nameOf(id, accountID), Reason: why, By: by.User, At: time.Now().UTC()}
@@ -271,7 +272,7 @@ func (a *App) BanPlayer(id string, by Actor, in BanInput) (players.Ban, error) {
 	if err != nil {
 		return players.Ban{}, err
 	}
-	if err := a.guardTarget(by, acc); err != nil {
+	if err := a.guardTarget(id, by, acc); err != nil {
 		return players.Ban{}, err
 	}
 	if err := a.guardIdents(id, by, ids); err != nil {

@@ -351,7 +351,7 @@ func TestRankProtection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(s.Admins) != 2 || len(s.Admins[0].Protected) != 0 || !slices.Equal(s.Admins[1].Protected, []string{accOwner, accOther, accViewer}) {
+	if len(s.Admins) != 2 || len(s.Admins[0].Protected) != 0 || !slices.Equal(s.Admins[1].Protected, []string{accOwner, accViewer}) {
 		t.Fatalf("protected = %+v", s.Admins)
 	}
 }

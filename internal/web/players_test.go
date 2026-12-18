@@ -173,7 +173,8 @@ func TestBridgeCalls(t *testing.T) {
 		{"kick needs a reason", "kick", accMod, map[string]string{"accountId": accPlayer}, false, "invalid"},
 		{"kick offline", "kick", accMod, map[string]string{"accountId": accNobody, "reason": "x"}, false, "invalid"},
 		{"mod can't kick the owner", "kick", accMod, map[string]string{"accountId": accOwner, "reason": "x"}, false, "protected"},
-		{"mod can't warn a user they don't outrank", "warn", accMod, map[string]string{"accountId": accOther, "reason": "x"}, false, "protected"},
+		{"mod can't warn the owner", "warn", accMod, map[string]string{"accountId": accOwner, "reason": "x"}, false, "protected"},
+		{"a user without access to this server has no rank here", "warn", accMod, map[string]string{"accountId": accOther, "reason": "x"}, true, ""},
 		{"owner whitelists", "whitelist.add", accOwner, map[string]string{"accountId": strings.ToUpper(accPlayer), "name": "Ann"}, true, ""},
 		{"ban with a bad ident kind", "ban", accOwner, map[string]any{"accountId": accPlayer, "reason": "x", "idents": []map[string]string{{"kind": "ip", "value": "1.2.3.4"}}}, false, "invalid"},
 		{"ban with a placeholder ident", "ban", accOwner, map[string]any{"accountId": accPlayer, "reason": "x", "idents": []map[string]string{{"kind": "discordId", "value": "0"}}}, false, "invalid"},
@@ -211,11 +212,12 @@ func TestBridgeCalls(t *testing.T) {
 	if !got.OK || !strings.Contains(string(got.Data), `"idents":[{"kind":"steamId","value":"765","sessions":1,"trusted":false,"sharedWithOthers":false}]`) {
 		t.Fatalf("history = %s", got.Data)
 	}
-	// The ban kicked the player (the warning went first).
+	// The ban kicked the player (the warnings went first).
 	var poll struct{ Commands []app.Command }
 	w := bridgeReq(t, h, "GET", "/bridge/poll?v=2", bridgeKey, "")
 	_ = json.Unmarshal(w.Body.Bytes(), &poll)
-	if len(poll.Commands) != 2 || poll.Commands[0].Type != "warn" || poll.Commands[1].Type != "kick" || !strings.Contains(poll.Commands[1].Reason, "cheats") {
+	// (Plus the warning for the user who has no rank on this server.)
+	if len(poll.Commands) != 3 || poll.Commands[0].Type != "warn" || poll.Commands[1].AccountID != accOther || poll.Commands[2].Type != "kick" || !strings.Contains(poll.Commands[2].Reason, "cheats") {
 		t.Fatalf("commands = %+v", poll.Commands)
 	}
 	// Panel audit has the in-game actions, marked as such.
@@ -366,7 +368,7 @@ func TestPlayersREST(t *testing.T) {
 		{owner, "GET", "/api/servers/s1/player-log?before=yesterday", "", 400, ""},
 		{mod, "POST", "/api/servers/s1/players/" + accPlayer + "/warn", `{"reason":"language"}`, 200, `"delivered":true`},
 		{mod, "POST", "/api/servers/s1/players/" + accNobody + "/kick", `{"reason":"afk"}`, 400, "isn't online"},
-		{mod, "POST", "/api/servers/s1/players/" + accOther + "/kick", `{"reason":"afk"}`, 403, `"code":"protected"`},
+		{mod, "POST", "/api/servers/s1/players/" + accOther + "/warn", `{"reason":"afk"}`, 200, ""},
 		{mod, "POST", "/api/servers/s1/players/" + accOwner + "/warn", `{"reason":"afk"}`, 403, `"code":"protected"`},
 		{owner, "POST", "/api/servers/s1/players/" + accMod + "/warn", `{"reason":"afk"}`, 200, ""},
 		{owner, "POST", "/api/me/game-link", "", 400, "Invalid request"},
