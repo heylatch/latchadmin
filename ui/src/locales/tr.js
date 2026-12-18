@@ -1647,6 +1647,7 @@ export default {
       source: {
         panel: "Panel",
         game: "Oyun",
+        script: "Script",
       },
       rejected: {
         whitelist: "Geri çevrildi: whitelist'te değil",
@@ -1682,6 +1683,7 @@ export default {
         goto: "Yanına gitti",
         bring: "Yanına çekti",
         waypoint: "İşarete ışınlandı",
+        teleport: "Işınladı",
         weather: "Havayı değiştirdi",
         time: "Saati değiştirdi",
         season: "Mevsimi değiştirdi",

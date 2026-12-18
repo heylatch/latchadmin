@@ -198,10 +198,8 @@ async function flush() {
 
 // --- Calls: the panel decides and answers ---
 
-export interface Actor {
-  accountId: string
-  name: string
-}
+// Who asks: the admin's game account (from the server's own player object), or a script by the label it gave.
+export type Actor = { accountId: string; name: string } | { script: string }
 export interface CallResult {
   ok: boolean
   data?: unknown

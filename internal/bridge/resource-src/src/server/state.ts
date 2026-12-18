@@ -18,6 +18,10 @@ export const online = new Map<string, Online>()
 export const self = new Map<string, SelfState>()
 export const frozen = new Set<string>()
 export const menuOpen = new Set<string>()
+// self tools a script switched on for a player (by key): a sync never takes these away, only a script, an admin or the
+// resource stopping does
+export const scriptTools = new Map<string, Set<Tool>>()
+export type Tool = 'noclip' | 'godmode' | 'invisible'
 // warnings waiting for the player's client, and the ones shown but not acknowledged yet (by accountId)
 export const pendingWarns = new Map<string, WarnCard[]>()
 export const shownWarns = new Map<string, Set<string>>()
@@ -44,6 +48,7 @@ export function untrack(p: GamePlayer): Online | null {
   self.delete(key)
   frozen.delete(key)
   menuOpen.delete(key)
+  scriptTools.delete(key)
   if (entry?.accountId) {
     pendingWarns.delete(entry.accountId)
     shownWarns.delete(entry.accountId)

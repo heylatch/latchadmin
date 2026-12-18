@@ -1647,6 +1647,7 @@ export default {
       source: {
         panel: "Panel",
         game: "Jeu",
+        script: "Script",
       },
       rejected: {
         whitelist: "Refusé : pas sur la whitelist",
@@ -1682,6 +1683,7 @@ export default {
         goto: "Est allé vers",
         bring: "A amené",
         waypoint: "Téléporté au point de passage",
+        teleport: "Téléporté",
         weather: "A changé la météo",
         time: "A changé l'heure",
         season: "A changé la saison",

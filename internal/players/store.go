@@ -317,6 +317,9 @@ func (s *Store) Forget(id string) {
 const (
 	SourcePanel = "panel"
 	SourceGame  = "game"
+	// SourceScript is another resource on the server, through the latchadmin resource's exports. Its actor is
+	// "script <label>", with the label the script gave.
+	SourceScript = "script"
 )
 
 // LogEntry is one line of a server's player log. Actor is a panel username, or a player name when the game reported

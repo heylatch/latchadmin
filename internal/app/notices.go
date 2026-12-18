@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/heylatch/latchadmin/internal/bridge"
+	"github.com/heylatch/latchadmin/internal/players"
 	"github.com/heylatch/latchadmin/internal/secret"
 	"github.com/heylatch/latchadmin/internal/store"
 	"github.com/heylatch/latchadmin/internal/supervisor"
@@ -196,6 +197,12 @@ func (a *App) prepareBridge(sv store.Server) []string {
 // Announce shows a message on every player's screen. It reports whether the server's bridge is connected (if it
 // isn't, the message waits two minutes for it, then is dropped).
 func (a *App) Announce(id, title, text, author string) (bool, error) {
+	return a.announce(id, title, text, author, players.SourcePanel)
+}
+
+// announce is Announce from a source: the panel, the in-game menu or a server script. The resource raises its
+// announce event only for the panel's (the others raised theirs when they asked).
+func (a *App) announce(id, title, text, author, source string) (bool, error) {
 	sv, ok := a.Store.Server(id)
 	if !ok {
 		return false, store.ErrNotFound
@@ -216,6 +223,7 @@ func (a *App) Announce(id, title, text, author string) (bool, error) {
 	}
 	n := bridge.Announcement(sv.NoticeLang, title, text, author)
 	n.ID = newNoticeID()
+	n.Source, n.By = source, author
 	a.notices.push(id, n)
 	a.Proc(id).Panelf("Announcement: %s", strings.TrimSpace(title+" "+text))
 	return a.NoticesConnected(id), nil

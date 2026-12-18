@@ -442,3 +442,114 @@ func TestBanTakesOnlyPickedIdents(t *testing.T) {
 		}
 	}
 }
+
+// A server script acting through the resource's exports ranks below every panel user with access to the server, and
+// what it does is logged and audited as "script <label>".
+func TestScriptActor(t *testing.T) {
+	a := gameApp(t)
+	report(t, a,
+		`{"type":"join","accountId":"`+accOwner+`","name":"Owner","discordId":"555000111222333444"}`,
+		`{"type":"join","accountId":"`+accMod+`","name":"Mod"}`,
+		`{"type":"join","accountId":"`+accOther+`","name":"Other"}`,
+		`{"type":"join","accountId":"`+accPlayer+`","name":"Ann"}`)
+	by := ScriptActor("anticheat")
+	for _, acc := range []string{accOwner, accMod, accViewer} {
+		if err := a.KickPlayer("s1", by, acc, "x"); !errors.Is(err, ErrProtected) {
+			t.Errorf("script kicked %s: %v", acc, err)
+		}
+		if _, err := a.WarnPlayer("s1", by, acc, "x"); !errors.Is(err, ErrProtected) {
+			t.Errorf("script warned %s: %v", acc, err)
+		}
+		if _, err := a.BanPlayer("s1", by, BanInput{AccountID: acc, Reason: "x"}); !errors.Is(err, ErrProtected) {
+			t.Errorf("script banned %s: %v", acc, err)
+		}
+	}
+	// An identifier a panel user's account reported can't be banned by a script.
+	in := BanInput{AccountID: accPlayer, Reason: "x", Idents: []players.IdentRef{{Kind: "discordId", Value: "555000111222333444"}}}
+	if _, err := a.BanPlayer("s1", by, in); !errors.Is(err, ErrProtected) {
+		t.Fatalf("script banned the owner's Discord ID: %v", err)
+	}
+	// A user without access to this server has no rank here.
+	if err := a.KickPlayer("s1", by, accOther, "afk"); err != nil {
+		t.Fatalf("kick a user of another server: %v", err)
+	}
+	ban, err := a.BanPlayer("s1", by, BanInput{AccountID: accPlayer, Reason: "cheats", Hours: 24})
+	if err != nil || ban.By != "script anticheat" {
+		t.Fatalf("ban: %+v %v", ban, err)
+	}
+	res, err := a.BridgePollV2(context.Background(), testKey, "")
+	if err != nil || len(res.Commands) != 2 {
+		t.Fatalf("commands: %+v %v", res.Commands, err)
+	}
+	kick, banKick := res.Commands[0], res.Commands[1]
+	if kick.Source != "script" || kick.Why != "afk" || kick.By != "script anticheat" || kick.Ban != nil {
+		t.Errorf("kick command = %+v", kick)
+	}
+	if banKick.Source != "script" || banKick.Ban == nil || banKick.Ban.ID != ban.ID || banKick.Ban.Hours != 24 || banKick.Ban.Reason != "cheats" || banKick.Ban.Until != ban.Until.UTC().Format(time.RFC3339) {
+		t.Errorf("ban command = %+v %+v", banKick, banKick.Ban)
+	}
+	// The ban exempts every panel user's account from its other identifiers: its author outranks nobody.
+	sy, err := a.BuildSync(server(t, a, "s1"), time.Now())
+	if err != nil || len(sy.Bans) != 1 || !slices.Contains(sy.Bans[0].Exempt, accOwner) || !slices.Contains(sy.Bans[0].Exempt, accMod) {
+		t.Fatalf("bans = %+v %v", sy.Bans, err)
+	}
+	// Logged with source script; audited with via script.
+	found := 0
+	for _, e := range a.Players.LogTail("s1", players.LogQuery{}) {
+		if e.Source == players.SourceScript && e.Actor == "script anticheat" && e.ActorID == "" && (e.Action == "kick" || e.Action == "ban") {
+			found++
+		}
+	}
+	if found != 2 {
+		t.Errorf("%d script entries in the player log", found)
+	}
+	audited := false
+	for _, e := range a.Store.AuditTail(10) {
+		if e.Action == "player.ban" && e.User == "script anticheat" && e.Detail["via"] == "script" {
+			audited = true
+		}
+	}
+	if !audited {
+		t.Error("script ban not audited")
+	}
+	// Commands from the panel and the menu say so.
+	if err := a.KickPlayer("s1", Actor{User: "owner"}, accMod, "x"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.WarnPlayer("s1", Actor{User: "owner", Source: players.SourceGame}, accMod, "x"); err != nil {
+		t.Fatal(err)
+	}
+	res, _ = a.BridgePollV2(context.Background(), testKey, sy.Rev)
+	if len(res.Commands) != 2 || res.Commands[0].Source != "panel" || res.Commands[1].Source != "game" {
+		t.Fatalf("sources = %+v", res.Commands)
+	}
+	// Game actions a script reports are logged as the script; a bad label is dropped.
+	report(t, a,
+		`{"type":"action","actor":{"script":"arena"},"action":"godmode.on","target":{"accountId":"`+accPlayer+`","name":"Ann"}}`,
+		`{"type":"action","actor":{"script":"bad/label"},"action":"heal"}`,
+		`{"type":"action","actor":{"script":" arena"},"action":"heal"}`,
+		`{"type":"action","actor":{"script":"arena"},"action":"teleport","detail":"1, 2, 3"}`,
+		`{"type":"action","actor":{"script":"arena"},"action":"kick"}`)
+	var got []players.LogEntry
+	for _, e := range a.Players.LogTail("s1", players.LogQuery{}) {
+		if e.Source == players.SourceScript && strings.HasPrefix(e.Actor, "script arena") {
+			got = append(got, e)
+		}
+	}
+	if len(got) != 2 || !slices.ContainsFunc(got, func(e players.LogEntry) bool {
+		return e.Action == "godmode.on" && e.TargetID == accPlayer && !e.Unverified
+	}) {
+		t.Fatalf("script actions = %+v", got)
+	}
+}
+
+func TestScriptLabels(t *testing.T) {
+	for label, ok := range map[string]bool{
+		"anticheat": true, "a": true, "my-events: arena_1.2": true, strings.Repeat("x", 40): true,
+		"": false, " x": false, "x ": false, strings.Repeat("x", 41): false, "a/b": false, "<b>": false, "é": false,
+	} {
+		if ValidScriptLabel(label) != ok {
+			t.Errorf("%q: %v", label, !ok)
+		}
+	}
+}

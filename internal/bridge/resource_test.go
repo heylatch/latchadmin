@@ -1,9 +1,11 @@
 package bridge
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -47,7 +49,7 @@ func TestManifestMatchesFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	m, err := readManifest(raw)
-	if err != nil || !m.LatchAdmin.Managed || m.Version != "2.0.0" {
+	if err != nil || !m.LatchAdmin.Managed || m.Version != "2.1.0" {
 		t.Fatalf("manifest: %+v %v", m, err)
 	}
 	s := string(raw)
@@ -64,9 +66,28 @@ func TestManifestMatchesFiles(t *testing.T) {
 			t.Errorf("old %s still embedded", f)
 		}
 	}
-	for _, e := range []string{`"isNoclip"`, `"isAdmin"`} {
-		if !strings.Contains(s, e) {
+	// The exports other resources use (docs/scripting.md); the harness checks the resource registers exactly these.
+	var full struct {
+		MafiaHub struct {
+			Exports []string `json:"exports"`
+		} `json:"mafiahub"`
+	}
+	if err := json.Unmarshal(raw, &full); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range []string{"isNoclip", "isAdmin", "isGodmode", "hasPermission", "adminOf", "setGodmode", "kick", "ban", "addGuard", "removeGuard"} {
+		if !slices.Contains(full.MafiaHub.Exports, e) {
 			t.Errorf("export %s missing", e)
 		}
+	}
+	if len(full.MafiaHub.Exports) != 35 {
+		t.Errorf("%d exports in the manifest", len(full.MafiaHub.Exports))
+	}
+	// The developers' declarations ship with the resource, but aren't sent to players.
+	if _, err := files.ReadFile("resource/types/latchadmin.d.ts"); err != nil {
+		t.Error("types/latchadmin.d.ts not embedded")
+	}
+	if strings.Contains(s, "latchadmin.d.ts") {
+		t.Error("the declarations are listed for clients")
 	}
 }

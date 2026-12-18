@@ -4,6 +4,7 @@
 //   dist/server.js    Node, CommonJS
 //   dist/client.js    browser IIFE for the game client
 //   web/index.html, web/app.js (React page, minified), web/style.css, web/fonts/*
+//   types/latchadmin.d.ts  declarations of the events and exports, for other resources' developers (not loaded)
 import { build } from 'esbuild'
 import { copyFileSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -16,6 +17,7 @@ const { version } = JSON.parse(readFileSync(join(here, 'package.json'), 'utf8'))
 rmSync(out, { recursive: true, force: true })
 mkdirSync(join(out, 'dist'), { recursive: true })
 mkdirSync(join(out, 'web', 'fonts'), { recursive: true })
+mkdirSync(join(out, 'types'), { recursive: true })
 
 const common = { bundle: true, logLevel: 'warning', legalComments: 'none', charset: 'utf8', absWorkingDir: here }
 
@@ -47,6 +49,46 @@ copyFileSync(join(here, 'web-src', 'index.html'), join(out, 'web', 'index.html')
 copyFileSync(join(here, 'web-src', 'style.css'), join(out, 'web', 'style.css'))
 const fonts = readdirSync(join(here, 'web-src', 'fonts')).sort()
 for (const f of fonts) copyFileSync(join(here, 'web-src', 'fonts', f), join(out, 'web', 'fonts', f))
+copyFileSync(join(here, 'types', 'latchadmin.d.ts'), join(out, 'types', 'latchadmin.d.ts'))
+
+// What src/server/api.ts registers; the harness checks the two lists match.
+const exportNames = [
+  'version',
+  'isAdmin',
+  'isNoclip',
+  'isGodmode',
+  'isInvisible',
+  'isFrozen',
+  'hasPermission',
+  'adminOf',
+  'admins',
+  'permissions',
+  'menuKey',
+  'caps',
+  'weathers',
+  'seasons',
+  'guardable',
+  'setNoclip',
+  'setGodmode',
+  'setInvisible',
+  'freeze',
+  'heal',
+  'revive',
+  'teleport',
+  'bring',
+  'setWeather',
+  'setTime',
+  'setSeason',
+  'kick',
+  'warn',
+  'ban',
+  'unban',
+  'announce',
+  'whitelistAdd',
+  'whitelistRemove',
+  'addGuard',
+  'removeGuard',
+]
 
 const manifest = {
   name: 'latchadmin',
@@ -59,7 +101,7 @@ const manifest = {
     serverScripts: ['dist/server.js'],
     clientScripts: ['dist/client.js'],
     files: ['dist/client.js', 'web/index.html', 'web/app.js', 'web/style.css', ...fonts.map((f) => `web/fonts/${f}`)],
-    exports: ['isNoclip', 'isAdmin'],
+    exports: exportNames,
     errorBehavior: 'continue',
   },
 }
