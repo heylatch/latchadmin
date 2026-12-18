@@ -1,0 +1,10 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": { "lib": ["ES2020"], "types": [] },
+  "include": [
+    "node_modules/@hogwartsmp/types/shared.d.ts",
+    "node_modules/@hogwartsmp/types/generated/client-api.d.ts",
+    "src/client/**/*.ts",
+    "src/shared/**/*.ts"
+  ]
+}

@@ -1,0 +1,123 @@
+// The connecting gate (Arcane MP's playerConnecting): bans and the whitelist from the last sync. A handler that throws
+// or takes longer than the admission timeout turns the player away, so everything here is caught and bounded.
+// Once LatchAdmin turned the resource off (410), the gate keeps the last sync's bans and whitelist for the rest of
+// this run instead of letting everyone in; it only stops reporting.
+import { fill } from '../shared/protocol'
+import { Events, log, str, type Loose } from './game'
+import * as panel from './panel'
+import * as sync from './sync'
+
+const FIRST_SYNC_WAIT_MS = 20000
+
+// Connection attempts allowed per window, per account and per address. Past them the attempt is turned away at once
+// and not reported, so a flood of attempts reaches neither the panel nor the request list. Addresses stay in this
+// process's memory only; they're never sent anywhere.
+export const TRIES_WINDOW_MS = 60000
+export const TRIES_PER_ACCOUNT = 6
+export const TRIES_PER_ADDRESS = 20
+const tries = new Map<string, number[]>()
+
+function tooFast(key: string, max: number, now: number): boolean {
+  if (!key) return false
+  const list = (tries.get(key) ?? []).filter((t) => now - t < TRIES_WINDOW_MS)
+  list.push(now)
+  tries.set(key, list)
+  return list.length > max
+}
+
+// forget old entries now and then, so the map doesn't grow with every address ever seen
+let swept = 0
+function sweep(now: number) {
+  if (now - swept < TRIES_WINDOW_MS) return
+  swept = now
+  for (const [k, list] of tries) if (!list.some((t) => now - t < TRIES_WINDOW_MS)) tries.delete(k)
+}
+
+function pending(c: Loose): boolean {
+  try {
+    return typeof c.isPending === 'function' ? c.isPending() !== false : true
+  } catch {
+    return true
+  }
+}
+
+// reject cuts the reason to what the game shows (512 bytes).
+function reject(c: Loose, reason: string) {
+  let r = reason
+  try {
+    const enc = new TextEncoder()
+    while (enc.encode(r).length > 500) r = r.slice(0, -8)
+  } catch {
+    r = r.slice(0, 160)
+  }
+  try {
+    c.reject(r)
+  } catch {}
+}
+
+function who(c: Loose) {
+  return {
+    accountId: str(c, 'accountId', 64).toLowerCase(),
+    name: str(c, 'nickname', 64),
+    discordName: str(c, 'discordName', 64),
+    steamId: str(c, 'steamId', 128),
+    discordId: str(c, 'discordId', 128),
+    hardwareId: str(c, 'hardwareId', 256),
+  }
+}
+
+export async function check(c: Loose): Promise<void> {
+  // off before any sync arrived: nothing to go by
+  if (panel.off && !sync.current) return
+  const now = Date.now()
+  sweep(now)
+  const account = str(c, 'accountId', 64).toLowerCase()
+  const address = str(c, 'ip', 64)
+  const fromAccount = tooFast(account && `a:${account}`, TRIES_PER_ACCOUNT, now)
+  const fromAddress = tooFast(address && `i:${address}`, TRIES_PER_ADDRESS, now)
+  if (fromAccount || fromAddress) {
+    reject(c, sync.text('tooFast'))
+    return
+  }
+  if (!sync.current) {
+    try {
+      c.update(sync.text('checking'))
+    } catch {}
+    const got = await sync.waitFor(FIRST_SYNC_WAIT_MS, () => !pending(c) || panel.off)
+    if (!pending(c) || (panel.off && !sync.current)) return
+    if (!got) {
+      reject(c, sync.text('starting'))
+      const p = who(c)
+      panel.report({ type: 'rejected', ...p, why: 'starting' })
+      return
+    }
+  }
+  const p = who(c)
+  const hit = sync.matchBan(p)
+  if (hit) {
+    const reason = hit.ban.reason || '-'
+    const msg = hit.ban.until ? fill(sync.text('bannedUntil'), { reason, until: sync.formatUntil(hit.ban.until) }) : fill(sync.text('banned'), { reason })
+    reject(c, msg)
+    panel.report({ type: 'rejected', ...p, why: 'ban', ...(hit.by !== 'accountId' ? { banId: hit.ban.id, matchedBy: hit.by } : {}) })
+    return
+  }
+  const s = sync.current!
+  // the whitelist and admin rights go by the proven accountId only; linked admins always get in
+  if (s.whitelistOn && !s.whitelist.has(p.accountId) && !sync.admin(p.accountId)) {
+    reject(c, sync.text('notWhitelisted'))
+    panel.report({ type: 'rejected', ...p, why: 'whitelist' })
+  }
+}
+
+export function install() {
+  if (!Events || typeof Events.on !== 'function') return
+  try {
+    Events.on('playerConnecting', async (c: Loose) => {
+      try {
+        await check(c)
+      } catch (error) {
+        log(`Access check failed: ${String(error)}`)
+      }
+    })
+  } catch {}
+}

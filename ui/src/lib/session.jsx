@@ -26,7 +26,7 @@ export function SessionProvider({ children }) {
 export const useSession = () => useContext(SessionContext)
 
 // Having the first also grants the second.
-const implied = { "console.write": "console.view", "config.edit": "config.view" }
+const implied = { "console.write": "console.view", "config.edit": "config.view", "ingame.players": "ingame.self" }
 
 export const hasPerm = (list, perm) => Boolean(list?.some((p) => p === "all" || p === perm || implied[p] === perm))
 

@@ -20,6 +20,7 @@ import (
 	"github.com/heylatch/latchadmin/internal/games"
 	"github.com/heylatch/latchadmin/internal/metrics"
 	"github.com/heylatch/latchadmin/internal/notify"
+	"github.com/heylatch/latchadmin/internal/players"
 	"github.com/heylatch/latchadmin/internal/release"
 	"github.com/heylatch/latchadmin/internal/secret"
 	"github.com/heylatch/latchadmin/internal/store"
@@ -29,6 +30,8 @@ import (
 type App struct {
 	Store   *store.Store
 	DataDir string
+	// Players holds each server's whitelist, bans, warnings, players seen and player log.
+	Players *players.Store
 	PIN     auth.SetupPIN
 	Jobs    *Jobs
 	Logf    func(format string, a ...any)
@@ -55,6 +58,7 @@ type App struct {
 	boardMu     sync.Mutex // one status board update at a time, so a board never gets two messages
 	resmon      resmonStore
 	notices     noticeHub
+	game        gameHub // players online, the resource's capabilities, commands and link codes
 	waits       waitHub // player counts, and work waiting for servers to empty
 	alerts      alertHub
 	loops       loopTracker
@@ -78,7 +82,10 @@ func New(dataDir string) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
-	a := &App{Store: st, DataDir: dataDir, procs: map[string]*supervisor.Proc{}, Jobs: newJobs(), Logf: log.Printf, Metrics: metrics.Open(filepath.Join(dataDir, "metrics.json.gz")), notes: make(chan notify.Event, 200), started: time.Now()}
+	a := &App{Store: st, DataDir: dataDir, procs: map[string]*supervisor.Proc{}, Jobs: newJobs(), Logf: log.Printf, Metrics: metrics.Open(filepath.Join(dataDir, "metrics.json.gz")), notes: make(chan notify.Event, 200), started: time.Now(),
+		Players: players.Open(filepath.Join(dataDir, "players"))}
+	// A removed server's player files stay removed, whatever its resource still reports.
+	a.Players.Known = st.HasServer
 	return a, nil
 }
 
@@ -223,6 +230,7 @@ func (a *App) onState(id string, s supervisor.State) {
 			p.RefreshPlayers()
 		}()
 	case supervisor.Stopped:
+		a.gameStopped(id)
 		a.Metrics.AddEvent(id, "stop", "")
 		// Not for the stop half of a restart, an update or the panel shutting down.
 		a.mu.Lock()
@@ -237,6 +245,7 @@ func (a *App) onState(id string, s supervisor.State) {
 			a.Notify(notify.Event{Kind: "server.stop", ServerID: id, Server: sv.Name, Link: "/servers/" + id, Fields: fields})
 		}
 	case supervisor.Crashed:
+		a.gameStopped(id)
 		st := a.Proc(id).Status()
 		a.Metrics.AddEvent(id, "crash", st.LastExit)
 		restart := "@noRestart"
@@ -353,6 +362,9 @@ func (a *App) Shutdown() {
 	wg.Wait()
 	a.boardsOffline()
 	_ = a.Metrics.Save()
+	if a.Players != nil {
+		a.Players.Flush()
+	}
 }
 
 // reopen undoes Shutdown's refusals after a panel update failed and the panel keeps running.
@@ -465,6 +477,10 @@ func (a *App) DeleteServer(id string) error {
 	a.Metrics.Forget(id)
 	a.resmon.forget(id)
 	a.notices.forget(id)
+	a.game.forget(id)
+	if a.Players != nil {
+		a.Players.Forget(id)
+	}
 	a.waits.forget(id)
 	a.refreshMu.Lock()
 	delete(a.lastRefresh, id)

@@ -1,0 +1,117 @@
+// Reading what LatchAdmin sends back (JSON from Go: camelCase expected, PascalCase accepted) and formatting it.
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type Obj = Record<string, any>
+
+export function f(o: unknown, name: string): unknown {
+  if (!o || typeof o !== 'object') return undefined
+  const r = o as Obj
+  if (name in r) return r[name]
+  const pascal = name.charAt(0).toUpperCase() + name.slice(1)
+  if (pascal in r) return r[pascal]
+  // Go style initialisms: accountId -> AccountID
+  const go = pascal.replace(/Id$/, 'ID')
+  return go in r ? r[go] : undefined
+}
+export const fs = (o: unknown, name: string) => {
+  const v = f(o, name)
+  return typeof v === 'string' ? v : typeof v === 'number' ? String(v) : ''
+}
+export const fn = (o: unknown, name: string) => {
+  const v = Number(f(o, name))
+  return Number.isFinite(v) ? v : 0
+}
+export const fa = (o: unknown, name: string): unknown[] => {
+  const v = f(o, name)
+  return Array.isArray(v) ? v : []
+}
+
+// Go's zero time (0001-01-01) and empty strings are "never".
+export function when(value: unknown): number | null {
+  if (typeof value === 'number') return value > 0 ? value : null
+  if (typeof value !== 'string' || !value) return null
+  const t = Date.parse(value)
+  return Number.isFinite(t) && t > Date.parse('1971-01-01') ? t : null
+}
+
+const pad = (n: number) => String(n).padStart(2, '0')
+
+export function dateTime(t: number | null): string {
+  if (t === null) return ''
+  const d = new Date(t)
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+export function clock(t: number | null): string {
+  if (t === null) return ''
+  const d = new Date(t)
+  const today = new Date()
+  const same = d.toDateString() === today.toDateString()
+  return same ? `${pad(d.getHours())}:${pad(d.getMinutes())}` : `${pad(d.getDate())}.${pad(d.getMonth() + 1)} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+export function ago(t: number | null, now = Date.now()): string {
+  if (t === null) return ''
+  const s = Math.max(0, Math.round((now - t) / 1000))
+  if (s < 60) return 'just now'
+  const m = Math.round(s / 60)
+  if (m < 60) return `${m} min ago`
+  const h = Math.round(m / 60)
+  if (h < 48) return `${h} h ago`
+  return `${Math.round(h / 24)} days ago`
+}
+
+export function duration(sec: number): string {
+  if (sec < 60) return `${Math.round(sec)} s`
+  const m = Math.round(sec / 60)
+  if (m < 60) return `${m} min`
+  const h = Math.floor(m / 60)
+  return `${h} h ${m % 60} min`
+}
+
+export const shortId = (id: string) => (id.length > 12 ? `${id.slice(0, 6)}…${id.slice(-4)}` : id)
+
+export const BAN_LENGTHS: Array<{ hours: number; label: string }> = [
+  { hours: 1, label: '1 hour' },
+  { hours: 24, label: '1 day' },
+  { hours: 72, label: '3 days' },
+  { hours: 168, label: '7 days' },
+  { hours: 720, label: '30 days' },
+  { hours: 0, label: 'Permanent' },
+]
+
+// Log action names from the panel's player log, in words.
+const ACTIONS: Record<string, string> = {
+  join: 'joined',
+  leave: 'left',
+  rejected: 'was turned away',
+  kick: 'kicked',
+  warn: 'warned',
+  ban: 'banned',
+  unban: 'lifted a ban on',
+  'ban.evade': 'tried to get around a ban',
+  'whitelist.on': 'turned the whitelist on',
+  'whitelist.off': 'turned the whitelist off',
+  'whitelist.add': 'whitelisted',
+  'whitelist.remove': 'removed from the whitelist',
+  'request.approve': 'approved the request of',
+  'request.deny': 'denied the request of',
+  announce: 'made an announcement',
+  'noclip.on': 'turned noclip on',
+  'noclip.off': 'turned noclip off',
+  'godmode.on': 'turned godmode on',
+  'godmode.off': 'turned godmode off',
+  'invisible.on': 'went invisible',
+  'invisible.off': 'became visible',
+  heal: 'healed',
+  revive: 'revived',
+  freeze: 'froze',
+  unfreeze: 'unfroze',
+  goto: 'went to',
+  bring: 'brought',
+  waypoint: 'teleported to a waypoint',
+  weather: 'changed the weather',
+  time: 'changed the time',
+  link: 'linked their game account',
+}
+export const actionWords = (a: string) => ACTIONS[a] ?? a

@@ -1,6 +1,7 @@
-// Package bridge holds the small "latchadmin" resource LatchAdmin puts into a server's resources/ folder, so the
-// panel can show announcements and restart warnings on players' screens. The files are built into the panel (no
-// download), written only into a folder that is LatchAdmin's own, and replaced when their version changes.
+// Package bridge holds the "latchadmin" resource LatchAdmin puts into a server's resources/ folder: in-game notices
+// (announcements, restart warnings), the admin menu for linked panel users, and the whitelist and ban check at the
+// door. The files are built into the panel (no download; source in resource-src, `npm run build` writes resource/),
+// written only into a folder that is LatchAdmin's own, and replaced when their version changes.
 package bridge
 
 import (
@@ -45,7 +46,7 @@ func Version() string {
 }
 
 // ErrNotOurs means resources/latchadmin exists but wasn't put there by LatchAdmin.
-var ErrNotOurs = errors.New("resources/latchadmin exists and isn't LatchAdmin's own resource; rename it to use in-game notices")
+var ErrNotOurs = errors.New("resources/latchadmin exists and isn't LatchAdmin's own resource; rename it to use LatchAdmin's in-game features (notices, admin menu, whitelist and bans)")
 
 // Work folders next to resources/, never inside it: the server would load a leftover copy there as a second
 // resource.
@@ -54,9 +55,13 @@ const (
 	oldDir     = ".latchadmin-bridge-old"
 )
 
+// legacy are the files of the 1.x resource (notices only). A folder an interrupted update left with some of them is
+// still LatchAdmin's; the next install replaces it whole, so none of them stays.
+var legacy = map[string]bool{"server.js": false, "client.js": false, "ui": true, "ui/index.html": false}
+
 // ours reports whether target is LatchAdmin's own resource folder: its package.json says "latchadmin":
 // {"managed": true}, or, when package.json is missing or cut off, every file in it has the name of one of the
-// resource's own files (what an interrupted update leaves). Anything else belongs to someone else.
+// resource's own files, current or 1.x (what an interrupted update leaves). Anything else belongs to someone else.
 func ours(target string) bool {
 	info, err := os.Lstat(target)
 	if err != nil || archive.IsLink(info) || !info.IsDir() {
@@ -71,6 +76,9 @@ func ours(target string) bool {
 		return false
 	}
 	own := map[string]bool{}
+	for name, dir := range legacy {
+		own[name] = dir
+	}
 	_ = fs.WalkDir(files, "resource", func(p string, d fs.DirEntry, err error) error {
 		if err == nil && p != "resource" {
 			own[strings.TrimPrefix(p, "resource/")] = d.IsDir()
@@ -233,6 +241,66 @@ var texts = map[string]map[string]string{
 		"minute":       "1 dakika",
 		"minutes":      "%d dakika",
 	},
+	"de": {
+		"announce":     "Ankündigung",
+		"announceFrom": "Ankündigung von %s",
+		"restartLabel": "Geplanter Neustart",
+		"restartTitle": "Der Server startet in %s neu",
+		"restartText":  "Bring zu Ende, was du gerade tust, und such dir einen sicheren Ort.",
+		"restartNow":   "Neustart läuft",
+		"minute":       "1 Minute",
+		"minutes":      "%d Minuten",
+	},
+	"es": {
+		"announce":     "Anuncio",
+		"announceFrom": "Anuncio de %s",
+		"restartLabel": "Reinicio programado",
+		"restartTitle": "El servidor se reinicia en %s",
+		"restartText":  "Termina lo que estás haciendo y busca un lugar seguro.",
+		"restartNow":   "Reiniciando ahora",
+		"minute":       "1 minuto",
+		"minutes":      "%d minutos",
+	},
+	"fr": {
+		"announce":     "Annonce",
+		"announceFrom": "Annonce de %s",
+		"restartLabel": "Redémarrage prévu",
+		"restartTitle": "Le serveur redémarre dans %s",
+		"restartText":  "Termine ce que tu fais et mets-toi à l'abri.",
+		"restartNow":   "Redémarrage en cours",
+		"minute":       "1 minute",
+		"minutes":      "%d minutes",
+	},
+	"it": {
+		"announce":     "Annuncio",
+		"announceFrom": "Annuncio di %s",
+		"restartLabel": "Riavvio programmato",
+		"restartTitle": "Il server si riavvia tra %s",
+		"restartText":  "Finisci quello che stai facendo e mettiti al sicuro.",
+		"restartNow":   "Riavvio in corso",
+		"minute":       "1 minuto",
+		"minutes":      "%d minuti",
+	},
+	"pt": {
+		"announce":     "Anúncio",
+		"announceFrom": "Anúncio de %s",
+		"restartLabel": "Reinício programado",
+		"restartTitle": "O servidor reinicia em %s",
+		"restartText":  "Termine o que está fazendo e procure um lugar seguro.",
+		"restartNow":   "Reiniciando agora",
+		"minute":       "1 minuto",
+		"minutes":      "%d minutos",
+	},
+	"ru": {
+		"announce":     "Объявление",
+		"announceFrom": "Объявление от %s",
+		"restartLabel": "Плановый перезапуск",
+		"restartTitle": "Сервер перезапустится через %s",
+		"restartText":  "Закончи то, что делаешь, и найди безопасное место.",
+		"restartNow":   "Перезапуск",
+		"minute":       "1 минуту",
+		"minutes":      "%d минут", // see ruMinutes for the other forms
+	},
 }
 
 func text(lang, key string) string {
@@ -255,9 +323,23 @@ func Announcement(lang, title, body, author string) Notice {
 func RestartWarning(lang string, seconds int) Notice {
 	mins := (seconds + 59) / 60
 	when := text(lang, "minute")
-	if mins != 1 {
+	if lang == "ru" {
+		when = ruMinutes(mins)
+	} else if mins != 1 {
 		when = fmt.Sprintf(text(lang, "minutes"), mins)
 	}
 	return Notice{Kind: "restart", Label: text(lang, "restartLabel"), Title: fmt.Sprintf(text(lang, "restartTitle"), when),
 		Text: text(lang, "restartText"), Seconds: seconds, Now: text(lang, "restartNow")}
+}
+
+// ruMinutes is "N минуту / минуты / минут" (accusative after "через") by Russian plural rules.
+func ruMinutes(n int) string {
+	switch {
+	case n%10 == 1 && n%100 != 11:
+		return fmt.Sprintf("%d минуту", n)
+	case n%10 >= 2 && n%10 <= 4 && (n%100 < 12 || n%100 > 14):
+		return fmt.Sprintf("%d минуты", n)
+	default:
+		return fmt.Sprintf("%d минут", n)
+	}
 }

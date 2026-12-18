@@ -21,6 +21,7 @@ import { ServerControls } from "@/pages/overview"
 import ConfigTab from "@/pages/server/config"
 import ConsoleTab from "@/pages/server/console"
 import PerformanceTab from "@/pages/server/performance"
+import PlayersTab, { PLAYER_PERMS } from "@/pages/server/players"
 import ResourcesTab from "@/pages/server/resources"
 import ScriptsTab from "@/pages/server/scripts"
 import SettingsTab from "@/pages/server/settings"
@@ -28,6 +29,7 @@ import UpdatesTab from "@/pages/server/updates"
 
 const TABS = [
   { id: "console", perm: "console.view", el: ConsoleTab },
+  { id: "players", any: PLAYER_PERMS, el: PlayersTab },
   { id: "performance", el: PerformanceTab },
   { id: "resources", el: ResourcesTab },
   { id: "scripts", el: ScriptsTab },
@@ -169,7 +171,7 @@ export default function ServerPage() {
   const { id, tab = "console" } = useParams()
   const { servers } = useOutletContext()
   const query = useApi(() => api.server(id), [id], { poll: 4000 })
-  const tabs = TABS.filter((x) => !x.perm || can(x.perm))
+  const tabs = TABS.filter((x) => (!x.perm || can(x.perm)) && (!x.any || x.any.some(can)))
   const current = tabs.find((x) => x.id === tab) ?? (tab === "console" ? tabs[0] : null)
   if (!current) return <Navigate to={`/servers/${id}`} replace />
   const reload = () => (query.reload(), servers.reload())
