@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.5.0
+
+**Added**
+- In-game admin menu (F10 by default, set per server):
+  - Tools for yourself: noclip with adjustable speed, godmode, invisibility, heal, revive, teleport to your waypoint.
+  - Actions on players: go to, bring, heal, revive, freeze, warn, kick, ban.
+  - The whitelist and its requests, bans, announcements, weather, time of day, season, and the action log.
+  - Each tab shows only with the matching permission.
+  - The menu is part of the `latchadmin` resource, now 2.1.0, which still shows announcements and restart warnings: one resource, one menu.
+- In-game account linking: get a code under Settings > In-game account (needs your password, and your 2FA code when it's on), then type `/latchadmin link CODE` in the game chat. Your panel permissions decide what you can do in the game.
+- Players tab on every server:
+  - Online players with kick, warn and ban.
+  - The whitelist with requests: players turned away show up there and are let in with one click.
+  - Bans, the player history with known identifiers, and the action log.
+- Bans, temporary or permanent, enforced at the connecting screen.
+  - A ban can also cover the player's Steam, Discord and hardware IDs. These are reported by the player's game, so only IDs that stayed the same for that account over 3 sessions and that no other account reported are ticked by default.
+  - A banned player coming back on another account is logged as a ban evasion attempt.
+- Warnings that the player has to acknowledge in the game. A warning sent while the player is offline shows at their next join.
+- New permissions: `players.view`, `players.whitelist`, `players.kick`, `players.ban`, `ingame.self`, `ingame.players` and `ingame.world`.
+  - A user only acts on players linked to users they outrank, and only on servers they can access.
+- Scripting API for other resources (`docs/scripting.md`):
+  - `latchadmin:<action>` server events for every admin action, and client events on the affected player's game.
+  - 35 exports through `Imports.get('latchadmin')`.
+  - Guards that can refuse an action with a reason.
+  - Script callers rank below every panel user. A TypeScript declaration file ships in the resource's `types/` folder.
+- Arcane MP gets everything. On Kingdoms Connected and Mafia 2 Online the resource checks what the game supports, and the panel and menu hide the rest.
+
+**Changed**
+- The in-game notices switch now turns the whole `latchadmin` resource on or off: notices, menu, whitelist and bans. The panel warns when the whitelist is on or bans are active while it's off.
+- The resource gets a new key every time the server starts, and its calls, connection attempts and link codes are rate limited.
+- Notice texts come in all 8 panel languages.
+
 ## 0.4.1
 
 **Fixed**
