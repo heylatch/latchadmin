@@ -901,8 +901,8 @@ export default {
         help: "Oyuncuların yanına gitme, onları yanına çekme, iyileştirme, canlandırma ve dondurma. Kendine yönetici araçlarını da kapsar.",
       },
       "ingame.world": {
-        label: "Hava ve saat",
-        help: "Sunucudaki herkes için havayı ve günün saatini değiştirme.",
+        label: "Hava, saat ve mevsim",
+        help: "Sunucudaki herkes için havayı, günün saatini ve mevsimi değiştirme.",
       },
     },
   },
@@ -1684,6 +1684,7 @@ export default {
         waypoint: "İşarete ışınlandı",
         weather: "Havayı değiştirdi",
         time: "Saati değiştirdi",
+        season: "Mevsimi değiştirdi",
         link: "Oyun içi hesabını bağladı",
       },
       sourceCol: "Kaynak",

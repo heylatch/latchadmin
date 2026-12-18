@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { ackCard, cards, cardsShown, dropNotice, notices, toasts, type NoticeItem } from '../bridge'
+import { ackCard, cards, cardsShown, dismissToast, dropNotice, notices, toastMs, toasts, type NoticeItem, type Toast } from '../bridge'
 import { Icon } from './ui'
 
 const mmss = (s: number) => {
@@ -92,7 +92,8 @@ export function WarnCards() {
         <p id="warn-reason" className="warn-reason">
           {c.reason}
         </p>
-        <button ref={button} type="button" className="primary wide" onClick={() => ackCard(c.warnId)}>
+        <button ref={button} type="button" className="primary wide lg" onClick={() => ackCard(c.warnId)}>
+          <Icon name="check" />
           {c.ack}
         </button>
       </div>
@@ -100,15 +101,42 @@ export function WarnCards() {
   )
 }
 
-export function Toasts() {
+// Bottom right, newest at the bottom. With the menu open they sit to its left so they never cover it.
+export function Toasts({ beside }: { beside: boolean }) {
   const list = useSyncExternalStore(toasts.subscribe, toasts.get)
   return (
-    <div className="toasts" role="status" aria-live="polite">
+    <div className={beside ? 'toasts beside' : 'toasts'} role="status" aria-live="polite">
       {list.map((t) => (
-        <div key={t.id} className={`toast ${t.tone}`}>
-          {t.text}
-        </div>
+        <ToastCard key={t.id} t={t} />
       ))}
+    </div>
+  )
+}
+
+const TONE_ICON: Record<Toast['tone'], string> = { success: 'check', error: 'x', info: 'info' }
+
+function ToastCard({ t }: { t: Toast }) {
+  const close = () => dismissToast(t.id)
+  return (
+    <div className={`toast ${t.tone}${t.leaving ? ' leaving' : ''}`}>
+      <span className="toast-icon">
+        <Icon name={TONE_ICON[t.tone]} />
+      </span>
+      <div className="toast-text">
+        {t.text}
+        {t.count > 1 ? (
+          <span key={t.stamp} className="toast-count" aria-label={`${t.count} times`}>
+            ×{t.count}
+          </span>
+        ) : null}
+      </div>
+      <button type="button" className="toast-close" aria-label="Dismiss" onClick={close}>
+        <Icon name="x" />
+      </button>
+      {/* the bar is the timer: when its animation ends the toast goes; hovering pauses it, a bump restarts it */}
+      <div className="toast-bar" aria-hidden="true">
+        <i key={t.stamp} className="timer" style={{ animationDuration: `${toastMs(t.tone)}ms` }} onAnimationEnd={close} />
+      </div>
     </div>
   )
 }

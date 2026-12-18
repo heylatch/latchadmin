@@ -37,6 +37,7 @@ const NO_CAPS: Caps = {
   revive: false,
   weather: false,
   time: false,
+  season: false,
   waypoint: false,
   menu: false,
 }

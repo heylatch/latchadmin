@@ -189,22 +189,25 @@ export function caps(): Caps {
     revive: can('revive'),
     weather: has(G.World, 'setWeather'),
     time: has(G.World, 'setTime'),
+    season: has(G.World, 'setSeason'),
     waypoint: arcane && onClient && teleport,
     menu: onClient && can('emit') && hasAccounts(),
   }
 }
 
-export function worldState(): { weather: string; hour: number; minute: number } | null {
+export function worldState(): { weather: string; hour: number; minute: number; season: number } | null {
   const W = G.World as Loose | undefined
   if (!W) return null
   const weather = read(W, 'weather')
   const hour = Number(read(W, 'hour'))
   const minute = Number(read(W, 'minute'))
+  const season = Number(read(W, 'season'))
   if (typeof weather !== 'string' && !Number.isFinite(hour)) return null
   return {
     weather: typeof weather === 'string' ? weather : '',
     hour: Number.isFinite(hour) ? hour : -1,
     minute: Number.isFinite(minute) ? minute : -1,
+    season: Number.isInteger(season) && season >= 0 && season <= 3 ? season : -1,
   }
 }
 

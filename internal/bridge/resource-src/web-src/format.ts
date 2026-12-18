@@ -71,14 +71,42 @@ export function duration(sec: number): string {
 
 export const shortId = (id: string) => (id.length > 12 ? `${id.slice(0, 6)}…${id.slice(-4)}` : id)
 
+// Compact span for badges and status lines: 45s, 12m, 1h 32m, 3d.
+export function span(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000))
+  if (s < 60) return `${s}s`
+  const m = Math.floor(s / 60)
+  if (m < 60) return `${m}m`
+  const h = Math.floor(m / 60)
+  if (h < 48) return m % 60 ? `${h}h ${m % 60}m` : `${h}h`
+  return `${Math.floor(h / 24)}d`
+}
+
+// A time still ahead, in words: "in 5 h", "in 2 days".
+export function ahead(t: number | null, now = Date.now()): string {
+  if (t === null) return ''
+  const m = Math.max(1, Math.round((t - now) / 60000))
+  if (m < 60) return `in ${m} min`
+  const h = Math.round(m / 60)
+  if (h < 48) return `in ${h} h`
+  return `in ${Math.round(h / 24)} days`
+}
+
+// Ban lengths offered as chips; "Custom" takes any number of hours.
 export const BAN_LENGTHS: Array<{ hours: number; label: string }> = [
-  { hours: 1, label: '1 hour' },
+  { hours: 1, label: '1 h' },
   { hours: 24, label: '1 day' },
-  { hours: 72, label: '3 days' },
   { hours: 168, label: '7 days' },
   { hours: 720, label: '30 days' },
   { hours: 0, label: 'Permanent' },
 ]
+export const MAX_BAN_HOURS = 24 * 365
+
+export function hoursText(h: number): string {
+  if (h <= 0) return 'permanently'
+  if (h % 24 === 0) return h === 24 ? '1 day' : `${h / 24} days`
+  return h === 1 ? '1 hour' : `${h} hours`
+}
 
 // Log action names from the panel's player log, in words.
 const ACTIONS: Record<string, string> = {
@@ -111,6 +139,7 @@ const ACTIONS: Record<string, string> = {
   bring: 'brought',
   waypoint: 'teleported to a waypoint',
   weather: 'changed the weather',
+  season: 'changed the season',
   time: 'changed the time',
   link: 'linked their game account',
 }

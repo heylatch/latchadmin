@@ -40,6 +40,12 @@ var PERMS = [
 ];
 var IDENT_KINDS = ["steamId", "discordId", "hardwareId"];
 var SPEED_LEVELS = 10;
+var SEASONS = [
+  { id: 0, label: "Spring" },
+  { id: 1, label: "Summer" },
+  { id: 2, label: "Autumn" },
+  { id: 3, label: "Winter" }
+];
 var WEATHERS = [
   { id: "Clear", label: "Clear" },
   { id: "LightClouds_01", label: "Light clouds" },
@@ -69,6 +75,7 @@ var OP_PERM = {
   freeze: "ingame.players",
   weather: "ingame.world",
   time: "ingame.world",
+  season: "ingame.world",
   announce: "console.write",
   kick: "players.kick",
   warn: "players.kick",
@@ -261,6 +268,7 @@ function caps() {
     revive: can("revive"),
     weather: has(G.World, "setWeather"),
     time: has(G.World, "setTime"),
+    season: has(G.World, "setSeason"),
     waypoint: arcane && onClient2 && teleport2,
     menu: onClient2 && can("emit") && hasAccounts()
   };
@@ -271,11 +279,13 @@ function worldState() {
   const weather = read(W, "weather");
   const hour = Number(read(W, "hour"));
   const minute = Number(read(W, "minute"));
+  const season = Number(read(W, "season"));
   if (typeof weather !== "string" && !Number.isFinite(hour)) return null;
   return {
     weather: typeof weather === "string" ? weather : "",
     hour: Number.isFinite(hour) ? hour : -1,
-    minute: Number.isFinite(minute) ? minute : -1
+    minute: Number.isFinite(minute) ? minute : -1,
+    season: Number.isInteger(season) && season >= 0 && season <= 3 ? season : -1
   };
 }
 var Events = G.Events;
@@ -1164,6 +1174,19 @@ var ops = {
     const hhmm = `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
     action(ctx.o, "time", null, hhmm);
     return { message: `Time set to ${hhmm}.`, data: { world: worldState() } };
+  },
+  season: (ctx) => {
+    need("season");
+    const s2 = SEASONS.find((x) => x.id === Number(ctx.args.season));
+    if (!s2) refuse("Pick a season.");
+    let ok = false;
+    try {
+      ok = World.setSeason(s2.id) !== false;
+    } catch {
+    }
+    if (!ok) refuse("The game didn't change the season.");
+    action(ctx.o, "season", null, s2.label);
+    return { message: `Season: ${s2.label}.`, data: { world: worldState() } };
   },
   // --- through LatchAdmin ---
   announce: (ctx) => {

@@ -901,8 +901,8 @@ export default {
         help: "Aller vers des joueurs et les amener, les soigner, les réanimer et les figer. Inclut les outils pour soi.",
       },
       "ingame.world": {
-        label: "Météo et heure",
-        help: "Changer la météo et l'heure de la journée pour tout le serveur.",
+        label: "Météo, heure et saison",
+        help: "Changer la météo, l'heure de la journée et la saison pour tout le serveur.",
       },
     },
   },
@@ -1684,6 +1684,7 @@ export default {
         waypoint: "Téléporté au point de passage",
         weather: "A changé la météo",
         time: "A changé l'heure",
+        season: "A changé la saison",
         link: "A lié un compte de jeu",
       },
       sourceCol: "Source",

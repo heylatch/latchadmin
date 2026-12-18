@@ -56,17 +56,37 @@ export const cards = store<WarnCard[]>([])
 
 export interface Toast {
   id: number
-  tone: string
+  tone: 'success' | 'error' | 'info'
   text: string
+  count: number // the same message again bumps this instead of stacking a copy
+  stamp: number // changes on each bump, which restarts the countdown
+  leaving: boolean
 }
 export const toasts = store<Toast[]>([])
+
+// How long a toast stays: errors longer, so there's time to read them. The countdown runs in CSS and pauses on hover.
+export const toastMs = (tone: string) => (tone === 'error' ? 6000 : 3500)
 
 let seq = 0
 export function toast(tone: string, text: string) {
   if (!text) return
-  const id = ++seq
-  toasts.set([...toasts.get(), { id, tone, text }].slice(-3))
-  setTimeout(() => toasts.set(toasts.get().filter((t) => t.id !== id)), tone === 'error' ? 6000 : 3500)
+  const t: Toast['tone'] = tone === 'error' || tone === 'success' ? tone : 'info'
+  const list = toasts.get()
+  const same = list.find((x) => !x.leaving && x.tone === t && x.text === text)
+  if (same) {
+    toasts.set(list.map((x) => (x === same ? { ...x, count: x.count + 1, stamp: ++seq } : x)))
+    return
+  }
+  // at most three: the oldest makes room, newest at the bottom
+  const kept = list.filter((x) => !x.leaving)
+  toasts.set([...kept.slice(-2), { id: ++seq, tone: t, text, count: 1, stamp: seq, leaving: false }])
+}
+// dismissToast plays the exit first, then drops the toast.
+export function dismissToast(id: number) {
+  const list = toasts.get()
+  if (!list.some((x) => x.id === id && !x.leaving)) return
+  toasts.set(list.map((x) => (x.id === id ? { ...x, leaving: true } : x)))
+  setTimeout(() => toasts.set(toasts.get().filter((x) => x.id !== id)), 140)
 }
 
 // --- Requests: act() resolves with the server's answer ---

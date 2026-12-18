@@ -61,6 +61,7 @@
     revive: false,
     weather: false,
     time: false,
+    season: false,
     waypoint: false,
     menu: false
   };

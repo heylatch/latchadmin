@@ -1,9 +1,35 @@
 import { useEffect, useState } from 'react'
-import { LIMITS, WEATHERS, hasPerm, type PageState } from '../../src/shared/protocol'
+import { LIMITS, SEASONS, WEATHERS, hasPerm, type PageState } from '../../src/shared/protocol'
 import { run } from '../bridge'
-import { Section, useBusy } from './ui'
+import { Counter, Icon, Section, Slider, Spinner, useBusy } from './ui'
 
 const pad = (n: number) => String(n).padStart(2, '0')
+const hhmm = (m: number) => `${pad(Math.floor(m / 60) % 24)}:${pad(m % 60)}`
+
+const WEATHER_ICONS: Record<string, string> = {
+  Clear: 'sun',
+  LightClouds_01: 'cloud-sun',
+  Overcast_01: 'cloud',
+  Overcast_Windy_01: 'wind',
+  LightRain_01: 'cloud-drizzle',
+  Rainy: 'cloud-rain',
+  Stormy_01: 'cloud-lightning',
+  StormyLarge_01: 'cloud-lightning',
+  Misty_01: 'cloud-fog',
+  SnowLight_01: 'cloud-snow',
+  Snow_01: 'snowflake',
+}
+
+const PRESETS: Array<{ at: number; label: string; icon: string }> = [
+  { at: 6 * 60, label: 'Dawn', icon: 'sunrise' },
+  { at: 12 * 60, label: 'Noon', icon: 'sun' },
+  { at: 19 * 60, label: 'Dusk', icon: 'sunset' },
+  { at: 0, label: 'Midnight', icon: 'moon' },
+]
+
+const DAY_END = 24 * 60 - 5
+
+const SEASON_ICONS = ['sprout', 'sun', 'leaf', 'snowflake']
 
 export function ServerTab({ state }: { state: PageState }) {
   const p = state.perms
@@ -12,26 +38,31 @@ export function ServerTab({ state }: { state: PageState }) {
   const [title, setTitle] = useState('')
   const [text, setText] = useState('')
   const w = state.world
-  const [weather, setWeather] = useState(w?.weather && WEATHERS.some((x) => x.id === w.weather) ? w.weather : 'Clear')
-  const [hour, setHour] = useState(w && w.hour >= 0 ? w.hour : 12)
-  const [minute, setMinute] = useState(w && w.minute >= 0 ? w.minute : 0)
+  const worldAt = w && w.hour >= 0 ? w.hour * 60 + Math.max(0, w.minute) : null
+  const [at, setAt] = useState(worldAt ?? 12 * 60)
   useEffect(() => {
-    if (w?.weather && WEATHERS.some((x) => x.id === w.weather)) setWeather(w.weather)
-  }, [w?.weather])
-  const current = w ? WEATHERS.find((x) => x.id === w.weather)?.label ?? w.weather : ''
+    if (worldAt !== null) setAt(Math.min(DAY_END, Math.round(worldAt / 5) * 5))
+  }, [worldAt])
   const world = hasPerm(p, 'ingame.world')
-  const validTime = Number.isInteger(hour) && hour >= 0 && hour <= 23 && Number.isInteger(minute) && minute >= 0 && minute <= 59
+  const players = state.players.length
+  const setTime = (m: number) => go('time', () => run('time', { hour: Math.floor(m / 60), minute: m % 60 }))
 
   return (
-    <>
+    <div className="stack">
       {hasPerm(p, 'console.write') ? (
-        <Section title="Announcement">
+        <Section title="Announcement" icon="announce">
           <div className="field">
-            <label htmlFor="a-title">Title</label>
+            <div className="field-head">
+              <label htmlFor="a-title">Title</label>
+              <Counter value={title.length} max={LIMITS.title} />
+            </div>
             <input id="a-title" maxLength={LIMITS.title} value={title} placeholder="Event tonight" onChange={(e) => setTitle(e.target.value)} />
           </div>
           <div className="field">
-            <label htmlFor="a-text">Message</label>
+            <div className="field-head">
+              <label htmlFor="a-text">Message</label>
+              <Counter value={text.length} max={LIMITS.text} />
+            </div>
             <textarea id="a-text" rows={3} maxLength={LIMITS.text} value={text} placeholder="Shown at the top of every player's screen" onChange={(e) => setText(e.target.value)} />
           </div>
           <button
@@ -48,68 +79,112 @@ export function ServerTab({ state }: { state: PageState }) {
               })
             }
           >
-            {busy === 'announce' ? 'Sending…' : 'Send to everyone'}
+            {busy === 'announce' ? <Spinner /> : <Icon name="send" />}
+            {busy === 'announce' ? 'Sending…' : players === 1 ? 'Send to 1 player' : `Send to ${players} players`}
           </button>
         </Section>
       ) : null}
       {world && c.weather ? (
-        <Section title="Weather" aside={current ? <span className="hint">Now: {current}</span> : undefined}>
-          <div className="row">
-            <div className="field">
-              <label htmlFor="weather">Weather</label>
-              <select id="weather" value={weather} onChange={(e) => setWeather(e.target.value)}>
-                {WEATHERS.map((x) => (
-                  <option key={x.id} value={x.id}>
-                    {x.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <button type="button" className="fit" disabled={!!busy} onClick={() => go('weather', () => run('weather', { name: weather }))}>
-              Apply
-            </button>
+        <Section title="Weather" icon="cloud">
+          <div className="weather" role="radiogroup" aria-label="Weather">
+            {WEATHERS.map((x) => {
+              const on = w?.weather === x.id
+              const pending = busy === `weather:${x.id}`
+              return (
+                <button
+                  key={x.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={on}
+                  className={on ? 'wx on' : 'wx'}
+                  disabled={!!busy && !pending}
+                  onClick={() => (on ? undefined : go(`weather:${x.id}`, () => run('weather', { name: x.id })))}
+                >
+                  {pending ? <Spinner /> : <Icon name={WEATHER_ICONS[x.id] ?? 'cloud'} />}
+                  <span>{x.label}</span>
+                </button>
+              )
+            })}
+          </div>
+        </Section>
+      ) : null}
+      {world && c.season ? (
+        <Section title="Season" icon="leaf">
+          <div className="weather seasons" role="radiogroup" aria-label="Season">
+            {SEASONS.map((x) => {
+              const on = w?.season === x.id
+              const pending = busy === `season:${x.id}`
+              return (
+                <button
+                  key={x.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={on}
+                  className={on ? 'wx on' : 'wx'}
+                  disabled={!!busy && !pending}
+                  onClick={() => (on ? undefined : go(`season:${x.id}`, () => run('season', { season: x.id })))}
+                >
+                  {pending ? <Spinner /> : <Icon name={SEASON_ICONS[x.id] ?? 'leaf'} />}
+                  <span>{x.label}</span>
+                </button>
+              )
+            })}
           </div>
         </Section>
       ) : null}
       {world && c.time ? (
-        <Section title="Time of day" aside={w && w.hour >= 0 ? <span className="hint mono">Now: {`${pad(w.hour)}:${pad(Math.max(0, w.minute))}`}</span> : undefined}>
-          <div className="row">
-            <div className="field">
-              <label htmlFor="hour">Hour</label>
-              <input id="hour" type="number" min={0} max={23} value={hour} onChange={(e) => setHour(Math.trunc(Number(e.target.value)))} />
-            </div>
-            <div className="field">
-              <label htmlFor="minute">Minute</label>
-              <input id="minute" type="number" min={0} max={59} value={minute} onChange={(e) => setMinute(Math.trunc(Number(e.target.value)))} />
-            </div>
-            <button type="button" className="fit" disabled={!!busy || !validTime} onClick={() => go('time', () => run('time', { hour, minute }))}>
-              Set
+        <Section
+          title="Time of day"
+          icon="clock"
+          aside={worldAt !== null ? <span className="hint">Now <span className="mono">{hhmm(worldAt)}</span></span> : undefined}
+        >
+          <div className="time-readout">
+            <span className="big mono">{hhmm(at)}</span>
+            <button type="button" className="primary small" disabled={!!busy || at === worldAt} onClick={() => setTime(at)}>
+              {busy === 'time' ? <Spinner /> : <Icon name="check" />}
+              Set time
             </button>
           </div>
+          <Slider
+            id="time"
+            label="time of day"
+            min={0}
+            max={DAY_END}
+            step={5}
+            nudge={30}
+            value={at}
+            valueText={hhmm(at)}
+            onChange={setAt}
+            marks={[
+              { at: 0, label: '00' },
+              { at: 360, label: '06' },
+              { at: 720, label: '12' },
+              { at: 1080, label: '18' },
+              { at: DAY_END, label: '24' },
+            ]}
+          />
           <div className="presets">
-            {[
-              [7, 0, 'Morning'],
-              [12, 0, 'Noon'],
-              [18, 30, 'Evening'],
-              [23, 0, 'Night'],
-            ].map(([h, m, label]) => (
+            {PRESETS.map((x) => (
               <button
-                key={label as string}
+                key={x.label}
                 type="button"
-                className="small"
+                className={worldAt === x.at ? 'chip on' : 'chip'}
                 disabled={!!busy}
                 onClick={() => {
-                  setHour(h as number)
-                  setMinute(m as number)
-                  go('time', () => run('time', { hour: h, minute: m }))
+                  setAt(x.at)
+                  setTime(x.at)
                 }}
               >
-                {label}
+                <Icon name={x.icon} />
+                <span className="chip-text">
+                  {x.label}
+                  <span className="mono">{hhmm(x.at)}</span>
+                </span>
               </button>
             ))}
           </div>
         </Section>
       ) : null}
-    </>
+    </div>
   )
 }
