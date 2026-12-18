@@ -58,6 +58,9 @@ func inputf(format string, a ...any) error { return &errInput{fmt.Sprintf(format
 // ErrProtected refuses an action on the game account of a panel user the actor doesn't outrank.
 var ErrProtected = errors.New("this player is linked to a panel user with rights you don't have, so you can't do that to them")
 
+// ErrProtectedIdent refuses a ban carrying an identifier that such a protected player has also reported.
+var ErrProtectedIdent = fmt.Errorf("%w (one of the picked IDs was also reported by their game account; untick it)", ErrProtected)
+
 // userOf returns the panel user acting.
 func (a *App) userOf(by Actor) (store.User, bool) {
 	var found store.User
@@ -89,6 +92,32 @@ func (a *App) guardTarget(by Actor, accountID string) error {
 		return nil
 	}
 	return ErrProtected
+}
+
+// guardIdents refuses a ban whose Steam, Discord or hardware ID some account the actor may not act on has also
+// reported: otherwise banning a low account with a higher user's identifier would lock that user out.
+func (a *App) guardIdents(id string, by Actor, ids players.IDs) error {
+	var accounts []string
+	err := a.Players.Read(id, func(b *players.Book) {
+		for _, kind := range []string{"steamId", "discordId", "hardwareId"} {
+			v := ids.Get(kind)
+			if v == "" {
+				continue
+			}
+			if e := b.Idents[kind+":"+v]; e != nil {
+				accounts = append(accounts, e.Accounts...)
+			}
+		}
+	})
+	if err != nil {
+		return err
+	}
+	for _, acc := range accounts {
+		if a.guardTarget(by, acc) != nil {
+			return ErrProtectedIdent
+		}
+	}
+	return nil
 }
 
 func reason(s string) (string, error) {
@@ -243,6 +272,9 @@ func (a *App) BanPlayer(id string, by Actor, in BanInput) (players.Ban, error) {
 		return players.Ban{}, err
 	}
 	if err := a.guardTarget(by, acc); err != nil {
+		return players.Ban{}, err
+	}
+	if err := a.guardIdents(id, by, ids); err != nil {
 		return players.Ban{}, err
 	}
 	now := time.Now().UTC()

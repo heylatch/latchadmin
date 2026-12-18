@@ -155,7 +155,9 @@ export type MatchedBy = 'accountId' | 'steamId' | 'discordId' | 'hardwareId'
 
 export function matchBan(ids: { accountId: string; steamId: string; discordId: string; hardwareId: string }): { ban: SyncBan; by: MatchedBy } | null {
   if (!current) return null
-  const kinds: MatchedBy[] = ['accountId', 'steamId', 'discordId', 'hardwareId']
+  // A linked admin is only turned away by a ban on their own accountId: anyone can report someone else's Steam,
+  // Discord or hardware ID, so those must never lock a panel user out of the game.
+  const kinds: MatchedBy[] = admin(ids.accountId) ? ['accountId'] : ['accountId', 'steamId', 'discordId', 'hardwareId']
   let found: { ban: SyncBan; by: MatchedBy } | null = null
   for (const b of current.bans) {
     if (!activeBan(b)) continue

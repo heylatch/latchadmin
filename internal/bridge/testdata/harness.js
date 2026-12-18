@@ -213,6 +213,9 @@ async function arcane() {
   const adminJoin = conn(ADMIN);
   await ev.fire("playerConnecting", adminJoin);
   check("gate: linked admins skip the whitelist", adminJoin.rejected === null);
+  const adminShared = conn(ADMIN, { steamId: "76561198000000001" });
+  await ev.fire("playerConnecting", adminShared);
+  check("gate: a linked admin is never turned away by a reported id on someone else's ban", adminShared.rejected === null, adminShared.rejected);
   await wait(350);
   const rej = lp.events("rejected");
   const evade = rej.find((e) => e.matchedBy);

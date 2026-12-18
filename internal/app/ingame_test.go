@@ -316,6 +316,15 @@ func TestRankProtection(t *testing.T) {
 	if _, err := a.BanPlayer("s1", Actor{User: "other", UserID: "u3"}, BanInput{AccountID: accOwner, Reason: "x"}); !errors.Is(err, ErrProtected) {
 		t.Fatalf("banned the owner: %v", err)
 	}
+	// A ban on an unlinked account can't carry an ID the owner's account also reported.
+	report(t, a, `{"type":"leave","accountId":"`+accOwner+`","name":"Owner"}`, `{"type":"join","accountId":"`+accOwner+`","name":"Owner","discordId":"555000111222333444"}`)
+	in := BanInput{AccountID: accPlayer, Reason: "x", Idents: []players.IdentRef{{Kind: "discordId", Value: "555000111222333444"}}}
+	if _, err := a.BanPlayer("s1", modActor, in); !errors.Is(err, ErrProtected) {
+		t.Fatalf("mod banned the owner's Discord ID: %v", err)
+	}
+	if _, err := a.BanPlayer("s1", Actor{User: "owner"}, in); err != nil {
+		t.Fatalf("owner can ban any ID: %v", err)
+	}
 	// The owner outranks the mod; anyone may act on themselves (found by name when the id isn't given).
 	if err := a.KickPlayer("s1", Actor{User: "owner"}, accMod, "x"); err != nil {
 		t.Fatal(err)

@@ -607,7 +607,7 @@ function activeBan(b, now = Date.now()) {
 }
 function matchBan(ids) {
   if (!current) return null;
-  const kinds = ["accountId", "steamId", "discordId", "hardwareId"];
+  const kinds = admin(ids.accountId) ? ["accountId"] : ["accountId", "steamId", "discordId", "hardwareId"];
   let found = null;
   for (const b of current.bans) {
     if (!activeBan(b)) continue;
