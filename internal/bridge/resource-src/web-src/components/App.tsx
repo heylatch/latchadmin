@@ -19,7 +19,7 @@ export function App() {
       <Notices />
       {state ? <Panel state={state} /> : null}
       <WarnCards />
-      <Toasts />
+      <Toasts beside={open} />
     </>
   )
 }

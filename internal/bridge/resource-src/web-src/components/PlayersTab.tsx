@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
 import { IDENT_KINDS, LIMITS, hasPerm, type Ident, type OnlinePlayer, type PageState } from '../../src/shared/protocol'
 import { act, run } from '../bridge'
-import { BAN_LENGTHS, ago, dateTime, duration, fa, fn, fs, shortId, when, type Obj } from '../format'
-import { ConfirmButton, Empty, Icon, Section, useBusy } from './ui'
+import { BAN_LENGTHS, MAX_BAN_HOURS, ago, dateTime, duration, fa, fn, fs, hoursText, shortId, span, when, type Obj } from '../format'
+import { Avatar, Callout, Checkbox, ConfirmButton, CopyButton, Counter, Empty, Icon, Section, Spinner, useBusy } from './ui'
 
 export function PlayersTab({ state, detail, setDetail }: { state: PageState; detail: string | null; setDetail: (id: string | null) => void }) {
   const [q, setQ] = useState('')
@@ -12,40 +12,79 @@ export function PlayersTab({ state, detail, setDetail }: { state: PageState; det
   const list = needle
     ? state.players.filter((x) => x.name.toLowerCase().includes(needle) || x.discordName.toLowerCase().includes(needle) || x.accountId.startsWith(needle))
     : state.players
+  const now = Date.now()
   return (
-    <>
+    <div className="stack">
       <div className="search">
         <Icon name="search" />
         <input type="search" placeholder="Search by name, Discord or account ID" aria-label="Search players" value={q} onChange={(e) => setQ(e.target.value)} />
+        {q ? (
+          <button type="button" className="search-clear" aria-label="Clear the search" onClick={() => setQ('')}>
+            <Icon name="x" />
+          </button>
+        ) : null}
       </div>
       <div className="list-head">
-        <span>
-          {state.players.length} online{needle ? `, ${list.length} shown` : ''}
-        </span>
+        <span className="list-title">Online</span>
+        <span className="count">{state.players.length}</span>
+        {needle ? <span className="list-note">{list.length} shown</span> : null}
       </div>
       {list.length === 0 ? (
-        <Empty>{state.players.length ? 'No player matches that search.' : 'Nobody is online right now.'}</Empty>
+        state.players.length ? (
+          <Empty icon="search" title="No match">
+            Nobody online matches "{q.trim()}". Try part of a name or an account ID.
+          </Empty>
+        ) : (
+          <Empty icon="users" title="Nobody is online">
+            Players show up here as soon as they join.
+          </Empty>
+        )
       ) : (
         <ul className="rows">
           {list.map((x) => (
             <li key={x.accountId}>
               <button type="button" className="row-btn" onClick={() => setDetail(x.accountId)}>
+                <Avatar name={x.name} />
                 <span className="row-main">
                   <span className="row-title">{x.name}</span>
-                  <span className="row-sub">{x.discordName ? x.discordName : <span className="mono">{shortId(x.accountId)}</span>}</span>
+                  <span className="row-sub">
+                    {x.discordName ? <span>{x.discordName}</span> : <span className="mono">{shortId(x.accountId)}</span>}
+                    <span className="sep" />
+                    <span className="nowrap">{span(now - x.since)}</span>
+                  </span>
                 </span>
                 <span className="badges">
-                  {x.accountId === state.me ? <span className="badge">You</span> : null}
+                  {x.accountId === state.me ? <span className="badge you">You</span> : null}
                   {x.admin ? <span className="badge">Admin</span> : null}
-                  {x.protected ? <span className="badge">Protected</span> : null}
-                  {x.frozen ? <span className="badge info">Frozen</span> : null}
+                  {x.protected ? (
+                    <span className="badge" title="Protected">
+                      <Icon name="lock" />
+                    </span>
+                  ) : null}
+                  {x.frozen ? (
+                    <span className="badge frozen">
+                      <Icon name="snowflake" />
+                      Frozen
+                    </span>
+                  ) : null}
                 </span>
+                <Icon name="chevron-right" className="chev" />
               </button>
             </li>
           ))}
         </ul>
       )}
-    </>
+    </div>
+  )
+}
+
+function Tile({ icon, label, onClick, disabled, busy, note }: { icon: string; label: string; onClick: () => void; disabled?: boolean; busy?: boolean; note?: string }) {
+  return (
+    <button type="button" className={busy ? 'tile busy' : 'tile'} disabled={disabled} onClick={onClick} title={note ? `${label}: ${note}` : undefined}>
+      <span className="tile-icon">{busy ? <Spinner /> : <Icon name={icon} />}</span>
+      <span className="tile-label">{label}</span>
+      {note ? <span className="tile-note">{note}</span> : null}
+    </button>
   )
 }
 
@@ -55,6 +94,8 @@ function PlayerDetail({ state, accountId, player, back }: { state: PageState; ac
   const [busy, go] = useBusy()
   const [reason, setReason] = useState('')
   const [hours, setHours] = useState(24)
+  const [custom, setCustom] = useState(false)
+  const [customHours, setCustomHours] = useState('72')
   const [history, setHistory] = useState<Obj | null>(null)
   const [historyError, setHistoryError] = useState('')
   const [picked, setPicked] = useState<Record<string, boolean>>({})
@@ -95,141 +136,235 @@ function PlayerDetail({ state, accountId, player, back }: { state: PageState; ac
   const movePerm = hasPerm(perms, 'ingame.players')
   const why = reason.trim()
   const chosen = idents.filter((i) => picked[i.kind]).map((i) => ({ kind: i.kind, value: i.value }))
+  const customN = Math.trunc(Number(customHours))
+  const customOk = Number.isFinite(customN) && customN >= 1 && customN <= MAX_BAN_HOURS
+  const banHours = custom ? customN : hours
+  const banReady = !!why && (!custom || customOk)
+  const note = shielded ? 'Protected' : undefined
+  const lock = !!busy || shielded
 
   return (
-    <>
-      <div className="detail-head">
-        <button type="button" className="ghost small" onClick={back}>
+    <div className="stack detail">
+      <div className="detail-nav">
+        <button type="button" className="ghost small back-btn" onClick={back}>
           <Icon name="back" /> All players
         </button>
       </div>
-      <div className="who">
-        <div className="who-name">{name}</div>
-        <dl className="details">
-          <dt>Account ID</dt>
-          <dd className="mono">{accountId}</dd>
+
+      <section className="card hero">
+        <div className="hero-top">
+          <Avatar name={name} size="lg" />
+          <div className="hero-text">
+            <div className="hero-name">{name}</div>
+            <div className="hero-status">
+              <span className={online ? 'live-dot' : 'live-dot off'} />
+              {online ? (
+                <span title={`Online since ${dateTime(player!.since)}`}>Online · {span(Date.now() - player!.since)}</span>
+              ) : (
+                <span>Not online any more</span>
+              )}
+              {self ? <span className="badge you">You</span> : null}
+              {player?.admin ? <span className="badge">Admin</span> : null}
+              {player?.frozen ? (
+                <span className="badge frozen">
+                  <Icon name="snowflake" />
+                  Frozen
+                </span>
+              ) : null}
+            </div>
+          </div>
+        </div>
+        <dl className="ids">
+          <div className="id-row">
+            <dt>Account ID</dt>
+            <dd className="mono">{accountId}</dd>
+            <CopyButton value={accountId} label="Copy the account ID" />
+          </div>
           {player?.discordName ? (
-            <>
+            <div className="id-row">
               <dt>Discord</dt>
               <dd>
-                {player.discordName} <span className="hint">reported by the client</span>
+                {player.discordName}
+                <span className="hint"> · reported by the client</span>
               </dd>
-            </>
+              <CopyButton value={player.discordName} label="Copy the Discord name" />
+            </div>
           ) : null}
-          <dt>Status</dt>
-          <dd>{online ? `Online since ${dateTime(player!.since)}${player!.frozen ? ', frozen' : ''}` : 'Not online any more'}</dd>
         </dl>
-      </div>
+      </section>
+
       {shielded && !self ? (
-        <div className="status">They're linked to a LatchAdmin user with rights you don't have, so you can't move, freeze, heal, warn, kick or ban them.</div>
+        <Callout icon="lock">
+          <strong>Protected.</strong> They're linked to a LatchAdmin user with rights you don't have, so you can't move, freeze, heal, warn, kick or
+          ban them.
+        </Callout>
       ) : null}
 
       {movePerm && online && !self ? (
-        <Section title="Move and help">
-          <div className="grid2">
-            {c.teleport ? (
-              <button type="button" disabled={!!busy || shielded} onClick={() => doing('goto', 'goto')}>
-                Go to
-              </button>
-            ) : null}
-            {c.teleport ? (
-              <button type="button" disabled={!!busy || shielded} onClick={() => doing('bring', 'bring')}>
-                Bring
-              </button>
-            ) : null}
-            {c.heal ? (
-              <button type="button" disabled={!!busy || shielded} onClick={() => doing('heal', 'heal')}>
-                Heal
-              </button>
-            ) : null}
-            {c.revive ? (
-              <button type="button" disabled={!!busy || shielded} onClick={() => doing('revive', 'revive')}>
-                Revive
-              </button>
-            ) : null}
+        <Section title="Move and help" icon="map-pin">
+          <div className="tiles">
+            {c.teleport ? <Tile icon="arrow-up-right" label="Go to" busy={busy === 'goto'} disabled={lock} note={note} onClick={() => doing('goto', 'goto')} /> : null}
+            {c.teleport ? <Tile icon="arrow-down-left" label="Bring" busy={busy === 'bring'} disabled={lock} note={note} onClick={() => doing('bring', 'bring')} /> : null}
+            {c.heal ? <Tile icon="heart" label="Heal" busy={busy === 'heal'} disabled={lock} note={note} onClick={() => doing('heal', 'heal')} /> : null}
+            {c.revive ? <Tile icon="heart-pulse" label="Revive" busy={busy === 'revive'} disabled={lock} note={note} onClick={() => doing('revive', 'revive')} /> : null}
             {c.freeze ? (
-              <button type="button" className="span2" disabled={!!busy || shielded} onClick={() => doing('freeze', 'freeze', { on: !player!.frozen })}>
-                {player!.frozen ? 'Unfreeze' : 'Freeze in place'}
-              </button>
+              <Tile
+                icon="snowflake"
+                label={player!.frozen ? 'Unfreeze' : 'Freeze'}
+                busy={busy === 'freeze'}
+                disabled={lock}
+                note={note}
+                onClick={() => doing('freeze', 'freeze', { on: !player!.frozen })}
+              />
             ) : null}
           </div>
         </Section>
       ) : null}
 
       {(hasPerm(perms, 'players.kick') || hasPerm(perms, 'players.ban')) && online && !self ? (
-        <Section title="Moderation">
+        <Section title="Moderation" icon="gavel">
           <div className="field">
-            <label htmlFor="reason">Reason</label>
-            <textarea id="reason" rows={2} maxLength={LIMITS.reason} value={reason} placeholder="What happened" disabled={shielded} onChange={(e) => setReason(e.target.value)} />
+            <div className="field-head">
+              <label htmlFor="reason">Reason</label>
+              <Counter value={reason.length} max={LIMITS.reason} />
+            </div>
+            <textarea id="reason" rows={3} maxLength={LIMITS.reason} value={reason} placeholder="What happened" disabled={shielded} onChange={(e) => setReason(e.target.value)} />
             <span className="hint">The player sees this. Needed for a warning, kick or ban.</span>
           </div>
           {hasPerm(perms, 'players.kick') ? (
             <div className="actions">
               <button type="button" className="grow" disabled={!!busy || !why || shielded} onClick={() => doing('warn', 'warn', { reason: why }, () => setReason(''))}>
+                {busy === 'warn' ? <Spinner /> : <Icon name="alert" />}
                 Warn
               </button>
               {c.kick ? (
-                <ConfirmButton className="danger grow" confirm="Confirm kick" disabled={!!busy || !why || shielded} onConfirm={() => doing('kick', 'kick', { reason: why }, back)}>
+                <ConfirmButton
+                  className="danger grow"
+                  confirm={
+                    <>
+                      <Icon name="user-x" />
+                      Confirm kick
+                    </>
+                  }
+                  disabled={!!busy || !why || shielded}
+                  onConfirm={() => doing('kick', 'kick', { reason: why }, back)}
+                >
+                  <Icon name="user-x" />
                   Kick
                 </ConfirmButton>
               ) : null}
             </div>
           ) : null}
           {hasPerm(perms, 'players.ban') ? (
-            <>
+            <div className="ban-box">
+              <div className="field">
+                <span className="label" id="ban-length">
+                  Ban length
+                </span>
+                <div className="chips grid3" role="radiogroup" aria-labelledby="ban-length">
+                  {BAN_LENGTHS.map((b) => (
+                    <button
+                      key={b.hours}
+                      type="button"
+                      role="radio"
+                      aria-checked={!custom && hours === b.hours}
+                      className={!custom && hours === b.hours ? 'chip on' : 'chip'}
+                      disabled={shielded}
+                      onClick={() => {
+                        setCustom(false)
+                        setHours(b.hours)
+                      }}
+                    >
+                      {b.label}
+                    </button>
+                  ))}
+                  <button type="button" role="radio" aria-checked={custom} className={custom ? 'chip on' : 'chip'} disabled={shielded} onClick={() => setCustom(true)}>
+                    Custom
+                  </button>
+                </div>
+                {custom ? (
+                  <div className="unit-input">
+                    <input
+                      type="number"
+                      min={1}
+                      max={MAX_BAN_HOURS}
+                      aria-label="Ban length in hours"
+                      aria-invalid={!customOk}
+                      value={customHours}
+                      disabled={shielded}
+                      onChange={(e) => setCustomHours(e.target.value)}
+                    />
+                    <span className="unit">hours</span>
+                    <span className={customOk ? 'hint' : 'hint bad'}>{customOk ? `= ${hoursText(customN)}` : `1 to ${MAX_BAN_HOURS}`}</span>
+                  </div>
+                ) : null}
+              </div>
               {idents.length ? (
                 <fieldset className="idents" disabled={shielded}>
                   <legend>Also ban these identifiers</legend>
                   {idents.map((i) => (
-                    <label key={i.kind} className="ident">
-                      <input type="checkbox" checked={!!picked[i.kind]} onChange={(e) => setPicked({ ...picked, [i.kind]: e.target.checked })} />
-                      <span className="ident-text">
-                        <span>
-                          {IDENT_LABELS[i.kind]} <span className="mono">{i.value}</span>
-                        </span>
-                        {i.trusted ? null : <span className="hint">{i.sharedWithOthers ? 'Also reported by another account' : 'Reported in fewer than 3 sessions'}</span>}
+                    <Checkbox key={i.kind} checked={!!picked[i.kind]} disabled={shielded} onChange={(v) => setPicked({ ...picked, [i.kind]: v })}>
+                      <span className="ident-line">
+                        <span className="ident-kind">{IDENT_LABELS[i.kind]}</span>
+                        <span className="mono">{i.value}</span>
                       </span>
-                    </label>
+                      <span className={i.trusted ? 'trust ok' : 'trust'}>
+                        <Icon name={i.trusted ? 'shield-check' : 'alert'} />
+                        {i.trusted
+                          ? `Trusted · seen in ${i.sessions} sessions`
+                          : i.sharedWithOthers
+                            ? 'Also reported by another account'
+                            : 'Reported in fewer than 3 sessions'}
+                      </span>
+                    </Checkbox>
                   ))}
-                  <span className="hint">They catch a banned player who comes back on a new account. Only trusted ones are ticked: the player's game reports them, so they can be faked.</span>
+                  <span className="hint">They catch a banned player who comes back on a new account. Only trusted ones start ticked: the game reports them, so they can be faked.</span>
                 </fieldset>
               ) : null}
-              <div className="row ban-row">
-                <div className="field">
-                  <label htmlFor="ban-length">Ban length</label>
-                  <select id="ban-length" value={hours} disabled={shielded} onChange={(e) => setHours(Number(e.target.value))}>
-                    {BAN_LENGTHS.map((b) => (
-                      <option key={b.hours} value={b.hours}>
-                        {b.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <ConfirmButton confirm="Confirm ban" disabled={!!busy || !why || shielded} onConfirm={() => doing('ban', 'ban', { reason: why, hours, idents: chosen }, back)}>
-                  Ban
-                </ConfirmButton>
-              </div>
-            </>
+              <ConfirmButton
+                className="danger solid wide"
+                confirm={
+                  <>
+                    <Icon name="gavel" />
+                    Confirm ban
+                  </>
+                }
+                disabled={!!busy || !banReady || shielded}
+                onConfirm={() => doing('ban', 'ban', { reason: why, hours: banHours, idents: chosen }, back)}
+              >
+                {busy === 'ban' ? <Spinner /> : <Icon name="gavel" />}
+                {banHours > 0 ? `Ban for ${hoursText(banHours)}` : 'Ban permanently'}
+              </ConfirmButton>
+            </div>
           ) : null}
         </Section>
       ) : null}
 
       {hasPerm(perms, 'players.whitelist') ? (
-        <Section title="Whitelist">
-          <div className="actions">
-            <button type="button" className="grow" disabled={!!busy} onClick={() => doing('wl', 'whitelist.add', { name })}>
-              Add to the whitelist
-            </button>
-          </div>
+        <Section title="Whitelist" icon="user-check">
+          <button type="button" className="wide" disabled={!!busy} onClick={() => doing('wl', 'whitelist.add', { name })}>
+            {busy === 'wl' ? <Spinner /> : <Icon name="user-plus" />}
+            Add to the whitelist
+          </button>
         </Section>
       ) : null}
 
       {hasPerm(perms, 'players.view') ? (
-        <Section title="History">
-          {historyError ? <div className="status bad">{historyError}</div> : history === null ? <div className="hint">Loading…</div> : <History h={history} />}
+        <Section title="History" icon="history">
+          {historyError ? (
+            <Callout tone="bad" icon="alert">
+              {historyError}
+            </Callout>
+          ) : history === null ? (
+            <div className="loading">
+              <Spinner /> Loading history…
+            </div>
+          ) : (
+            <History h={history} />
+          )}
         </Section>
       ) : null}
-    </>
+    </div>
   )
 }
 
@@ -247,60 +382,88 @@ function History({ h }: { h: Obj }) {
   const warnings = fa(h, 'warnings') as Obj[]
   const bans = fa(h, 'bans') as Obj[]
   const names = (fa(seen, 'names') as unknown[]).filter((n) => typeof n === 'string') as string[]
+  const current = fs(seen, 'name')
+  const others = names.length > 1 ? names.filter((n) => n !== current) : []
   return (
-    <>
+    <div className="history">
       {seen ? (
-        <dl className="details">
-          <dt>First seen</dt>
-          <dd>{dateTime(when(fs(seen, 'firstAt')))}</dd>
-          <dt>Last seen</dt>
-          <dd>{ago(when(fs(seen, 'lastAt')))}</dd>
-          <dt>Sessions</dt>
-          <dd>{fn(seen, 'sessions')}</dd>
-          <dt>Playtime</dt>
-          <dd>{duration(fn(seen, 'playtimeSec'))}</dd>
-          {names.length > 1 ? (
-            <>
-              <dt>Other names</dt>
-              <dd>{names.join(', ')}</dd>
-            </>
-          ) : null}
-        </dl>
+        <div className="stats">
+          <div className="stat">
+            <span className="stat-label">First seen</span>
+            <span className="stat-value">{dateTime(when(fs(seen, 'firstAt'))).slice(0, 10) || '-'}</span>
+          </div>
+          <div className="stat">
+            <span className="stat-label">Last seen</span>
+            <span className="stat-value">{ago(when(fs(seen, 'lastAt'))) || '-'}</span>
+          </div>
+          <div className="stat">
+            <span className="stat-label">Sessions</span>
+            <span className="stat-value">{fn(seen, 'sessions')}</span>
+          </div>
+          <div className="stat">
+            <span className="stat-label">Playtime</span>
+            <span className="stat-value">{duration(fn(seen, 'playtimeSec'))}</span>
+          </div>
+        </div>
       ) : (
         <div className="hint">No history yet.</div>
       )}
-      <h3>Warnings ({warnings.length})</h3>
+      {others.length ? (
+        <div className="aka">
+          <span className="hint">Also known as</span>
+          {others.map((n) => (
+            <span key={n} className="badge">
+              {n}
+            </span>
+          ))}
+        </div>
+      ) : null}
+      <h3>
+        Warnings <span className="count">{warnings.length}</span>
+      </h3>
       {warnings.length ? (
         <ul className="mini">
           {warnings.map((w, i) => (
             <li key={fs(w, 'id') || i}>
-              <span>{fs(w, 'reason')}</span>
-              <span className="hint">
-                {fs(w, 'by')} · {dateTime(when(fs(w, 'at')))}
-                {when(fs(w, 'seenAt')) ? ' · seen' : ' · not seen yet'}
+              <span className="mini-icon warn">
+                <Icon name="alert" />
+              </span>
+              <span className="mini-body">
+                <span>{fs(w, 'reason')}</span>
+                <span className="hint">
+                  {fs(w, 'by')} · {ago(when(fs(w, 'at')))}
+                  {when(fs(w, 'seenAt')) ? ' · seen' : ' · not seen yet'}
+                </span>
               </span>
             </li>
           ))}
         </ul>
       ) : (
-        <div className="hint">None.</div>
+        <div className="none">No warnings.</div>
       )}
-      <h3>Bans ({bans.length})</h3>
+      <h3>
+        Bans <span className="count">{bans.length}</span>
+      </h3>
       {bans.length ? (
         <ul className="mini">
           {bans.map((b, i) => (
             <li key={fs(b, 'id') || i}>
-              <span>{fs(b, 'reason')}</span>
-              <span className="hint">
-                {fs(b, 'by')} · {dateTime(when(fs(b, 'at')))} · {when(fs(b, 'until')) ? `until ${dateTime(when(fs(b, 'until')))}` : 'permanent'}
-                {when(fs(b, 'liftedAt')) ? ` · lifted by ${fs(b, 'liftedBy')}` : ''}
+              <span className="mini-icon bad">
+                <Icon name="ban" />
+              </span>
+              <span className="mini-body">
+                <span>{fs(b, 'reason')}</span>
+                <span className="hint">
+                  {fs(b, 'by')} · {dateTime(when(fs(b, 'at')))} · {when(fs(b, 'until')) ? `until ${dateTime(when(fs(b, 'until')))}` : 'permanent'}
+                  {when(fs(b, 'liftedAt')) ? ` · lifted by ${fs(b, 'liftedBy')}` : ''}
+                </span>
               </span>
             </li>
           ))}
         </ul>
       ) : (
-        <div className="hint">None.</div>
+        <div className="none">No bans.</div>
       )}
-    </>
+    </div>
   )
 }

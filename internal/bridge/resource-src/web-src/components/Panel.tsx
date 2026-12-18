@@ -8,20 +8,20 @@ import { MeTab } from './MeTab'
 import { PlayersTab } from './PlayersTab'
 import { ServerTab } from './ServerTab'
 import { WhitelistTab } from './WhitelistTab'
-import { IconButton } from './ui'
+import { Avatar, Empty, Icon, IconButton } from './ui'
 
 export type Tab = 'players' | 'me' | 'server' | 'whitelist' | 'bans' | 'log'
 
-export function tabsFor(s: PageState): Array<{ id: Tab; label: string }> {
+export function tabsFor(s: PageState): Array<{ id: Tab; label: string; icon: string }> {
   const p = s.perms
   const c = s.caps
-  const out: Array<{ id: Tab; label: string }> = []
-  if (p.some((x) => x.startsWith('players.')) || hasPerm(p, 'ingame.players')) out.push({ id: 'players', label: 'Players' })
-  if (hasPerm(p, 'ingame.self') && (c.noclip || c.godmode || c.invisible || c.heal || c.revive || c.waypoint)) out.push({ id: 'me', label: 'Me' })
-  if (hasPerm(p, 'console.write') || (hasPerm(p, 'ingame.world') && (c.weather || c.time))) out.push({ id: 'server', label: 'Server' })
-  if (hasPerm(p, 'players.whitelist')) out.push({ id: 'whitelist', label: 'Whitelist' })
-  if (hasPerm(p, 'players.ban')) out.push({ id: 'bans', label: 'Bans' })
-  if (hasPerm(p, 'players.view')) out.push({ id: 'log', label: 'Log' })
+  const out: Array<{ id: Tab; label: string; icon: string }> = []
+  if (p.some((x) => x.startsWith('players.')) || hasPerm(p, 'ingame.players')) out.push({ id: 'players', label: 'Players', icon: 'users' })
+  if (hasPerm(p, 'ingame.self') && (c.noclip || c.godmode || c.invisible || c.heal || c.revive || c.waypoint)) out.push({ id: 'me', label: 'Me', icon: 'user' })
+  if (hasPerm(p, 'console.write') || (hasPerm(p, 'ingame.world') && (c.weather || c.time))) out.push({ id: 'server', label: 'Server', icon: 'server' })
+  if (hasPerm(p, 'players.whitelist')) out.push({ id: 'whitelist', label: 'Whitelist', icon: 'user-check' })
+  if (hasPerm(p, 'players.ban')) out.push({ id: 'bans', label: 'Bans', icon: 'ban' })
+  if (hasPerm(p, 'players.view')) out.push({ id: 'log', label: 'Log', icon: 'list' })
   return out
 }
 
@@ -88,15 +88,32 @@ export function Panel({ state }: { state: PageState }) {
 
   if (!state.open) return null
   const flying = state.self.noclip
+  const at = Math.max(0, tabs.findIndex((t) => t.id === current))
+  const online = state.players.length
   return (
     <aside className="panel" aria-label="LatchAdmin admin menu">
       <header className="panel-head">
-        <h1>LatchAdmin</h1>
-        {state.user ? <span className="pill">{state.user}</span> : null}
-        <IconButton icon="close" label="Close the admin menu" onClick={() => send('close')} />
+        <span className="brand" aria-hidden="true">
+          <Icon name="shield-check" />
+        </span>
+        <div className="brand-text">
+          <h1>LatchAdmin</h1>
+          <div className="brand-sub">
+            <span className={online ? 'live-dot' : 'live-dot off'} />
+            {online === 1 ? '1 player online' : `${online} players online`}
+          </div>
+        </div>
+        {state.user ? (
+          <span className="user-chip" title={`Signed in as ${state.user}`}>
+            <Avatar name={state.user} size="sm" />
+            <span className="user-name">{state.user}</span>
+          </span>
+        ) : null}
+        <IconButton icon="close" label="Close the admin menu" className="close" onClick={() => send('close')} />
       </header>
       {tabs.length > 1 ? (
-        <nav className="tabs" role="tablist" aria-label="Sections">
+        <nav className="tabs" role="tablist" aria-label="Sections" style={{ ['--n' as string]: tabs.length, ['--i' as string]: at }}>
+          <span className="tab-ink" aria-hidden="true" />
           {tabs.map((t) => (
             <button
               key={t.id}
@@ -109,13 +126,18 @@ export function Panel({ state }: { state: PageState }) {
                 setDetail(null)
               }}
             >
-              {t.label}
+              <Icon name={t.icon} />
+              <span>{t.label}</span>
             </button>
           ))}
         </nav>
       ) : null}
-      <main className="body">
-        {tabs.length === 0 ? <div className="empty">Your LatchAdmin role has no in-game rights on this server.</div> : null}
+      <main className="body" key={current}>
+        {tabs.length === 0 ? (
+          <Empty icon="lock" title="No in-game rights">
+            Your LatchAdmin role has no in-game rights on this server. Ask an owner to add some in the panel.
+          </Empty>
+        ) : null}
         {current === 'players' && tabs.length ? <PlayersTab state={state} detail={detail} setDetail={setDetail} /> : null}
         {current === 'me' ? <MeTab state={state} /> : null}
         {current === 'server' ? <ServerTab state={state} /> : null}

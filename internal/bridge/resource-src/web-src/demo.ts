@@ -1,7 +1,8 @@
 // Sample data for a plain browser: open web/index.html with ?demo=players, detail, me, server, whitelist, bans, log,
-// warn or notices. Nothing here reaches a game.
-import { type ActResult, type OnlinePlayer, type PageState } from '../src/shared/protocol'
-import { initial, panelState, pushCard, pushNotice, resolveResult, setDemoHandler } from './bridge'
+// warn, notices or toasts. Nothing here reaches a game.
+import { WEATHERS, type ActResult, type OnlinePlayer, type PageState } from '../src/shared/protocol'
+import { initial, panelState, pushCard, pushNotice, resolveResult, setDemoHandler, toast } from './bridge'
+import { hoursText } from './format'
 
 const hex = (seed: number) => {
   let out = ''
@@ -86,22 +87,104 @@ export function runDemo() {
     initial.detail = hex(2)
   }
 
+  const pad = (n: number) => String(n).padStart(2, '0')
+  const nameOf = (id: unknown) => players.find((p) => p.accountId === id)?.name ?? 'That player'
+  const patchPlayer = (id: unknown, patch: Partial<OnlinePlayer>) => {
+    const st = panelState.get()!
+    panelState.set({ ...st, players: st.players.map((p) => (p.accountId === id ? { ...p, ...patch } : p)) })
+  }
+  const listName = (arr: Array<{ accountId: string; name: string }>, id: unknown) => arr.find((x) => x.accountId === id)?.name ?? 'That player'
+
+  // Answers like the real server's: what happened, in a few words. Reviving someone who isn't down fails, as it does
+  // in game, so the error toast can be seen.
+  const answer = (op: string, args: Record<string, unknown>): Omit<ActResult, 'req'> => {
+    const st = panelState.get()!
+    const who = nameOf(args.accountId)
+    switch (op) {
+      case 'lists':
+        return { ok: true, data: lists }
+      case 'history':
+        return { ok: true, data: history }
+      case 'noclip':
+      case 'godmode':
+      case 'invisible': {
+        const on = args.on === true
+        panelState.set({ ...st, self: { ...st.self, [op]: on } })
+        if (op === 'noclip') return { ok: true, message: on ? 'Noclip on.' : 'Noclip off.' }
+        if (op === 'godmode') return { ok: true, message: on ? 'Godmode on: you take no damage.' : 'Godmode off.' }
+        return { ok: true, message: on ? "You're invisible to other players." : "You're visible again." }
+      }
+      case 'speed':
+        panelState.set({ ...st, self: { ...st.self, speed: Number(args.speed) || st.self.speed } })
+        return { ok: true }
+      case 'heal':
+        return { ok: true, message: args.accountId ? `${who} healed.` : 'You were healed.' }
+      case 'revive':
+        return args.accountId ? { ok: false, error: `${who} isn't down, so there's nothing to revive.` } : { ok: true, message: 'You were revived.' }
+      case 'waypoint':
+        return { ok: true, message: 'Teleported to your waypoint.' }
+      case 'goto':
+        return { ok: true, message: `Teleported to ${who}.` }
+      case 'bring':
+        return { ok: true, message: `${who} was brought to you.` }
+      case 'freeze':
+        patchPlayer(args.accountId, { frozen: args.on === true })
+        return { ok: true, message: args.on ? `${who} is frozen in place.` : `${who} can move again.` }
+      case 'warn':
+        return { ok: true, message: `Warning sent to ${who}.` }
+      case 'kick':
+        return { ok: true, message: `${who} was kicked.` }
+      case 'ban': {
+        const h = Number(args.hours) || 0
+        return { ok: true, message: h > 0 ? `${who} was banned for ${hoursText(h)}.` : `${who} was banned permanently.` }
+      }
+      case 'whitelist.add':
+        return lists.whitelist.entries.some((e) => e.accountId === args.accountId || e.name === args.name)
+          ? { ok: false, error: `${String(args.name)} is already on the whitelist.` }
+          : { ok: true, message: `${String(args.name)} is on the whitelist.` }
+      case 'whitelist.set':
+        lists.whitelist.on = args.on === true
+        return { ok: true, message: args.on ? 'Whitelist on: only listed players get in.' : 'Whitelist off: everyone gets in.' }
+      case 'whitelist.remove': {
+        const n = listName(lists.whitelist.entries, args.accountId)
+        lists.whitelist.entries = lists.whitelist.entries.filter((e) => e.accountId !== args.accountId)
+        return { ok: true, message: `${n} was removed from the whitelist.` }
+      }
+      case 'request.approve':
+      case 'request.deny': {
+        const n = listName(lists.requests, args.accountId)
+        lists.requests = lists.requests.filter((r) => r.accountId !== args.accountId)
+        return { ok: true, message: op === 'request.approve' ? `${n} can join now.` : `Request from ${n} denied.` }
+      }
+      case 'unban': {
+        const b = lists.bans.find((x) => x.id === args.banId)
+        lists.bans = lists.bans.filter((x) => x.id !== args.banId)
+        return { ok: true, message: `Ban on ${b?.name ?? 'that player'} lifted.` }
+      }
+      case 'announce':
+        return { ok: true, message: `Announcement sent to ${st.players.length} players.` }
+      case 'weather': {
+        const label = WEATHERS.find((x) => x.id === args.name)?.label ?? String(args.name)
+        panelState.set({ ...st, world: { ...(st.world ?? { hour: 12, minute: 0 }), weather: String(args.name) } })
+        return { ok: true, message: `Weather: ${label}.` }
+      }
+      case 'time': {
+        const h = Number(args.hour)
+        const m = Number(args.minute)
+        panelState.set({ ...st, world: { ...(st.world ?? { weather: 'Clear' }), hour: h, minute: m } })
+        return { ok: true, message: `Time set to ${pad(h)}:${pad(m)}.` }
+      }
+      default:
+        return { ok: false, error: "This demo doesn't know that action." }
+    }
+  }
+
   setDemoHandler((action, payload) => {
     if (action === 'close') return panelState.set({ ...panelState.get()!, open: false })
     if (action === 'warnAck' || action !== 'act') return
     const req = Number(payload.req)
-    const op = String(payload.op)
-    const args = (payload.args ?? {}) as Record<string, unknown>
-    const r: ActResult = { req, ok: true }
-    if (op === 'lists') r.data = lists
-    else if (op === 'history') r.data = history
-    else if (op === 'noclip' || op === 'godmode' || op === 'invisible') {
-      const s = panelState.get()!
-      panelState.set({ ...s, self: { ...s.self, [op]: args.on === true } })
-      r.message = `${op} ${args.on ? 'on' : 'off'}.`
-    } else if (op === 'kick') r.message = 'Bram Holloway kicked.'
-    else r.message = 'Done.'
-    setTimeout(() => resolveResult(r), 250)
+    const r: ActResult = { req, ...answer(String(payload.op), (payload.args ?? {}) as Record<string, unknown>) }
+    setTimeout(() => resolveResult(r), 300)
   })
 
   panelState.set(state)
@@ -109,5 +192,16 @@ export function runDemo() {
     pushNotice({ kind: 'announce', label: 'Announcement from deniz', title: 'Event at the market square tonight', text: 'Doors open at 20:00. Bring a friend.' })
   }
   if (mode === 'notices') pushNotice({ kind: 'restart', label: 'Scheduled restart', title: 'The server restarts in 5 minutes', text: "Finish what you're doing and find a safe spot.", seconds: 299, now: 'Restarting now' })
+  if (mode === 'toasts') {
+    // success, an error, and the same message twice (one card with a counter, not two cards); repeats so it can be watched
+    const show = () => {
+      setTimeout(() => toast('success', 'Godmode on: you take no damage.'), 200)
+      setTimeout(() => toast('error', "Bram Holloway isn't down, so there's nothing to revive."), 500)
+      setTimeout(() => toast('success', 'Bram Holloway healed.'), 800)
+      setTimeout(() => toast('success', 'Bram Holloway healed.'), 1100)
+    }
+    show()
+    setInterval(show, 9000)
+  }
   if (mode === 'warn') pushCard({ warnId: 'w2', label: 'Warning', title: 'Warning from ada', reason: 'Please keep voice chat in character inside the castle. This is your first warning.', ack: 'I understand' })
 }

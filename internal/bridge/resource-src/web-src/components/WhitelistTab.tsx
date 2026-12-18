@@ -2,12 +2,27 @@ import { useState } from 'react'
 import { run } from '../bridge'
 import { ago, dateTime, f, fa, fn, fs, shortId, when, type Obj } from '../format'
 import type { Lists } from './Panel'
-import { ConfirmButton, Empty, IconButton, Section, Switch, useBusy } from './ui'
+import { Avatar, Callout, ConfirmButton, Empty, Icon, IconButton, Section, Skeleton, Switch, useBusy } from './ui'
 
 export function ListsStatus({ lists }: { lists: Lists }) {
-  if (lists.error) return <div className="status bad">{lists.error}</div>
-  if (!lists.data) return <div className="hint">{lists.loading ? 'Loading…' : ''}</div>
+  if (lists.error)
+    return (
+      <Callout tone="bad" icon="alert">
+        <div className="callout-row">
+          <span>{lists.error}</span>
+          <button type="button" className="small" onClick={lists.load} disabled={lists.loading}>
+            <Icon name="refresh" />
+            Retry
+          </button>
+        </div>
+      </Callout>
+    )
+  if (!lists.data) return <Section title="Loading" icon="refresh">{<Skeleton rows={4} />}</Section>
   return null
+}
+
+export function RefreshButton({ lists }: { lists: Lists }) {
+  return <IconButton icon="refresh" label="Refresh" className={lists.loading ? 'spinning' : undefined} onClick={lists.load} disabled={lists.loading} />
 }
 
 export function WhitelistTab({ lists }: { lists: Lists }) {
@@ -26,11 +41,11 @@ export function WhitelistTab({ lists }: { lists: Lists }) {
   const shown = needle ? entries.filter((e) => fs(e, 'name').toLowerCase().includes(needle) || fs(e, 'accountId').startsWith(needle)) : entries
 
   return (
-    <>
+    <div className="stack">
       <ListsStatus lists={lists} />
       {lists.data ? (
         <>
-          <Section title="Whitelist" aside={<IconButton icon="refresh" label="Refresh" onClick={lists.load} disabled={lists.loading} />}>
+          <Section title="Whitelist" icon="shield" aside={<RefreshButton lists={lists} />}>
             <Switch
               label={on ? 'On: only listed players get in' : 'Off: everyone gets in'}
               hint="Linked admins always get in."
@@ -39,30 +54,41 @@ export function WhitelistTab({ lists }: { lists: Lists }) {
               onChange={(v) => doing('set', 'whitelist.set', { on: v })}
             />
           </Section>
-          <Section title={`Requests (${requests.length})`}>
+          <Section title="Requests" icon="clock" aside={<span className={requests.length ? 'count hot' : 'count'}>{requests.length}</span>}>
             {requests.length === 0 ? (
-              <Empty>No one is waiting. Players turned away by the whitelist show up here.</Empty>
+              <Empty icon="user-check" title="No one is waiting">
+                Players the whitelist turns away show up here to approve.
+              </Empty>
             ) : (
               <ul className="rows">
                 {requests.map((r) => {
                   const id = fs(r, 'accountId')
                   const tries = fn(r, 'tries')
+                  const name = fs(r, 'name') || shortId(id)
                   return (
                     <li key={id} className="row-static">
+                      <Avatar name={name} />
                       <span className="row-main">
-                        <span className="row-title">{fs(r, 'name') || shortId(id)}</span>
+                        <span className="row-title">{name}</span>
                         <span className="row-sub">
-                          {fs(r, 'discordName') ? `${fs(r, 'discordName')} · ` : ''}
-                          {tries > 1 ? `${tries} tries, ` : ''}last {ago(when(fs(r, 'lastAt')))}
+                          {fs(r, 'discordName') ? (
+                            <>
+                              <span>{fs(r, 'discordName')}</span>
+                              <span className="sep" />
+                            </>
+                          ) : null}
+                          {tries > 1 ? (
+                            <>
+                              <span className="nowrap">{tries} tries</span>
+                              <span className="sep" />
+                            </>
+                          ) : null}
+                          <span className="nowrap">{ago(when(fs(r, 'lastAt')))}</span>
                         </span>
                       </span>
                       <span className="row-actions">
-                        <button type="button" className="primary small" disabled={!!busy} onClick={() => doing(`a${id}`, 'request.approve', { accountId: id })}>
-                          Approve
-                        </button>
-                        <button type="button" className="small" disabled={!!busy} onClick={() => doing(`d${id}`, 'request.deny', { accountId: id })}>
-                          Deny
-                        </button>
+                        <IconButton icon="check" label={`Approve ${name}`} className="approve" disabled={!!busy} onClick={() => doing(`a${id}`, 'request.approve', { accountId: id })} />
+                        <IconButton icon="x" label={`Deny ${name}`} className="deny" disabled={!!busy} onClick={() => doing(`d${id}`, 'request.deny', { accountId: id })} />
                       </span>
                     </li>
                   )
@@ -70,28 +96,50 @@ export function WhitelistTab({ lists }: { lists: Lists }) {
               </ul>
             )}
           </Section>
-          <Section title={`On the list (${entries.length})`}>
+          <Section title="On the list" icon="list" aside={<span className="count">{entries.length}</span>}>
             {entries.length > 6 ? (
-              <input type="search" className="filter" placeholder="Filter by name or account ID" aria-label="Filter the whitelist" value={q} onChange={(e) => setQ(e.target.value)} />
+              <div className="search filter">
+                <Icon name="search" />
+                <input type="search" placeholder="Filter by name or account ID" aria-label="Filter the whitelist" value={q} onChange={(e) => setQ(e.target.value)} />
+              </div>
             ) : null}
             {shown.length === 0 ? (
-              <Empty>{entries.length ? 'Nothing matches.' : 'The whitelist is empty.'}</Empty>
+              entries.length ? (
+                <Empty icon="search" title="Nothing matches">
+                  Try part of a name or an account ID.
+                </Empty>
+              ) : (
+                <Empty icon="user-plus" title="The whitelist is empty">
+                  Add players from their page in the Players tab, or approve a request.
+                </Empty>
+              )
             ) : (
               <ul className="rows">
                 {shown.map((e) => {
                   const id = fs(e, 'accountId')
+                  const name = fs(e, 'name') || shortId(id)
+                  const added = when(fs(e, 'addedAt'))
                   return (
                     <li key={id} className="row-static">
+                      <Avatar name={name} />
                       <span className="row-main">
-                        <span className="row-title">{fs(e, 'name') || shortId(id)}</span>
-                        <span className="row-sub">
-                          {fs(e, 'addedBy') ? `added by ${fs(e, 'addedBy')}, ` : ''}
-                          {dateTime(when(fs(e, 'addedAt')))}
-                          {fs(e, 'note') ? ` · ${fs(e, 'note')}` : ''}
+                        <span className="row-title">
+                          {name}
+                          {fs(e, 'note') ? <span className="badge">{fs(e, 'note')}</span> : null}
+                        </span>
+                        <span className="row-sub" title={dateTime(added)}>
+                          {fs(e, 'addedBy') ? `Added by ${fs(e, 'addedBy')} · ` : 'Added '}
+                          {ago(added)}
                         </span>
                       </span>
-                      <ConfirmButton className="danger small" confirm="Remove?" disabled={!!busy} onConfirm={() => doing(`r${id}`, 'whitelist.remove', { accountId: id })}>
-                        Remove
+                      <ConfirmButton
+                        className="icon-btn danger-icon"
+                        label={`Remove ${name} from the whitelist`}
+                        confirm={<span className="confirm-text">Remove?</span>}
+                        disabled={!!busy}
+                        onConfirm={() => doing(`r${id}`, 'whitelist.remove', { accountId: id })}
+                      >
+                        <Icon name="trash" />
                       </ConfirmButton>
                     </li>
                   )
@@ -101,6 +149,6 @@ export function WhitelistTab({ lists }: { lists: Lists }) {
           </Section>
         </>
       ) : null}
-    </>
+    </div>
   )
 }

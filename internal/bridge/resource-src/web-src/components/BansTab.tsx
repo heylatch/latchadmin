@@ -1,8 +1,8 @@
 import { run } from '../bridge'
-import { dateTime, fa, fs, shortId, when, type Obj } from '../format'
+import { ago, ahead, dateTime, fa, fs, shortId, when, type Obj } from '../format'
 import type { Lists } from './Panel'
-import { ConfirmButton, Empty, IconButton, Section, useBusy } from './ui'
-import { ListsStatus } from './WhitelistTab'
+import { ConfirmButton, Empty, Icon, Section, useBusy } from './ui'
+import { ListsStatus, RefreshButton } from './WhitelistTab'
 
 const COVERS: Array<[string, string]> = [
   ['steamId', 'Steam'],
@@ -19,30 +19,56 @@ export function BansTab({ lists }: { lists: Lists }) {
     return !when(fs(b, 'liftedAt')) && (until === null || until > now)
   })
   return (
-    <>
+    <div className="stack">
       <ListsStatus lists={lists} />
       {lists.data ? (
-        <Section title={`Active bans (${bans.length})`} aside={<IconButton icon="refresh" label="Refresh" onClick={lists.load} disabled={lists.loading} />}>
+        <Section
+          title="Active bans"
+          icon="ban"
+          aside={
+            <span className="head-tools">
+              <span className="count">{bans.length}</span>
+              <RefreshButton lists={lists} />
+            </span>
+          }
+        >
           {bans.length === 0 ? (
-            <Empty>No active bans.</Empty>
+            <Empty icon="shield-check" title="No active bans">
+              Ban a player from their page in the Players tab. Bans from the panel show up here too.
+            </Empty>
           ) : (
             <ul className="rows">
               {bans.map((b) => {
                 const id = fs(b, 'id')
                 const until = when(fs(b, 'until'))
+                const at = when(fs(b, 'at'))
                 const covers = COVERS.filter(([k]) => fs(b, k))
                 return (
                   <li key={id} className="row-static ban">
+                    <span className="ban-icon">
+                      <Icon name="ban" />
+                    </span>
                     <span className="row-main">
                       <span className="row-title">
                         {fs(b, 'name') || shortId(fs(b, 'accountId'))}
-                        <span className={until ? 'badge' : 'badge danger'}>{until ? `until ${dateTime(until)}` : 'Permanent'}</span>
+                        <span className={until ? 'badge' : 'badge danger'} title={until ? `Until ${dateTime(until)}` : undefined}>
+                          {until ? `Ends ${ahead(until, now)}` : 'Permanent'}
+                        </span>
                       </span>
                       <span className="row-text">{fs(b, 'reason')}</span>
-                      <span className="row-sub">
-                        by {fs(b, 'by') || 'unknown'}, {dateTime(when(fs(b, 'at')))}
-                        {covers.length ? ` · also covers ${covers.map(([, l]) => l).join(', ')}` : ''}
+                      <span className="row-sub" title={dateTime(at)}>
+                        By {fs(b, 'by') || 'unknown'} · {ago(at)}
                       </span>
+                      {covers.length ? (
+                        <span className="covers">
+                          <span className="hint">Also covers</span>
+                          {covers.map(([, l]) => (
+                            <span key={l} className="badge">
+                              {l}
+                            </span>
+                          ))}
+                        </span>
+                      ) : null}
                     </span>
                     <ConfirmButton className="small" confirm="Lift it?" disabled={!!busy} onConfirm={() => go(id, async () => (await run('unban', { banId: id })).ok && lists.load())}>
                       Lift
@@ -54,6 +80,6 @@ export function BansTab({ lists }: { lists: Lists }) {
           )}
         </Section>
       ) : null}
-    </>
+    </div>
   )
 }
