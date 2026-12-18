@@ -1,7 +1,8 @@
 import { useState } from "react"
 import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
-import { MegaphoneIcon } from "lucide-react"
+import { MegaphoneIcon, TriangleAlertIcon } from "lucide-react"
+import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardAction, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
@@ -11,24 +12,34 @@ import { Spinner } from "@/components/ui/spinner"
 import { Switch } from "@/components/ui/switch"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { AnnounceDialog } from "@/components/announce-dialog"
+import { ConfirmDialog } from "@/components/common"
 import { api } from "@/lib/api"
+import { LANGUAGES } from "@/lib/i18n"
 import { useCan } from "@/lib/session"
 
 const CHOICES = [30, 15, 10, 5, 3, 1]
 // The panel keeps at most this many warnings per server.
 const MAX_WARNINGS = 5
+// Keys that open the in-game admin menu.
+const MENU_KEYS = Array.from({ length: 12 }, (_, i) => `F${i + 1}`)
 
-// NoticesCard: in-game announcements and restart warnings (the latchadmin resource) for one server.
+// NoticesCard: the latchadmin resource of one server: whether it runs at all (notices, the in-game admin menu, the
+// whitelist and bans), the restart warnings, the language of its texts and the key that opens the menu.
 export function NoticesCard({ server, reload }) {
   const { t } = useTranslation()
   const can = useCan()
   const n = server.notices ?? { enabled: true, warnings: [10, 5, 1], lang: "en" }
-  const [form, setForm] = useState({ enabled: n.enabled, warnings: (n.warnings ?? []).map(String), lang: n.lang || "en" })
+  const menuKey = server.menuKey || "F10"
+  const [form, setForm] = useState({ enabled: n.enabled, warnings: (n.warnings ?? []).map(String), lang: n.lang || "en", menuKey })
   const [pending, setPending] = useState(false)
   const [announce, setAnnounce] = useState(false)
+  // Turning the resource off while bans or the whitelist are in use asks first: nothing else checks them.
+  const [confirmOff, setConfirmOff] = useState(false)
+  const guarded = Boolean(server.inGame?.whitelistOn) || (server.inGame?.activeBans ?? 0) > 0
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }))
+  const setEnabled = (v) => (!v && guarded && n.enabled ? setConfirmOff(true) : set("enabled", v))
   const running = server.status.state === "running"
-  const dirty = form.enabled !== n.enabled || form.lang !== (n.lang || "en") || [...form.warnings].sort().join() !== (n.warnings ?? []).map(String).sort().join()
+  const dirty = form.enabled !== n.enabled || form.lang !== (n.lang || "en") || form.menuKey !== menuKey || [...form.warnings].sort().join() !== (n.warnings ?? []).map(String).sort().join()
   const editable = can("server.settings")
   const starting = server.status.state === "starting"
   const status = !n.enabled ? null : starting ? { tone: "warning", text: t("notices.statusWaiting") } : !running ? { tone: "outline", text: t("notices.statusStopped") } : n.connected ? { tone: "success", text: t("notices.statusOn") } : { tone: "warning", text: t("notices.statusWaiting") }
@@ -37,7 +48,9 @@ export function NoticesCard({ server, reload }) {
     e.preventDefault()
     setPending(true)
     try {
-      await api.patchServer(server.id, { NoticesOff: !form.enabled, Warnings: form.warnings.map(Number), NoticeLang: form.lang })
+      const body = { NoticesOff: !form.enabled, Warnings: form.warnings.map(Number), NoticeLang: form.lang }
+      if (form.menuKey !== menuKey) body.MenuKey = form.menuKey
+      await api.patchServer(server.id, body)
       toast.success(form.enabled !== n.enabled ? t("notices.savedRestart") : t("notices.saved"))
       reload()
     } catch (err) {
@@ -71,12 +84,20 @@ export function NoticesCard({ server, reload }) {
           )}
         </CardHeader>
         <CardContent className="space-y-5">
+          {["whitelistResourceOff", "bansResourceOff"]
+            .filter((w) => server.warnings?.includes(w))
+            .map((w) => (
+              <Alert key={w} variant="destructive">
+                <TriangleAlertIcon aria-hidden="true" />
+                <AlertDescription>{t(`serverSettings.${w}`)}</AlertDescription>
+              </Alert>
+            ))}
           <Field orientation="horizontal">
             <FieldContent>
               <FieldLabel htmlFor="nt-on">{t("notices.enable")}</FieldLabel>
               <FieldDescription>{t("notices.enableHelp")}</FieldDescription>
             </FieldContent>
-            <Switch id="nt-on" checked={form.enabled} onCheckedChange={(v) => set("enabled", v)} disabled={!editable} />
+            <Switch id="nt-on" checked={form.enabled} onCheckedChange={setEnabled} disabled={!editable} />
           </Field>
           {form.enabled && (
             <>
@@ -104,11 +125,30 @@ export function NoticesCard({ server, reload }) {
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent position="popper">
-                    <SelectItem value="en">English</SelectItem>
-                    <SelectItem value="tr">Türkçe</SelectItem>
+                    {LANGUAGES.map((l) => (
+                      <SelectItem key={l.id} value={l.id}>
+                        {l.label}
+                      </SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
                 <FieldDescription>{t("notices.langHelp")}</FieldDescription>
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="nt-key">{t("notices.menuKey")}</FieldLabel>
+                <Select value={form.menuKey} onValueChange={(v) => set("menuKey", v)} disabled={!editable}>
+                  <SelectTrigger id="nt-key" className="w-32 font-mono">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent position="popper">
+                    {MENU_KEYS.map((k) => (
+                      <SelectItem key={k} value={k} className="font-mono">
+                        {k}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <FieldDescription>{t("notices.menuKeyHelp")}</FieldDescription>
               </Field>
             </>
           )}
@@ -123,6 +163,7 @@ export function NoticesCard({ server, reload }) {
         )}
       </form>
       {announce && <AnnounceDialog server={server} open={announce} onOpenChange={setAnnounce} />}
+      <ConfirmDialog open={confirmOff} onOpenChange={setConfirmOff} title={t("notices.offTitle")} description={t("notices.offText")} confirmLabel={t("notices.offConfirm")} destructive onConfirm={() => set("enabled", false)} />
     </Card>
   )
 }

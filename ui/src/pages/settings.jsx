@@ -1,9 +1,9 @@
-import { useMemo, useState } from "react"
-import { useOutletContext } from "react-router"
+import { useEffect, useMemo, useRef, useState } from "react"
+import { useLocation, useOutletContext } from "react-router"
 import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
 import qrcode from "qrcode-generator"
-import { CheckCircle2Icon, HourglassIcon, RefreshCwIcon, SirenIcon } from "lucide-react"
+import { CheckCircle2Icon, CopyIcon, Gamepad2Icon, HourglassIcon, RefreshCwIcon, SirenIcon } from "lucide-react"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
@@ -13,8 +13,10 @@ import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { Spinner } from "@/components/ui/spinner"
 import { Switch } from "@/components/ui/switch"
 import { ConfirmButton, ErrorNote, PageHeader, Query } from "@/components/common"
+import { AccountId } from "@/components/player-ui"
 import { api } from "@/lib/api"
-import { formatRelative, formatSoon, isZeroTime } from "@/lib/format"
+import { copyText } from "@/lib/clipboard"
+import { formatDateTime, formatRelative, formatSoon, isZeroTime } from "@/lib/format"
 import { useCan, useSession } from "@/lib/session"
 import { newer } from "@/lib/version"
 
@@ -321,6 +323,209 @@ function TwoFactor() {
   )
 }
 
+// InGameAccount links the signed-in user to their game account: the panel shows a short code, the user types it in
+// game chat, and the in-game admin menu opens for them from then on.
+function InGameAccount() {
+  const { t } = useTranslation()
+  const { user, refresh } = useSession()
+  const { hash } = useLocation()
+  const ref = useRef(null)
+  const [code, setCode] = useState(null)
+  const [now, setNow] = useState(() => Date.now())
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState(null)
+  // Getting a code asks for the password again (and the authenticator code with 2FA on): the code hands a game
+  // account this user's in-game rights.
+  const [asking, setAsking] = useState(false)
+  const [password, setPassword] = useState("")
+  const [totp, setTotp] = useState("")
+  const game = user.game ?? null
+  const stamp = game ? `${game.accountId}|${game.linkedAt}` : ""
+  const before = useRef(stamp)
+  const left = code ? Math.max(0, Math.floor((new Date(code.expiresAt).getTime() - now) / 1000)) : 0
+  const expired = code && left === 0
+
+  useEffect(() => {
+    if (hash === "#in-game") ref.current?.scrollIntoView({ block: "start" })
+  }, [hash])
+
+  // While a code is shown: tick the countdown, and look for the link every few seconds.
+  useEffect(() => {
+    if (!code || expired) return
+    const tick = setInterval(() => setNow(Date.now()), 1000)
+    const look = setInterval(() => document.visibilityState === "visible" && refresh(), 3000)
+    return () => (clearInterval(tick), clearInterval(look))
+  }, [code, expired, refresh])
+
+  useEffect(() => {
+    if (code && stamp && stamp !== before.current) {
+      toast.success(t("gameLink.linked", { name: game.name || game.accountId }))
+      setCode(null)
+    }
+  }, [code, stamp, game, t])
+
+  function ask() {
+    setCode(null)
+    setError(null)
+    setAsking(true)
+  }
+
+  function stopAsking() {
+    setAsking(false)
+    setPassword("")
+    setTotp("")
+    setError(null)
+  }
+
+  async function start(e) {
+    e.preventDefault()
+    setPending(true)
+    setError(null)
+    try {
+      before.current = stamp
+      const res = await api.gameLink({ password, code: user.totp ? totp.trim() : undefined })
+      setNow(Date.now())
+      setCode(res)
+      setAsking(false)
+      setPassword("")
+      setTotp("")
+    } catch (err) {
+      setError(err)
+    } finally {
+      setPending(false)
+    }
+  }
+
+  async function copy() {
+    try {
+      await copyText(`/latchadmin link ${code.code}`)
+      toast.success(t("gameLink.copied"))
+    } catch {
+      toast.error(t("players.copyFailed"))
+    }
+  }
+
+  const mmss = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`
+  return (
+    <Card ref={ref} id="in-game" className="scroll-mt-6">
+      <CardHeader>
+        <CardTitle>{t("gameLink.title")}</CardTitle>
+        <CardDescription>{t(game ? "gameLink.linkedText" : "gameLink.text")}</CardDescription>
+      </CardHeader>
+      {(game || code || asking || error) && (
+        <CardContent className="space-y-4">
+          {asking && (
+            <form id="game-link-auth" onSubmit={start} className="space-y-4">
+              <p className="text-sm text-muted-foreground">{t(user.totp ? "gameLink.confirmTotp" : "gameLink.confirm")}</p>
+              <FieldGroup className="gap-4 sm:flex-row">
+                <Field className="sm:flex-1">
+                  <FieldLabel htmlFor="gl-pw">{t("account.confirmWithPassword")}</FieldLabel>
+                  <Input id="gl-pw" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required autoFocus />
+                </Field>
+                {user.totp && (
+                  <Field className="sm:w-40">
+                    <FieldLabel htmlFor="gl-code">{t("auth.code")}</FieldLabel>
+                    <Input id="gl-code" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={totp} onChange={(e) => setTotp(e.target.value)} className="font-mono tracking-widest" required />
+                  </Field>
+                )}
+              </FieldGroup>
+            </form>
+          )}
+          {game && !code && !asking && (
+            <dl className="grid gap-4 sm:grid-cols-3">
+              <div className="min-w-0">
+                <dt className="text-xs text-muted-foreground">{t("gameLink.name")}</dt>
+                <dd className="truncate font-medium">{game.name || "—"}</dd>
+              </div>
+              <div className="min-w-0">
+                <dt className="text-xs text-muted-foreground">{t("players.accountId")}</dt>
+                <dd>
+                  <AccountId value={game.accountId} />
+                </dd>
+              </div>
+              <div className="min-w-0">
+                <dt className="text-xs text-muted-foreground">{t("gameLink.since")}</dt>
+                <dd className="text-sm">{formatDateTime(game.linkedAt)}</dd>
+              </div>
+            </dl>
+          )}
+          {code && (
+            <div className="space-y-3">
+              <div className={expired ? "rounded-lg border border-dashed p-5 text-center opacity-60" : "rounded-lg border bg-muted/40 p-5 text-center"}>
+                <p className="font-mono text-4xl font-semibold tracking-[0.3em] tabular-nums select-all" aria-label={t("gameLink.codeLabel", { code: code.code.split("").join(" ") })}>
+                  {code.code}
+                </p>
+              </div>
+              <p className="text-sm">{t("gameLink.instruction")}</p>
+              <div className="flex items-center gap-2 rounded-md border bg-muted/40 py-1 pr-1 pl-3">
+                <code className="min-w-0 flex-1 truncate font-mono text-sm">/latchadmin link {code.code}</code>
+                <Button type="button" variant="ghost" size="icon-sm" onClick={copy} aria-label={t("gameLink.copy")}>
+                  <CopyIcon aria-hidden="true" />
+                </Button>
+              </div>
+              <p className="flex items-center gap-2 text-sm text-muted-foreground" role="status">
+                {expired ? (
+                  t("gameLink.expired")
+                ) : (
+                  <>
+                    <Spinner className="size-3.5" />
+                    <span>{t("gameLink.waiting", { time: mmss })}</span>
+                  </>
+                )}
+              </p>
+            </div>
+          )}
+          <ErrorNote error={error} />
+        </CardContent>
+      )}
+      <CardFooter className="flex-wrap justify-end gap-2">
+        {asking ? (
+          <>
+            <Button variant="ghost" onClick={stopAsking} disabled={pending}>
+              {t("common.cancel")}
+            </Button>
+            <Button type="submit" form="game-link-auth" disabled={pending || !password || (user.totp && totp.trim().length !== 6)}>
+              {pending && <Spinner />}
+              {t("gameLink.getCode")}
+            </Button>
+          </>
+        ) : code ? (
+          <>
+            <Button variant="ghost" onClick={() => setCode(null)}>
+              {t("common.cancel")}
+            </Button>
+            {expired && <Button onClick={ask}>{t("gameLink.newCode")}</Button>}
+          </>
+        ) : game ? (
+          <>
+            <ConfirmButton
+              variant="outline"
+              title={t("gameLink.unlinkTitle")}
+              description={t("gameLink.unlinkText", { name: game.name || game.accountId })}
+              confirmLabel={t("gameLink.unlink")}
+              destructive
+              onConfirm={async () => {
+                await api.gameUnlink()
+                toast.success(t("gameLink.unlinked"))
+                await refresh()
+              }}>
+              {t("gameLink.unlink")}
+            </ConfirmButton>
+            <Button variant="outline" onClick={ask}>
+              {t("gameLink.relink")}
+            </Button>
+          </>
+        ) : (
+          <Button onClick={ask}>
+            <Gamepad2Icon aria-hidden="true" />
+            {t("gameLink.link")}
+          </Button>
+        )}
+      </CardFooter>
+    </Card>
+  )
+}
+
 export default function SettingsPage() {
   const { t } = useTranslation()
   const can = useCan()
@@ -339,6 +544,7 @@ export default function SettingsPage() {
             <div className="space-y-6">
               <Password />
               <TwoFactor />
+              <InGameAccount />
             </div>
           </div>
         )}

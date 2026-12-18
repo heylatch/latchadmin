@@ -2,7 +2,7 @@ import { useMemo, useState } from "react"
 import { Navigate, useOutletContext } from "react-router"
 import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
-import { CheckIcon, CopyIcon, EllipsisIcon, KeyRoundIcon, PencilIcon, PlusIcon, ShieldCheckIcon, Trash2Icon, WandSparklesIcon } from "lucide-react"
+import { CheckIcon, CopyIcon, EllipsisIcon, Gamepad2Icon, KeyRoundIcon, PencilIcon, PlusIcon, ShieldCheckIcon, Trash2Icon, UnlinkIcon, WandSparklesIcon } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -15,6 +15,7 @@ import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { Spinner } from "@/components/ui/spinner"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { ConfirmDialog, ErrorNote, PageHeader, Query } from "@/components/common"
+import { shortId } from "@/components/player-ui"
 import { useApi } from "@/hooks/use-api"
 import { api } from "@/lib/api"
 import { formatDateTime } from "@/lib/format"
@@ -302,6 +303,7 @@ export default function UsersPage() {
   const [dialog, setDialog] = useState(null)
   const [removing, setRemoving] = useState(null)
   const [resetting, setResetting] = useState(null)
+  const [unlinking, setUnlinking] = useState(null)
   const serverName = useMemo(() => Object.fromEntries((servers.data ?? []).map((s) => [s.id, s.name])), [servers.data])
   if (!can("panel.users")) return <Navigate to="/" replace />
 
@@ -340,6 +342,7 @@ export default function UsersPage() {
                   <TableHead>{t("users.permissionsTitle")}</TableHead>
                   <TableHead className="hidden md:table-cell">{t("users.serversTitle")}</TableHead>
                   <TableHead className="hidden sm:table-cell">2FA</TableHead>
+                  <TableHead className="hidden lg:table-cell">{t("users.gameCol")}</TableHead>
                   <TableHead className="hidden lg:table-cell">{t("users.createdCol")}</TableHead>
                   <TableHead className="w-10">
                     <span className="sr-only">{t("common.actions")}</span>
@@ -366,6 +369,16 @@ export default function UsersPage() {
                       {u.allServers ? t("users.servers.allShort") : u.servers.length ? u.servers.map((id) => serverName[id] ?? "?").join(", ") : <span className="text-muted-foreground">{t("users.servers.noneShort")}</span>}
                     </TableCell>
                     <TableCell className="hidden sm:table-cell">{u.totp ? t("users.on") : <span className="text-muted-foreground">{t("users.off")}</span>}</TableCell>
+                    <TableCell className="hidden max-w-48 lg:table-cell">
+                      {u.game ? (
+                        <span className="flex min-w-0 items-center gap-1.5" title={`${u.game.name || ""} ${u.game.accountId}`.trim()}>
+                          <Gamepad2Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                          <span className="truncate">{u.game.name || shortId(u.game.accountId)}</span>
+                        </span>
+                      ) : (
+                        <span className="text-muted-foreground">{t("users.gameNone")}</span>
+                      )}
+                    </TableCell>
                     <TableCell className="hidden text-muted-foreground lg:table-cell">{formatDateTime(u.createdAt)}</TableCell>
                     <TableCell>
                       {editable(u) && (
@@ -385,6 +398,12 @@ export default function UsersPage() {
                               {t("users.setPassword")}
                             </DropdownMenuItem>
                             {u.totp && <DropdownMenuItem onSelect={() => setResetting(u)}>{t("users.resetTotp")}</DropdownMenuItem>}
+                            {u.game && (
+                              <DropdownMenuItem onSelect={() => setUnlinking(u)}>
+                                <UnlinkIcon aria-hidden="true" />
+                                {t("users.gameUnlink")}
+                              </DropdownMenuItem>
+                            )}
                             <DropdownMenuSeparator />
                             <DropdownMenuItem variant="destructive" onSelect={() => setRemoving(u)}>
                               <Trash2Icon aria-hidden="true" />
@@ -413,6 +432,19 @@ export default function UsersPage() {
         confirmLabel={t("users.resetTotp")}
         destructive
         onConfirm={() => resetTotp(resetting)}
+      />
+      <ConfirmDialog
+        open={Boolean(unlinking)}
+        onOpenChange={(o) => !o && setUnlinking(null)}
+        title={t("users.gameUnlinkTitle", { name: unlinking?.username })}
+        description={t("users.gameUnlinkText", { game: unlinking?.game?.name || unlinking?.game?.accountId })}
+        confirmLabel={t("users.gameUnlink")}
+        destructive
+        onConfirm={async () => {
+          await api.unlinkUserGame(unlinking.id)
+          toast.success(t("users.gameUnlinked"))
+          users.reload()
+        }}
       />
       <ConfirmDialog
         open={Boolean(removing)}

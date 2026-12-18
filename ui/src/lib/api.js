@@ -124,6 +124,27 @@ export const api = {
   announce: (s, b) => post(`/servers/${id(s)}/announce`, b),
   resmon: (s, range) => get(`/servers/${id(s)}/resmon?range=${range}`),
 
+  // In-game admin: players, whitelist, bans and the player log of one server (the latchadmin resource), and the
+  // link between a panel user and their in-game account.
+  players: (s) => get(`/servers/${id(s)}/players`),
+  playerHistory: (s, q = "", limit = 100) => get(`/servers/${id(s)}/players/history?q=${id(q)}&limit=${limit}`),
+  player: (s, acc) => get(`/servers/${id(s)}/players/${id(acc)}`),
+  kickPlayer: (s, acc, reason) => post(`/servers/${id(s)}/players/${id(acc)}/kick`, { reason }),
+  warnPlayer: (s, acc, reason) => post(`/servers/${id(s)}/players/${id(acc)}/warn`, { reason }),
+  whitelist: (s) => get(`/servers/${id(s)}/whitelist`),
+  setWhitelist: (s, on) => put(`/servers/${id(s)}/whitelist`, { on }),
+  addWhitelist: (s, b) => post(`/servers/${id(s)}/whitelist`, b), // {accountId, name, note}
+  removeWhitelist: (s, acc) => del(`/servers/${id(s)}/whitelist/${id(acc)}`),
+  approveRequest: (s, acc) => post(`/servers/${id(s)}/whitelist/requests/${id(acc)}`),
+  denyRequest: (s, acc) => del(`/servers/${id(s)}/whitelist/requests/${id(acc)}`),
+  bans: (s) => get(`/servers/${id(s)}/bans`),
+  ban: (s, b) => post(`/servers/${id(s)}/bans`, b), // {accountId, name, reason, hours (0 = permanent), idents: [{kind, value}]}: only the identifiers given are banned
+  liftBan: (s, ban) => del(`/servers/${id(s)}/bans/${id(ban)}`),
+  playerLog: (s, { before = "", q = "", limit = 100 } = {}) => get(`/servers/${id(s)}/player-log?before=${id(before)}&q=${id(q)}&limit=${limit}`),
+  gameLink: (b) => post("/me/game-link", b), // {password, code?}: the current password, and the authenticator code with 2FA on
+  gameUnlink: () => del("/me/game-link"),
+  unlinkUserGame: (u) => del(`/users/${id(u)}/game-link`),
+
   latch: () => get("/latch"),
   latchLink: () => post("/latch/link"),
   latchCancelLink: () => del("/latch/link"),

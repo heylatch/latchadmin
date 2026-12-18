@@ -50,6 +50,19 @@ export function formatDuration(from) {
   return unit(m, "minute")
 }
 
+// formatSeconds is a length of time given in seconds, in its two largest units ("12h 5m", "3d 2h").
+export function formatSeconds(sec) {
+  let s = Math.max(0, Math.floor(Number(sec) || 0))
+  const d = Math.floor(s / 86400)
+  s -= d * 86400
+  const h = Math.floor(s / 3600)
+  s -= h * 3600
+  const m = Math.floor(s / 60)
+  if (d) return `${unit(d, "day")} ${unit(h, "hour")}`
+  if (h) return `${unit(h, "hour")} ${unit(m, "minute")}`
+  return unit(m, "minute")
+}
+
 export const isZeroTime = (v) => !v || String(v).startsWith("0001")
 
 // panelClock reads the wall-clock time a server-sent time carries in its own UTC offset, which is the panel
