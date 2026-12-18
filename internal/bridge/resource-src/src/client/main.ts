@@ -3,6 +3,7 @@
 // game call is checked first (Kingdoms Connected and Mafia 2 Online have other client APIs).
 // The menu here is only what the player sees: the server checks every request again.
 import {
+  CLIENT_EVENTS,
   NET,
   PAGE,
   RESOURCE,
@@ -62,6 +63,18 @@ const fn = (obj: unknown, method: string) => {
   }
 }
 const toServer = (event: string, payload: unknown) => step('send', () => G.Events.emitServer(event, JSON.stringify(payload)))
+
+// local raises an event for the other client scripts on this client (Events.on), never over the network. A listener
+// that fails is logged; it can't break this script.
+function local(event: string, payload: unknown) {
+  try {
+    if (!fn(G.Events, 'emit')) return
+    const r = G.Events.emit(event, payload)
+    if (r && typeof r.then === 'function') r.then(undefined, (error: unknown) => log(`A listener of ${event} failed: ${String(error)}`))
+  } catch (error) {
+    log(`A listener of ${event} failed: ${String(error)}`)
+  }
+}
 
 const clientCaps: ClientCaps = {
   view: fn(G.Web, 'createView'),
@@ -453,13 +466,21 @@ function wheel(delta: number) {
   }, 400)
 }
 
+let frozenNow = false
 function applySelf(s: SelfState) {
-  const wasGod = state.self.godmode
-  state.self = { ...state.self, ...s }
+  const before = state.self
+  const { frozen, ...rest } = s
+  state.self = { ...state.self, ...rest }
   if (s.noclip && !flying) startFlight()
   else if (!s.noclip && flying) stopFlight(true)
-  if (wasGod !== state.self.godmode) applyProtection()
+  if (before.godmode !== state.self.godmode) applyProtection()
   push()
+  // for other client scripts: what changed for this player
+  for (const k of ['godmode', 'noclip', 'invisible'] as const) if (before[k] !== state.self[k]) local(CLIENT_EVENTS[k], { on: state.self[k] })
+  if (typeof frozen === 'boolean' && frozen !== frozenNow) {
+    frozenNow = frozen
+    local(CLIENT_EVENTS.frozen, { on: frozen })
+  }
 }
 
 // --- Notices and warnings ---
@@ -480,6 +501,7 @@ function notice(raw: unknown) {
 function warn(raw: unknown) {
   const c = parse<WarnCard>(raw)
   if (!c || typeof c.warnId !== 'string' || !c.warnId) return
+  local(CLIENT_EVENTS.warned, { warnId: c.warnId, title: String(c.title ?? ''), reason: String(c.reason ?? '') })
   if (!ensureView()) {
     // without a page the card can't be acknowledged; the text still reaches the player
     step('notify', () => fn(G.Game, 'notify') && G.Game.notify(`${c.title}: ${c.reason}`))

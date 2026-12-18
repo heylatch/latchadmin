@@ -106,11 +106,26 @@ class ArcanePlayer {
 }
 
 function events() {
-  const on = {}, client = {}, all = [];
+  const on = {}, client = {}, all = [], emitted = [];
   return {
     on: (n, f) => ((on[n] = on[n] || []).push(f), () => {}),
     onClient: (n, f) => ((client[n] = f), () => {}),
     emitAllClients: (n, p) => all.push([n, p]),
+    // the shared bus, like Arcane MP's: every handler runs; failures reject with an AggregateError
+    emit: (n, ...a) => {
+      emitted.push([n, ...a]);
+      const errors = [];
+      for (const f of on[n] || []) {
+        try {
+          f(...a);
+        } catch (e) {
+          errors.push(e);
+        }
+      }
+      return errors.length ? Promise.reject(new AggregateError(errors, "handler failed")) : Promise.resolve();
+    },
+    emitted,
+    got: (n) => emitted.filter((e) => e[0] === n).map((e) => e[1]),
     fire: async (n, ...a) => {
       for (const f of on[n] || []) await f(...a);
     },
@@ -180,7 +195,7 @@ async function arcane() {
   check("arcane: token removed from the environment", s.env.LATCHADMIN_BRIDGE_TOKEN === undefined && s.env.LATCHADMIN_BRIDGE_URL);
   await wait(400);
   const hello = lp.events("hello")[0];
-  check("arcane: hello with caps", hello && hello.game === "arcane-mp" && hello.version === "2.0.0" && hello.caps.connecting && hello.caps.menu && hello.caps.freeze && hello.caps.noclip && hello.caps.season, hello);
+  check("arcane: hello with caps", hello && hello.game === "arcane-mp" && hello.version === "2.1.0" && hello.caps.connecting && hello.caps.menu && hello.caps.freeze && hello.caps.noclip && hello.caps.season, hello);
   const snap = lp.events("players")[0];
   check("arcane: players snapshot, idents, no ip", snap && snap.players.length === 2 && snap.players[1].steamId === "765" && snap.players[1].discordName === "bramh" && !JSON.stringify(snap).includes("10.0.0.9"), snap);
   check("arcane: poll v2 with key", lp.polls[0] && lp.polls[0].url.includes("v=2&rev=") && lp.polls[0].auth === "Bearer " + TOKEN);
@@ -402,6 +417,292 @@ async function arcane() {
   check("stop: nothing thrown", true);
 }
 
+// The scripting API: server events, exports, script calls to the panel and guards.
+const EXPORTS = [
+  "version", "isAdmin", "isNoclip", "isGodmode", "isInvisible", "isFrozen", "hasPermission", "adminOf", "admins", "permissions", "menuKey", "caps",
+  "weathers", "seasons", "guardable", "setNoclip", "setGodmode", "setInvisible", "freeze", "heal", "revive", "teleport", "bring", "setWeather", "setTime",
+  "setSeason", "kick", "warn", "ban", "unban", "announce", "whitelistAdd", "whitelistRemove", "addGuard", "removeGuard",
+];
+
+async function scripting() {
+  const lp = panel();
+  const ev = events();
+  const admin = new ArcanePlayer(1, ADMIN, "Ada");
+  const other = new ArcanePlayer(2, NOBODY, "Bram");
+  const list = [admin, other];
+  const ex = {};
+  const world = { weather: "Clear", hour: 12, minute: 0, season: 2, setWeather(n) { this.weather = n; return true; }, setTime(h, m) { this.hour = h; this.minute = m; return true; }, setSeason(x) { this.season = x; return true; } };
+  const s = server(
+    { fetch: lp.fetch, Events: ev, PlayerManager: { getAll: () => list }, World: world, Exports: { register: (n, f) => (ex[n] = f) }, Player: ArcanePlayer },
+    { LATCHADMIN_BRIDGE_URL: "http://127.0.0.1:1/bridge", LATCHADMIN_BRIDGE_TOKEN: TOKEN },
+  );
+  const all = ["ingame.self", "ingame.players", "ingame.world", "players.view", "players.kick", "players.ban", "players.whitelist", "console.write"];
+  await wait(300);
+  await lp.reply({ notices: [], commands: [], sync: baseSync({ rev: "5c5c5c5c5c5c", admins: [{ accountId: ADMIN, user: "deniz", perms: all, protected: [] }] }) });
+  await ev.client("latchadmin:hello", admin, { caps: {} });
+  await ev.client("latchadmin:hello", other, { caps: {} });
+  const act = async (p, req, op, args) => {
+    await ev.client("latchadmin:act", p, { req, op, args });
+    await wait(20);
+    return p.got.filter((g) => g[0] === "latchadmin:result" && g[1].req === req).map((g) => g[1])[0];
+  };
+  const last = (n) => {
+    const got = ev.got("latchadmin:" + n);
+    return got[got.length - 1];
+  };
+  const count = (n) => ev.got("latchadmin:" + n).length;
+
+  check("exports: every one registered, as the manifest lists them", EXPORTS.every((n) => typeof ex[n] === "function") && Object.keys(ex).length === EXPORTS.length, Object.keys(ex));
+
+  // Menu actions raise events with the admin as by.
+  let r = await act(admin, 1, "open");
+  check("event: menuOpened", r && r.ok && count("menuOpened") === 1 && last("menuOpened").player === admin && last("menuOpened").source === "menu", last("menuOpened"));
+  r = await act(admin, 2, "godmode", { on: true });
+  let e = last("godmode");
+  check("event: godmode from the menu", r && r.ok && e && e.on === true && e.source === "menu" && e.player === admin && e.playerId === 1 && e.accountId === ADMIN && e.by.user === "deniz" && e.by.player === admin && Object.isFrozen(e), e);
+  const generic = ev.got("latchadmin:action").filter((x) => x.action === "godmode");
+  check("event: latchadmin:action carries it too", generic.length === 1 && generic[0].on === true && generic[0].source === "menu");
+  r = await act(admin, 3, "freeze", { accountId: NOBODY, on: true });
+  e = last("freeze");
+  check("event: freeze with position", r && r.ok && e.on === true && e.player === other && e.position && e.position.x === 2000 && other.last("latchadmin:self").frozen === true, e);
+  r = await act(admin, 4, "weather", { name: "Rainy" });
+  check("event: weather", r && r.ok && last("weather").weather === "Rainy" && last("weather").label === "Rain" && last("weather").player === undefined, last("weather"));
+  r = await act(admin, 5, "kick", { accountId: NOBODY, reason: "spam" });
+  check("event: kick from the menu once LatchAdmin took it", r && r.ok && last("kick").reason === "spam" && last("kick").player === other && last("kick").by.accountId === ADMIN, last("kick"));
+  lp.answer = (b) => (b.op === "ban" ? { ok: true, data: { banId: "b7", until: "2030-01-01T00:00:00Z" } } : b.op === "warn" ? { ok: true, data: { warnId: "w7" } } : b.op === "unban" ? { ok: true, data: { banId: "b7", accountId: NOBODY, name: "Bram" } } : { ok: true });
+  r = await act(admin, 6, "ban", { accountId: NOBODY, reason: "cheats", hours: 24 });
+  e = last("ban");
+  check("event: ban with the panel's id and end", r && r.ok && e.banId === "b7" && e.until === "2030-01-01T00:00:00Z" && e.hours === 24 && e.reason === "cheats", e);
+  r = await act(admin, 7, "warn", { accountId: NOBODY, reason: "language" });
+  check("event: warn with its id", r && r.ok && last("warn").warnId === "w7" && last("warn").reason === "language", last("warn"));
+  s.t.forget("1");
+  r = await act(admin, 8, "unban", { banId: "b7" });
+  check("event: unban names the account", r && r.ok && last("unban").banId === "b7" && last("unban").accountId === NOBODY && last("unban").player === other, last("unban"));
+  r = await act(admin, 9, "whitelist.add", { accountId: acc(0x66), name: "Dora" });
+  check("event: whitelistAdded for an offline account", r && r.ok && last("whitelistAdded").accountId === acc(0x66) && last("whitelistAdded").player === null && last("whitelistAdded").name === "Dora", last("whitelistAdded"));
+  r = await act(admin, 10, "announce", { title: "Hi", text: "All" });
+  check("event: announce from the menu", r && r.ok && last("announce").title === "Hi" && last("announce").source === "menu");
+  r = await act(admin, 11, "close");
+  check("event: menuClosed", r && r.ok && count("menuClosed") === 1);
+  await act(admin, 12, "close");
+  check("event: menuClosed only once", count("menuClosed") === 1);
+  s.t.forget("1");
+  r = await act(admin, 13, "freeze", { accountId: NOBODY, on: false });
+  check("event: unfreeze", r && r.ok && last("freeze").on === false && other.holds.length === 0 && other.last("latchadmin:self").frozen === false, last("freeze"));
+
+  // Queries.
+  check("exports: queries", ex.isAdmin(admin) && !ex.isAdmin(other) && ex.isGodmode(admin) && !ex.isGodmode(other) && ex.isGodmode(1) && ex.isGodmode(ADMIN) && !ex.isFrozen(other) && ex.version() === "2.1.0");
+  check("exports: hasPermission", ex.hasPermission(admin, "players.ban") && !ex.hasPermission(admin, "nonsense") && !ex.hasPermission(other, "ingame.self"));
+  const ad = ex.adminOf(admin);
+  check("exports: adminOf", ad && ad.user === "deniz" && ad.perms.length === all.length && ex.adminOf(other) === null, ad);
+  ad.perms.push("x");
+  check("exports: adminOf hands out a copy", ex.adminOf(admin).perms.length === all.length);
+  const admins = ex.admins();
+  check("exports: admins", admins.length === 1 && admins[0].player === admin && admins[0].user === "deniz", admins);
+  check("exports: lists", ex.permissions().length === 8 && ex.menuKey() === "F9" && ex.caps().godmode === true && ex.weathers().some((w) => w.id === "Rainy") && ex.seasons().length === 4 && ex.guardable().includes("noclip"));
+
+  // Game-side actions from a script.
+  const reportsBefore = lp.reports.length;
+  let res = await ex.setGodmode(other, true, "arena");
+  e = last("godmode");
+  check("script: setGodmode", res.ok && res.changed === true && other.invulnerable === true && e.player === other && e.source === "script" && e.script === "arena" && e.by === null && other.last("latchadmin:self").godmode === true, [res, e]);
+  const godCount = count("godmode");
+  res = await ex.setGodmode(other, true, "arena");
+  check("script: no change, no event", res.ok && res.changed === false && count("godmode") === godCount, res);
+  for (const [name, call] of [
+    ["not a boolean", () => ex.setGodmode(other, "yes", "arena")],
+    ["unknown player", () => ex.setGodmode(999, true)],
+    ["bad label", () => ex.setGodmode(other, false, "bad/label")],
+    ["long label", () => ex.setGodmode(other, false, "x".repeat(41))],
+    ["position not numbers", () => ex.teleport(other, "1", 2, 3)],
+    ["unknown weather", () => ex.setWeather("Lava")],
+    ["bad time", () => ex.setTime(25, 0)],
+    ["bad season", () => ex.setSeason(4)],
+    ["revive someone not down", () => ex.revive(other)],
+    ["bring to themselves", () => ex.bring(other, other)],
+  ]) {
+    res = await call();
+    check(`script: refused (${name})`, res && res.ok === false && typeof res.error === "string" && res.error.length > 0, res);
+  }
+  check("script: refused ones changed nothing", other.invulnerable === true && world.weather === "Rainy" && world.hour === 12);
+  res = await ex.heal(2, "medic");
+  check("script: heal by player id", res.ok && other.health === "max" && last("heal").script === "medic", res);
+  res = await ex.freeze(NOBODY, true, "jail");
+  check("script: freeze by account id", res.ok && res.changed && ex.isFrozen(other) && other.holds.includes("latchadmin"), res);
+  res = await ex.freeze(other, false, "jail");
+  check("script: unfreeze", res.ok && !ex.isFrozen(other));
+  res = await ex.teleport(other, 100, 200, 300, "tp");
+  check("script: teleport", res.ok && other.position.z === 300 && last("teleport").position.x === 100, [res, last("teleport")]);
+  res = await ex.bring(other, admin, "tp");
+  check("script: bring", res.ok && other.position.x === admin.position.x + 80 && last("bring").to.player === admin, res);
+  res = await ex.setWeather("Snow_01", "weather-bot");
+  check("script: weather", res.ok && world.weather === "Snow_01" && last("weather").label === "Snow" && last("weather").script === "weather-bot");
+  res = await ex.setTime(6, 30);
+  check("script: time, unnamed", res.ok && world.hour === 6 && world.minute === 30 && last("time").script === "unnamed");
+  res = await ex.setSeason(3);
+  check("script: season", res.ok && world.season === 3 && last("season").label === "Winter");
+  other.dead = true;
+  res = await ex.revive(other, "medic");
+  check("script: revive", res.ok && other.dead === false && last("revive").player === other);
+  res = await ex.setNoclip(other, true, "fly");
+  check("script: noclip for a non-admin", res.ok && ex.isNoclip(other) && other.last("latchadmin:self").noclip === true);
+  await wait(350);
+  const scriptReports = lp.reports.slice(reportsBefore).filter((x) => x.type === "action" && x.actor.script);
+  check("script: game actions logged as the script", scriptReports.length >= 8 && scriptReports.every((x) => !x.actor.accountId) && scriptReports.some((x) => x.action === "godmode.on" && x.actor.script === "arena" && x.target.accountId === NOBODY) && scriptReports.some((x) => x.action === "teleport"), scriptReports);
+
+  // Through the panel: actor { script }, events with source script.
+  s.t.api.resetLimits();
+  const callsBefore = lp.calls.length;
+  res = await ex.kick(other, "  spamming  ", "anticheat");
+  let c = lp.calls[lp.calls.length - 1];
+  check("script: kick goes to the panel as the script", res.ok && c.op === "kick" && c.actor.script === "anticheat" && c.actor.accountId === undefined && c.args.accountId === NOBODY && c.args.reason === "spamming" && last("kick").script === "anticheat", [res, c]);
+  res = await ex.ban(acc(0x55), { reason: "evading", hours: 0, by: "anticheat" });
+  c = lp.calls[lp.calls.length - 1];
+  check("script: ban an offline account", res.ok && c.op === "ban" && c.args.accountId === acc(0x55) && c.args.hours === 0 && c.args.idents.length === 0 && last("ban").player === null && last("ban").banId === "b7", [res, c]);
+  res = await ex.warn(other, "language", "chatfilter");
+  check("script: warn", res.ok && last("warn").warnId === "w7" && last("warn").script === "chatfilter");
+  res = await ex.announce("Event", "Starts now", "events");
+  check("script: announce", res.ok && lp.calls[lp.calls.length - 1].args.title === "Event" && last("announce").script === "events");
+  res = await ex.whitelistAdd(acc(0x67), "Eve", "discord-sync");
+  check("script: whitelistAdd", res.ok && lp.calls[lp.calls.length - 1].args.name === "Eve" && last("whitelistAdded").script === "discord-sync");
+  s.t.api.resetLimits();
+  const n = lp.calls.length;
+  for (const [name, call] of [
+    ["kick without reason", () => ex.kick(other, "   ")],
+    ["kick offline", () => ex.kick(acc(0x55), "x")],
+    ["ban without hours", () => ex.ban(other, { reason: "x" })],
+    ["ban hours not whole", () => ex.ban(other, { reason: "x", hours: 1.5 })],
+    ["ban too long", () => ex.ban(other, { reason: "x", hours: 9000 })],
+    ["whitelist a bad id", () => ex.whitelistAdd("nothex", "x")],
+    ["unban without id", () => ex.unban("")],
+    ["announce nothing", () => ex.announce("", "")],
+    ["bad label", () => ex.kick(other, "x", "<script>")],
+  ]) {
+    res = await call();
+    check(`script: refused before the panel (${name})`, res && res.ok === false && res.error, res);
+  }
+  check("script: refused calls never reach the panel", lp.calls.length === n, lp.calls.slice(n));
+  lp.answer = () => ({ ok: false, error: "This player is linked to a panel user with rights you don't have, so you can't do that to them." });
+  const kicks = count("kick");
+  s.t.api.resetLimits();
+  res = await ex.kick(other, "x", "anticheat");
+  check("script: the panel's refusal comes back, no event", !res.ok && /rights you don't have/.test(res.error) && count("kick") === kicks, res);
+  lp.answer = () => ({ ok: true });
+  s.t.api.resetLimits();
+  let limited = 0;
+  for (let i = 0; i < 8; i++) if (!(await ex.announce("t" + i, "")).ok) limited++;
+  check("script: panel calls limited", limited >= 2 && lp.calls.length - callsBefore < 20, limited);
+  s.t.api.resetLimits();
+  limited = 0;
+  for (let i = 0; i < 40; i++) if (/Too many/.test((await ex.setTime(i % 24, 0)).error || "")) limited++;
+  check("script: game actions limited", limited >= 5, limited);
+  s.t.api.resetLimits();
+
+  // Guards.
+  s.t.forget("1");
+  check("guards: bad input", ex.addGuard("bogus", () => false) === null && ex.addGuard("noclip", "x") === null);
+  const g1 = ex.addGuard("noclip", (x) => (x.on && x.player === admin ? "No noclip in the arena." : undefined), "arena-res");
+  r = await act(admin, 20, "noclip", { on: true });
+  check("guards: refuse a menu action with the reason", r && !r.ok && r.error === "No noclip in the arena." && !ex.isNoclip(admin), r);
+  res = await ex.setNoclip(other, false, "fly");
+  check("guards: let others through", res.ok && !ex.isNoclip(other), res);
+  ev.fire("resourceStop", "arena-res");
+  r = await act(admin, 21, "noclip", { on: true });
+  check("guards: dropped when their resource stops", r && r.ok && ex.isNoclip(admin) && ex.removeGuard(g1) === false, r);
+  const g2 = ex.addGuard("*", (x) => x.action !== "weather");
+  res = await ex.setWeather("Clear", "bot");
+  check("guards: false refuses with the generic reason", !res.ok && res.error === "A server script refused that." && world.weather === "Snow_01", res);
+  check("guards: removeGuard", ex.removeGuard(g2) === true && ex.removeGuard(g2) === false);
+  const g3 = ex.addGuard("kick", async (x) => {
+    await wait(5);
+    return x.script === "anticheat" ? "Not during the tournament." : true;
+  });
+  const before = lp.calls.length;
+  res = await ex.kick(other, "x", "anticheat");
+  check("guards: async refusal stops a panel call", !res.ok && res.error === "Not during the tournament." && lp.calls.length === before, res);
+  ex.removeGuard(g3);
+  const g4 = ex.addGuard("heal", () => {
+    throw new Error("broken guard");
+  });
+  res = await ex.heal(other, "medic");
+  check("guards: one that throws is skipped", res.ok && s.logs.some((l) => l.includes("broken guard")), res);
+  ex.removeGuard(g4);
+  const g5 = ex.addGuard("heal", () => new Promise(() => {}));
+  res = await ex.heal(other, "medic");
+  check("guards: one that never answers is skipped after a second", res.ok && s.logs.some((l) => l.includes("took longer")), res);
+  ex.removeGuard(g5);
+  const seen = [];
+  const g6 = ex.addGuard("bring", (x) => void seen.push(x));
+  await ex.bring(other, admin, "tp");
+  check("guards: see the event before it happens", seen.length === 1 && seen[0].action === "bring" && seen[0].to.player === admin && seen[0].position && Object.isFrozen(seen[0]), seen);
+  ex.removeGuard(g6);
+
+  // A listener that throws breaks nothing.
+  ev.on("latchadmin:heal", () => {
+    throw new Error("listener boom");
+  });
+  res = await ex.heal(other, "medic");
+  await wait(10);
+  check("events: a failing listener is logged, the action stands", res.ok && s.logs.some((l) => l.includes("A listener of latchadmin:heal failed") && l.includes("listener boom")), s.logs.slice(-3));
+
+  // From the panel: kicks, bans and warnings it sent raise events with source panel; the menu's and scripts' don't again.
+  const k0 = count("kick");
+  const b0 = count("ban");
+  const w0 = count("warn");
+  await lp.reply({
+    notices: [
+      { kind: "restart", label: "Scheduled restart", title: "Soon", seconds: 300 },
+      { kind: "announce", label: "Announcement from owner", title: "Panel says", source: "panel", by: "owner" },
+      { kind: "announce", label: "Announcement from deniz", title: "Menu said", source: "game", by: "deniz" },
+    ],
+    commands: [
+      { id: "c1", type: "warn", accountId: NOBODY, warnId: "w8", reason: "be nice", by: "owner", source: "panel" },
+      { id: "c2", type: "warn", accountId: NOBODY, warnId: "w9", reason: "old", by: "owner" },
+      { id: "c3", type: "kick", accountId: NOBODY, reason: "Kicked: afk", why: "afk", by: "owner", source: "panel" },
+      { id: "c4", type: "kick", accountId: NOBODY, reason: "Kicked: x", why: "x", by: "deniz", source: "game" },
+      { id: "c5", type: "kick", accountId: NOBODY, reason: "Banned: cheats", by: "owner", source: "panel", ban: { id: "b5", reason: "cheats", hours: 0, until: "" } },
+    ],
+  });
+  check("panel: one kick event", count("kick") === k0 + 1 && last("kick").source === "panel" && last("kick").user === "owner" && last("kick").reason === "afk" && last("kick").by === null && last("kick").player === other, last("kick"));
+  check("panel: ban-kick raises ban", count("ban") === b0 + 1 && last("ban").banId === "b5" && last("ban").hours === 0 && last("ban").source === "panel", last("ban"));
+  check("panel: only the panel's new warning", count("warn") === w0 + 1 && last("warn").warnId === "w8" && last("warn").source === "panel", last("warn"));
+  check("panel: restart warning", count("restartWarning") === 1 && last("restartWarning").seconds === 300 && last("restartWarning").source === "panel");
+  check("panel: only the panel's announcement", ev.got("latchadmin:announce").filter((x) => x.source === "panel").length === 1 && last("announce").title === "Panel says" && last("announce").user === "owner");
+  await ev.client("latchadmin:warnSeen", other, { warnId: "w8" });
+  check("event: warnAcknowledged", last("warnAcknowledged") && last("warnAcknowledged").warnId === "w8" && last("warnAcknowledged").player === other && last("warnAcknowledged").source === "game");
+
+  // Joining, being turned away and linking.
+  const mod = acc(0x88);
+  await lp.reply({ notices: [], commands: [], sync: baseSync({ rev: "6d6d6d6d6d6d", admins: [{ accountId: ADMIN, user: "deniz", perms: all, protected: [] }, { accountId: mod, user: "mod", perms: ["players.kick"], protected: [] }] }) });
+  check("sync: what a script switched on stays", ex.isNoclip(other) === false && other.invulnerable === true && ex.isGodmode(other));
+  const third = new ArcanePlayer(3, mod, "Moe");
+  list.push(third);
+  await ev.fire("playerConnected", third);
+  e = last("adminJoined");
+  check("event: adminJoined", e && e.player === third && e.user === "mod" && e.perms.join() === "players.kick" && e.source === "game", e);
+  const fourth = new ArcanePlayer(4, acc(0x89), "Nia");
+  list.push(fourth);
+  await ev.fire("playerConnected", fourth);
+  check("event: no adminJoined for a player", count("adminJoined") === 1);
+  await ev.fire("playerConnecting", conn(acc(0x99), { nickname: "Stranger" }));
+  check("event: rejected by the whitelist", last("rejected").why === "whitelist" && last("rejected").accountId === acc(0x99) && last("rejected").name === "Stranger" && last("rejected").player === null, last("rejected"));
+  await ev.fire("playerConnecting", conn(BANNED));
+  check("event: rejected by a ban", last("rejected").why === "ban" && last("rejected").matchedBy === "accountId" && last("rejected").banId === "b1", last("rejected"));
+  lp.answer = (b) => (b.op === "link" ? { ok: true, data: { user: "nia" } } : { ok: true });
+  await ev.fire("chatCommand", fourth, "/latchadmin link ab2cd3", "latchadmin", ["link", "ab2cd3"]);
+  await wait(30);
+  check("event: linked", last("linked") && last("linked").player === fourth && last("linked").user === "nia", last("linked"));
+
+  // Lost rights drop the menu's tools (with events from the panel), and the panel turned off stops script actions.
+  await lp.reply({ notices: [], commands: [], sync: baseSync({ rev: "7e7e7e7e7e7e", admins: [] }) });
+  check("sync: lost rights drop the admin's tools, with events", !ex.isNoclip(admin) && !ex.isGodmode(admin) && last("noclip").on === false && last("noclip").source === "panel" && ex.isGodmode(other), last("noclip"));
+  await lp.reply({}, 410);
+  res = await ex.setGodmode(other, false, "arena");
+  check("off: script actions refused", !res.ok && /turned off/.test(res.error) && !ex.isAdmin(admin), res);
+  await ev.fire("resourceStop", "latchadmin");
+  check("stop: script tools dropped too", other.invulnerable === false);
+}
+
 async function arcaneStartFails() {
   // Holding before the first sync ends quietly when the player gives up (the 20 s "starting" rejection isn't waited for here).
   const lp = panel();
@@ -492,14 +793,14 @@ function m2o() {
 
 // --- Client ---
 function client(globals) {
-  const h = { on: {}, sent: [], page: [], views: 0, viewEvents: {}, lock: 0, locks: [], focus: [], notes: [], binds: {}, shown: 0, hidden: 0, collision: [], invuln: [] };
+  const h = { on: {}, sent: [], local: [], page: [], views: 0, viewEvents: {}, lock: 0, locks: [], focus: [], notes: [], binds: {}, shown: 0, hidden: 0, collision: [], invuln: [] };
   const base = {
     console: { log() {}, warn() {}, error() {} },
     setTimeout,
     clearTimeout,
     setInterval,
     clearInterval,
-    Events: { on: (e, f) => (h.on[e] = f), emitServer: (e, p) => h.sent.push([e, JSON.parse(p)]) },
+    Events: { on: (e, f) => (h.on[e] = f), emitServer: (e, p) => h.sent.push([e, JSON.parse(p)]), emit: (e, p) => (h.local.push([e, p]), Promise.resolve()) },
     Web: {
       createView: () => (h.views++, 7),
       on: (v, e, f) => (h.viewEvents[e] = f),
@@ -620,11 +921,36 @@ async function clientTests() {
     threw3 = e;
   }
   check("client: bare game, no throw", !threw3, String(threw3));
+
+  // Local events for other client scripts: only what changed, for this player.
+  const l = client();
+  const locals = (e) => l.local.filter((x) => x[0] === e).map((x) => x[1]);
+  l.fire("latchadmin:self", { noclip: false, godmode: false, invisible: false, speed: 5, frozen: false });
+  check("client: no local events without a change", l.local.length === 0, l.local);
+  l.fire("latchadmin:self", { noclip: false, godmode: true, invisible: true, speed: 5, frozen: true });
+  check("client: local godmode, invisible and frozen", locals("latchadmin:godmode").length === 1 && locals("latchadmin:godmode")[0].on === true && locals("latchadmin:invisible")[0].on === true && locals("latchadmin:frozen")[0].on === true && locals("latchadmin:noclip").length === 0, l.local);
+  l.fire("latchadmin:self", { noclip: true, godmode: true, invisible: true, speed: 6 });
+  check("client: local noclip, frozen kept when not sent", locals("latchadmin:noclip").length === 1 && locals("latchadmin:noclip")[0].on === true && locals("latchadmin:frozen").length === 1 && locals("latchadmin:godmode").length === 1, l.local);
+  l.fire("latchadmin:self", { noclip: false, godmode: false, invisible: true, speed: 6, frozen: false });
+  check("client: local off events", locals("latchadmin:noclip").pop().on === false && locals("latchadmin:godmode").pop().on === false && locals("latchadmin:frozen").pop().on === false);
+  l.fire("latchadmin:warn", { warnId: "w3", label: "Warning", title: "Warning from x", reason: "be nice", ack: "OK" });
+  check("client: local warned", locals("latchadmin:warned")[0] && locals("latchadmin:warned")[0].warnId === "w3" && locals("latchadmin:warned")[0].reason === "be nice", locals("latchadmin:warned"));
+  // A listener that throws inside emit breaks nothing.
+  let threw4 = false;
+  try {
+    const f = client((h) => ({ Events: { on: (e, fn) => (h.on[e] = fn), emitServer() {}, emit: () => { throw new Error("listener"); } } }));
+    f.fire("latchadmin:self", { noclip: false, godmode: true, invisible: false, speed: 5 });
+    threw4 = f.invuln.includes(true) ? false : "godmode not applied";
+  } catch (e) {
+    threw4 = e;
+  }
+  check("client: a failing local listener, no throw", !threw4, String(threw4));
 }
 
 (async () => {
   try {
     await arcane();
+    await scripting();
     await arcaneStartFails();
     await reportQueue();
     await others();

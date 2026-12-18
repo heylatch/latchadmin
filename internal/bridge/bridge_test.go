@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-var newFiles = []string{"package.json", "dist/server.js", "dist/client.js", "web/index.html", "web/app.js", "web/style.css", "web/fonts/geist.woff2", "web/fonts/geist-mono.woff2", "web/fonts/OFL.txt"}
+var newFiles = []string{"package.json", "dist/server.js", "dist/client.js", "web/index.html", "web/app.js", "web/style.css", "web/fonts/geist.woff2", "web/fonts/geist-mono.woff2", "web/fonts/OFL.txt", "types/latchadmin.d.ts"}
 
 func TestInstallUpdateRemove(t *testing.T) {
 	dir := t.TempDir()
@@ -104,7 +104,7 @@ func TestUpgradeFromV1(t *testing.T) {
 			t.Errorf("old %s left behind", f)
 		}
 	}
-	if !complete(target) || Version() != "2.0.0" {
+	if !complete(target) || Version() != "2.1.0" {
 		t.Fatal("not complete after the upgrade")
 	}
 }

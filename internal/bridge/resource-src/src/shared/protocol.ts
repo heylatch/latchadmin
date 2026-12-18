@@ -101,7 +101,18 @@ export interface SelfState {
   godmode: boolean
   invisible: boolean
   speed: number // noclip speed level 1..SPEED_LEVELS
+  frozen?: boolean // held in place by an admin or a script (sent to the player's own client only)
 }
+
+// Local events the client script raises on a player's own client when their state changes, for other client scripts
+// (Events.on). Never sent over the network; each carries { on } (warned: the card).
+export const CLIENT_EVENTS = {
+  godmode: 'latchadmin:godmode',
+  noclip: 'latchadmin:noclip',
+  invisible: 'latchadmin:invisible',
+  frozen: 'latchadmin:frozen',
+  warned: 'latchadmin:warned',
+} as const
 
 export interface WorldState {
   weather: string

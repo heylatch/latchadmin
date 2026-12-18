@@ -3,6 +3,7 @@
 // Once LatchAdmin turned the resource off (410), the gate keeps the last sync's bans and whitelist for the rest of
 // this run instead of letting everyone in; it only stops reporting.
 import { fill } from '../shared/protocol'
+import { fire, offlineRef } from './events'
 import { Events, log, str, type Loose } from './game'
 import * as panel from './panel'
 import * as sync from './sync'
@@ -66,6 +67,11 @@ function who(c: Loose) {
   }
 }
 
+// turnedAway raises latchadmin:rejected (the game turned them away: no admin did it).
+function turnedAway(p: ReturnType<typeof who>, fields: Record<string, unknown>) {
+  fire('rejected', { source: 'game' }, offlineRef(p.accountId, p.name), { discordName: p.discordName, ...fields })
+}
+
 export async function check(c: Loose): Promise<void> {
   // off before any sync arrived: nothing to go by
   if (panel.off && !sync.current) return
@@ -89,6 +95,7 @@ export async function check(c: Loose): Promise<void> {
       reject(c, sync.text('starting'))
       const p = who(c)
       panel.report({ type: 'rejected', ...p, why: 'starting' })
+      turnedAway(p, { why: 'starting' })
       return
     }
   }
@@ -99,6 +106,7 @@ export async function check(c: Loose): Promise<void> {
     const msg = hit.ban.until ? fill(sync.text('bannedUntil'), { reason, until: sync.formatUntil(hit.ban.until) }) : fill(sync.text('banned'), { reason })
     reject(c, msg)
     panel.report({ type: 'rejected', ...p, why: 'ban', ...(hit.by !== 'accountId' ? { banId: hit.ban.id, matchedBy: hit.by } : {}) })
+    turnedAway(p, { why: 'ban', banId: hit.ban.id, matchedBy: hit.by })
     return
   }
   const s = sync.current!
@@ -106,6 +114,7 @@ export async function check(c: Loose): Promise<void> {
   if (s.whitelistOn && !s.whitelist.has(p.accountId) && !sync.admin(p.accountId)) {
     reject(c, sync.text('notWhitelisted'))
     panel.report({ type: 'rejected', ...p, why: 'whitelist' })
+    turnedAway(p, { why: 'whitelist' })
   }
 }
 

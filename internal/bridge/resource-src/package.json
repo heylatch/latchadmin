@@ -1,12 +1,12 @@
 {
   "name": "latchadmin-resource-src",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "private": true,
   "description": "Source of the latchadmin game resource (notices, admin menu, whitelist and ban gate). `npm run build` writes ../resource/, which LatchAdmin embeds and installs into each server.",
   "license": "MIT",
   "scripts": {
     "build": "node build.mjs",
-    "typecheck": "tsc -p tsconfig.server.json && tsc -p tsconfig.client.json && tsc -p tsconfig.web.json",
+    "typecheck": "tsc -p tsconfig.server.json && tsc -p tsconfig.client.json && tsc -p tsconfig.web.json && tsc -p tsconfig.types.json && tsc -p tsconfig.types-client.json",
     "check": "npm run typecheck && npm run build"
   },
   "devDependencies": {

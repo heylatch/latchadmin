@@ -1,10 +1,12 @@
 // latchadmin (server): LatchAdmin's own resource. It shows the panel's notices, keeps the whitelist and bans at the
 // door, reports who comes and goes, and runs the in-game admin menu for panel users who linked their game account.
 // Installed and updated by LatchAdmin; edits here are overwritten. https://github.com/heylatch/latchadmin
-import { NET, RESOURCE, clip, fill, parse, type WarnCard } from '../shared/protocol'
-import { Chat, Events, Exports, accountOf, caps, emit, game, has, log, playerKey, players, type GamePlayer, type Loose } from './game'
+import { BAN_HOURS_MAX, NET, RESOURCE, clip, fill, parse, type WarnCard } from '../shared/protocol'
+import * as api from './api'
+import { dropGuardsOf, fire, ref, type Origin, type PlayerRef } from './events'
+import { Chat, Events, accountOf, caps, emit, game, has, log, nameOf, playerKey, players, type GamePlayer, type Loose } from './game'
 import * as gate from './gate'
-import { allow, dropSelfTools, forget, handle, pushPlayers, unfreeze } from './menu'
+import { allow, dropSelfTools, forget, handle, pushPlayers, refFor, sendSelf, unfreeze } from './menu'
 import * as panel from './panel'
 import { deliverWarns, frozen, menuOpen, online, pendingWarns, reconcile, reportRow, selfOf, sendMe, shownWarns, track, untrack } from './state'
 import * as sync from './sync'
@@ -39,6 +41,18 @@ function show(notice: Loose) {
   const count = broadcast(notice)
   if (count === null) log(`${what} sent to all players`)
   else log(`${what} shown to ${count} player${count === 1 ? '' : 's'}`)
+  // events: restart warnings, and announcements written in the panel (the menu's and scripts' raised theirs already)
+  if (notice.kind === 'restart') {
+    const seconds = Number(notice.seconds)
+    fire('restartWarning', { source: 'panel' }, null, { seconds: Number.isFinite(seconds) ? seconds : 0, title: clip(notice.title, 200), text: clip(notice.text, 500) })
+  } else if (notice.kind === 'announce' && notice.source === 'panel') {
+    fire('announce', panelOrigin(notice.by), null, { title: clip(notice.title, 200), text: clip(notice.text, 500) })
+  }
+}
+
+const panelOrigin = (by: unknown): Origin => {
+  const user = clip(by, 64)
+  return user ? { source: 'panel', user } : { source: 'panel' }
 }
 
 // --- Commands from LatchAdmin ---
@@ -47,12 +61,28 @@ function command(c: Loose) {
   if (!c || typeof c !== 'object') return
   const accountId = clip(c.accountId, 64).toLowerCase()
   if (!accountId) return
+  // Kicks and warnings the menu or a script asked for raised their events when LatchAdmin took them; only the ones
+  // from the panel itself raise theirs here.
+  const fromPanel = c.source === 'panel'
   if (c.type === 'kick') {
     for (const p of players() ?? []) {
       if (accountOf(p) !== accountId) continue
+      const o = online.get(playerKey(p))
+      const target: PlayerRef = o ? ref(o) : { player: p, playerId: typeof p.id === 'number' ? p.id : null, accountId, name: nameOf(p) }
       try {
         p.kick(clip(c.reason, 400) || undefined)
       } catch {}
+      if (!fromPanel) continue
+      const b = c.ban && typeof c.ban === 'object' ? (c.ban as Loose) : null
+      if (b) {
+        const hours = Number(b.hours)
+        fire('ban', panelOrigin(c.by), target, {
+          reason: clip(b.reason, 300),
+          hours: Number.isInteger(hours) && hours >= 0 && hours <= BAN_HOURS_MAX ? hours : 0,
+          until: clip(b.until, 64),
+          banId: clip(b.id, 64),
+        })
+      } else fire('kick', panelOrigin(c.by), target, { reason: clip(c.why, 400) || clip(c.reason, 400) })
     }
     return
   }
@@ -69,6 +99,7 @@ function command(c: Loose) {
     list.push(card)
     pendingWarns.set(accountId, list.slice(-5))
     for (const o of online.values()) if (o.accountId === accountId) deliverWarns(o)
+    if (fromPanel) fire('warn', panelOrigin(c.by), refFor(accountId), { reason: card.reason, warnId: card.warnId })
   }
 }
 
@@ -101,6 +132,8 @@ function joined(p: GamePlayer) {
   const { entry, added } = track(p)
   if (!added) return
   if (entry.accountId) panel.report({ type: 'join', ...reportRow(entry) })
+  const a = entry.accountId && !panel.off ? sync.admin(entry.accountId) : null
+  if (a) fire('adminJoined', { source: 'game' }, ref(entry), { user: a.user, perms: [...a.perms] })
   helloIfChanged()
   snapshotSoon()
   pushSoon()
@@ -135,7 +168,8 @@ function afterSync() {
     const a = sync.admin(o.accountId)
     if (!a || !(a.perms.includes('ingame.self') || a.perms.includes('ingame.players'))) {
       const s = selfOf(o.key)
-      if (s.noclip || s.godmode || s.invisible) dropSelfTools(o)
+      // what a script switched on stays: the script decides about it
+      if (s.noclip || s.godmode || s.invisible) dropSelfTools(o, true, true)
     }
     sendMe(o)
   }
@@ -189,6 +223,8 @@ async function link(p: GamePlayer, rawCode: unknown) {
   const r = await panel.call('link', { accountId, name: o?.name ?? '' }, { code })
   if (!r.ok) return tell(p, r.error || "That code didn't work. Make a new one on your LatchAdmin account page.")
   const user = clip((r.data as Loose | undefined)?.user, 64)
+  const now = online.get(playerKey(p))
+  if (now) fire('linked', { source: 'game' }, ref(now), { user })
   const key = sync.current?.menuKey ?? 'F10'
   tell(p, `Linked to the LatchAdmin user ${user || 'you'}. ${key} opens the admin menu in a few seconds.`)
 }
@@ -214,7 +250,7 @@ function cleanup() {
     try {
       dropSelfTools(o, false)
     } catch {}
-    if (frozen.has(o.key)) unfreeze(o)
+    if (frozen.has(o.key) && unfreeze(o)) sendSelf(o)
   }
   menuOpen.clear()
 }
@@ -240,24 +276,9 @@ function onClient(event: string, fn: (p: GamePlayer, payload: unknown) => unknow
 }
 
 function start() {
-  // Exports for anti-cheats and other resources, each taking a player (or a player id):
-  //   isNoclip(player): true while this resource has the player in noclip (flying through walls, moved by the client
-  //     every tick). Only admins with ingame.self can turn it on, so movement checks can skip them while it's true.
-  //   isAdmin(player): true when the player's game account is linked to a LatchAdmin user with at least one in-game
-  //     power on this server (ingame.self, ingame.players or ingame.world): noclip, godmode, invisibility, teleports,
-  //     freezing, weather. Users who can only moderate (players.*) or announce don't count: nothing they do moves them
-  //     or changes the world. False before the first sync and after LatchAdmin turned the resource off.
-  const keyOf = (p: unknown) => (typeof p === 'number' ? String(p) : playerKey(p))
-  try {
-    if (Exports && typeof Exports.register === 'function') {
-      Exports.register('isNoclip', (p: unknown) => !!online.get(keyOf(p)) && selfOf(keyOf(p)).noclip)
-      Exports.register('isAdmin', (p: unknown) => {
-        const o = online.get(keyOf(p))
-        const a = o && !panel.off ? sync.admin(o.accountId) : null
-        return !!a && a.perms.some((perm) => perm.startsWith('ingame.'))
-      })
-    }
-  } catch {}
+  // Exports for anti-cheats and other resources (Imports.get('latchadmin')); see api.ts and docs/scripting.md. Queries
+  // work even when LatchAdmin didn't start the server; actions don't.
+  api.register(VERSION)
 
   if (!panel.started) {
     log('Not started by LatchAdmin; notices, the admin menu and the whitelist are off.')
@@ -271,6 +292,7 @@ function start() {
   on('chatCommand', (p, message, command, args) => chatCommand(p as GamePlayer, message, command, args))
   on('resourceStop', (name) => {
     if (!name || name === RESOURCE) cleanup()
+    else if (typeof name === 'string') dropGuardsOf(name)
   })
 
   onClient(NET.hello, (p) => {
@@ -279,6 +301,9 @@ function start() {
     entry.ready = true
     sendMe(entry, true)
     deliverWarns(entry)
+    // a tool or a freeze switched on before the client script was up
+    const s = selfOf(entry.key)
+    if (s.noclip || s.godmode || s.invisible || frozen.has(entry.key)) sendSelf(entry)
   })
   onClient(NET.act, (p, payload) => handle(p, payload))
   onClient(NET.warnSeen, (p, payload) => {
@@ -289,6 +314,7 @@ function start() {
     // only a warning this player was shown can be marked seen
     if (!shownWarns.get(o.accountId)?.delete(warnId)) return
     panel.report({ type: 'warnSeen', warnId, accountId: o.accountId })
+    fire('warnAcknowledged', { source: 'game' }, ref(o), { warnId })
   })
 
   panel.onOff(() => {
@@ -313,4 +339,4 @@ try {
 }
 
 // Test hook for the Node harness only (internal/bridge/testdata); never set in a game.
-if ((globalThis as Loose).__latchadminTest === true) (globalThis as Loose).__latchadmin = { show, command, sync, online, cleanup, panel, forget }
+if ((globalThis as Loose).__latchadminTest === true) (globalThis as Loose).__latchadmin = { show, command, sync, online, cleanup, panel, forget, api }

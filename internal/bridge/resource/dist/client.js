@@ -33,6 +33,13 @@
     action: "latchadmin:page"
     // page -> client: { action, payload }
   };
+  var CLIENT_EVENTS = {
+    godmode: "latchadmin:godmode",
+    noclip: "latchadmin:noclip",
+    invisible: "latchadmin:invisible",
+    frozen: "latchadmin:frozen",
+    warned: "latchadmin:warned"
+  };
   var SPEED_LEVELS = 10;
   function parse(raw) {
     try {
@@ -86,6 +93,15 @@
     }
   };
   var toServer = (event, payload) => step("send", () => G.Events.emitServer(event, JSON.stringify(payload)));
+  function local(event, payload) {
+    try {
+      if (!fn(G.Events, "emit")) return;
+      const r = G.Events.emit(event, payload);
+      if (r && typeof r.then === "function") r.then(void 0, (error) => log(`A listener of ${event} failed: ${String(error)}`));
+    } catch (error) {
+      log(`A listener of ${event} failed: ${String(error)}`);
+    }
+  }
   var clientCaps = {
     view: fn(G.Web, "createView"),
     noclip: fn(G.LocalPlayer, "getPosition") && fn(G.LocalPlayer, "setPosition") && fn(G.LocalPlayer, "setCollision") && fn(G.Key, "isDown"),
@@ -426,13 +442,20 @@
       act("speed", { speed: state.self.speed }, SPEED_REQ);
     }, 400);
   }
+  var frozenNow = false;
   function applySelf(s) {
-    const wasGod = state.self.godmode;
-    state.self = { ...state.self, ...s };
+    const before = state.self;
+    const { frozen, ...rest } = s;
+    state.self = { ...state.self, ...rest };
     if (s.noclip && !flying) startFlight();
     else if (!s.noclip && flying) stopFlight(true);
-    if (wasGod !== state.self.godmode) applyProtection();
+    if (before.godmode !== state.self.godmode) applyProtection();
     push();
+    for (const k of ["godmode", "noclip", "invisible"]) if (before[k] !== state.self[k]) local(CLIENT_EVENTS[k], { on: state.self[k] });
+    if (typeof frozen === "boolean" && frozen !== frozenNow) {
+      frozenNow = frozen;
+      local(CLIENT_EVENTS.frozen, { on: frozen });
+    }
   }
   function notice(raw) {
     const n = parse(raw);
@@ -447,6 +470,7 @@
   function warn(raw) {
     const c = parse(raw);
     if (!c || typeof c.warnId !== "string" || !c.warnId) return;
+    local(CLIENT_EVENTS.warned, { warnId: c.warnId, title: String(c.title ?? ""), reason: String(c.reason ?? "") });
     if (!ensureView()) {
       step("notify", () => fn(G.Game, "notify") && G.Game.notify(`${c.title}: ${c.reason}`));
       return;
