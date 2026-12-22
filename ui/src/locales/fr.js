@@ -337,6 +337,7 @@ export default {
     install: "Installer",
     update: "Mettre à jour",
     current: "À jour",
+    repackaged: "Réempaqueté sur Latch. Mettre à jour le télécharge à nouveau.",
     upToDate: "{{name}} est à jour",
     installedToast: "{{name}} {{version}} installé",
     policyHelp: "Installer, appliquer au redémarrage : les nouvelles versions sont copiées dès leur sortie et tournent à partir du prochain redémarrage du serveur. Installer, recharger quand vide : la ressource redémarre dès que personne ne joue ; si le délai d'attente du serveur expire avant, le serveur redémarre avec des avertissements. Installer et recharger maintenant : la ressource redémarre aussi tout de suite. Vos fichiers de configuration dans une ressource sont conservés.",

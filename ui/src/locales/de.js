@@ -337,6 +337,7 @@ export default {
     install: "Installieren",
     update: "Aktualisieren",
     current: "Aktuell",
+    repackaged: "Auf Latch neu gepackt. Aktualisieren lädt es erneut herunter.",
     upToDate: "{{name}} ist aktuell",
     installedToast: "{{name}} {{version}} installiert",
     policyHelp: "Installieren, beim Neustart anwenden: Neue Versionen werden beim Erscheinen hineinkopiert und laufen ab dem nächsten Serverneustart. Installieren, neu laden wenn leer: Die Ressource startet neu, sobald niemand spielt; läuft vorher die Wartezeit des Servers ab, startet der Server mit Warnungen neu. Installieren und sofort neu laden: Die Ressource wird außerdem sofort neu gestartet. Deine Konfigurationsdateien in einer Ressource bleiben erhalten.",

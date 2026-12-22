@@ -337,6 +337,7 @@ export default {
     install: "Kur",
     update: "Güncelle",
     current: "Güncel",
+    repackaged: "Latch'te yeniden paketlendi. Güncelle onu yeniden indirir.",
     upToDate: "{{name}} güncel",
     installedToast: "{{name}} {{version}} kuruldu",
     policyHelp: "Kur, yeniden başlatmada uygula: yeni sürümler çıkınca kopyalanır ve sunucunun bir sonraki yeniden başlatılmasında çalışır. Kur, boşalınca yükle: resource kimse oynamıyorken yeniden başlar; sunucunun bekleme süresi önce dolarsa sunucu uyarılarla yeniden başlatılır. Kur ve şimdi yeniden yükle: resource da hemen yeniden başlar. Bir resource içindeki yapılandırma dosyaların korunur.",

@@ -122,7 +122,9 @@ export default function ScriptsTab({ server }) {
                     const here = row.servers[server.id] ?? {}
                     const latest = it.script.latestVersion
                     const usable = (it.status === "active" || it.own) && latest
-                    const outdated = here.installed && latest && newer(latest, here.installed)
+                    // Same number, another package: Latch repackaged the version, so it is downloaded again like an update.
+                    const repackaged = Boolean(usable && here.installed && here.repackaged)
+                    const outdated = here.installed && latest && (newer(latest, here.installed) || repackaged)
                     return (
                       <TableRow key={it.script.id}>
                         <TableCell>
@@ -131,10 +133,13 @@ export default function ScriptsTab({ server }) {
                         </TableCell>
                         <TableCell>
                           {here.installed ? (
-                            <span className="inline-flex items-center gap-2">
-                              <span className="font-mono text-sm">{here.installed}</span>
-                              {!here.enabled && <Badge variant="outline">{t("resources.disabled")}</Badge>}
-                            </span>
+                            <>
+                              <span className="inline-flex items-center gap-2">
+                                <span className="font-mono text-sm">{here.installed}</span>
+                                {!here.enabled && <Badge variant="outline">{t("resources.disabled")}</Badge>}
+                              </span>
+                              {repackaged && <p className="max-w-56 text-xs whitespace-normal text-muted-foreground">{t("scripts.repackaged")}</p>}
+                            </>
                           ) : (
                             <span className="text-muted-foreground">{t("scripts.notInstalled")}</span>
                           )}
@@ -162,7 +167,7 @@ export default function ScriptsTab({ server }) {
                               {busy === it.script.id && <Spinner />}
                               {outdated ? t("scripts.update") : t("scripts.install")}
                             </Button>
-                          ) : here.installed ? (
+                          ) : here.installed && !outdated ? (
                             <span className="text-sm text-muted-foreground">{t("scripts.current")}</span>
                           ) : null}
                         </TableCell>
