@@ -3,14 +3,33 @@ package latch
 import (
 	"archive/zip"
 	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
+
+	"github.com/heylatch/latchadmin/internal/netx"
+	"github.com/heylatch/latchadmin/internal/resources"
 )
 
 func pkg(t *testing.T, version string, files map[string]string) *zip.Reader {
+	t.Helper()
+	data := pkgBytes(t, version, files)
+	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return zr
+}
+
+func pkgBytes(t *testing.T, version string, files map[string]string) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	w := zip.NewWriter(&buf)
@@ -34,11 +53,7 @@ func pkg(t *testing.T, version string, files map[string]string) *zip.Reader {
 	if err := w.Close(); err != nil {
 		t.Fatal(err)
 	}
-	zr, err := zip.NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return zr
+	return buf.Bytes()
 }
 
 func read(t *testing.T, path string) string {
@@ -166,5 +181,153 @@ func TestInstallRefusesForeignFolder(t *testing.T) {
 	}
 	if got := read(t, filepath.Join(dir, "resources", "shop", "index.js")); got != "theirs" {
 		t.Fatal("their folder was changed")
+	}
+}
+
+func item(latest, build *string) LibraryItem {
+	var it LibraryItem
+	it.Script.ID, it.Script.Slug, it.Script.Name, it.Script.Ecosystem = "s1", "shop", "Shop", "mafiahub"
+	it.Script.LatestVersion, it.Script.LatestBuild = latest, build
+	it.Status = "active"
+	return it
+}
+
+func ptr(s string) *string { return &s }
+
+// A version keeps its number when Latch repackages it; the build named in latch.json and by the Library tells the
+// two packages apart. Without a build from Latch only the version number counts.
+func TestRepackaged(t *testing.T) {
+	for _, c := range []struct {
+		name            string
+		installed       *resources.Latch
+		latest, latestB *string
+		want            bool
+	}{
+		{"same version, same build", &resources.Latch{Version: "1.0.0", Build: "aaaa1111bbbb2222"}, ptr("1.0.0"), ptr("aaaa1111bbbb2222"), false},
+		{"same version, another build", &resources.Latch{Version: "1.0.0", Build: "aaaa1111bbbb2222"}, ptr("1.0.0"), ptr("cccc3333dddd4444"), true},
+		{"same version, installed before packages had a build", &resources.Latch{Version: "1.0.0"}, ptr("1.0.0"), ptr("aaaa1111bbbb2222"), true},
+		{"same version, Latch names no build", &resources.Latch{Version: "1.0.0", Build: "aaaa1111bbbb2222"}, ptr("1.0.0"), nil, false},
+		{"same version, no build on either side", &resources.Latch{Version: "1.0.0"}, ptr("1.0.0"), nil, false},
+		{"same version, Latch sends an empty build", &resources.Latch{Version: "1.0.0", Build: "aaaa1111bbbb2222"}, ptr("1.0.0"), ptr(""), false},
+		{"newer version out: the version rule decides", &resources.Latch{Version: "1.0.0", Build: "aaaa1111bbbb2222"}, ptr("1.1.0"), ptr("cccc3333dddd4444"), false},
+		{"older version on Latch", &resources.Latch{Version: "1.1.0"}, ptr("1.0.0"), ptr("cccc3333dddd4444"), false},
+		{"nothing published", &resources.Latch{Version: "1.0.0"}, nil, ptr("cccc3333dddd4444"), false},
+		{"not installed", nil, ptr("1.0.0"), ptr("cccc3333dddd4444"), false},
+	} {
+		if got := item(c.latest, c.latestB).Repackaged(c.installed); got != c.want {
+			t.Errorf("%s: Repackaged = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// latchServer answers the download call of the Library with a link to the package it was given last.
+type latchServer struct {
+	downloads atomic.Int32
+	pkg       atomic.Value // []byte
+}
+
+func newLatchServer(t *testing.T) *latchServer {
+	t.Helper()
+	ls := &latchServer{}
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/me/library/shop/versions/") && strings.HasSuffix(r.URL.Path, "/download"):
+			ls.downloads.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]string{"fileName": "shop.zip", "url": srv.URL + "/package"})
+		case r.Method == http.MethodGet && r.URL.Path == "/package":
+			_, _ = w.Write(ls.pkg.Load().([]byte))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	u, _ := url.Parse(srv.URL)
+	netx.AllowTestHost(u.Host)
+	SetBaseForTest(srv.URL)
+	t.Cleanup(func() { SetBaseForTest(base) })
+	return ls
+}
+
+func stamped(t *testing.T, version, build string) []byte {
+	t.Helper()
+	meta := map[string]string{"scriptId": "s1", "version": version, "slug": "shop"}
+	if build != "" {
+		meta["build"] = build
+	}
+	raw, _ := json.Marshal(meta)
+	return pkgBytes(t, version, map[string]string{"shop/latch.json": string(raw), "shop/server.latch": "code " + version + " " + build})
+}
+
+// Install downloads a version that is already installed again when Latch repackaged it, and only then.
+func TestInstallRepackagedVersion(t *testing.T) {
+	ls := newLatchServer(t)
+	dir := t.TempDir()
+	ctx := context.Background()
+	code := filepath.Join(dir, "resources", "shop", "server.latch")
+	installedBuild := func() string { return Installed(dir)["s1"].Latch.Build }
+	// Backups are named by version and second, and this test replaces the same version several times in one second.
+	clearBackups := func() {
+		if err := os.RemoveAll(filepath.Join(dir, "backups")); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// The copy on the server was downloaded before packages carried a build.
+	ls.pkg.Store(stamped(t, "1.0.0", ""))
+	res, err := Install(ctx, "lta_test", dir, item(ptr("1.0.0"), nil), "1.0.0")
+	if err != nil || res.UpToDate || res.Repackaged || ls.downloads.Load() != 1 || installedBuild() != "" {
+		t.Fatalf("first install: %+v, %v, %d downloads, build %q", res, err, ls.downloads.Load(), installedBuild())
+	}
+	if err := os.WriteFile(filepath.Join(dir, "resources", "shop", "config.json"), []byte(`{"mine":true}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Latch names no build (an older API): the same version is up to date, whatever the installed copy says.
+	res, err = Install(ctx, "lta_test", dir, item(ptr("1.0.0"), nil), "1.0.0")
+	if err != nil || !res.UpToDate || res.Folder != "shop" || ls.downloads.Load() != 1 {
+		t.Fatalf("no latestBuild: %+v, %v, %d downloads", res, err, ls.downloads.Load())
+	}
+
+	// Latch names a build and the installed copy has none: downloaded again, the owner's files kept.
+	ls.pkg.Store(stamped(t, "1.0.0", "aaaa1111bbbb2222"))
+	res, err = Install(ctx, "lta_test", dir, item(ptr("1.0.0"), ptr("aaaa1111bbbb2222")), "1.0.0")
+	if err != nil || res.UpToDate || !res.Repackaged || !res.Updated || res.Backup == "" || ls.downloads.Load() != 2 {
+		t.Fatalf("installed build missing: %+v, %v, %d downloads", res, err, ls.downloads.Load())
+	}
+	if installedBuild() != "aaaa1111bbbb2222" || read(t, code) != "code 1.0.0 aaaa1111bbbb2222" {
+		t.Fatalf("installed build %q, code %q", installedBuild(), read(t, code))
+	}
+	if got := read(t, filepath.Join(dir, "resources", "shop", "config.json")); got != `{"mine":true}` {
+		t.Fatalf("config.json = %q", got)
+	}
+	if got := read(t, filepath.Join(dir, "backups", "scripts", filepath.FromSlash(res.Backup), "server.latch")); got != "code 1.0.0 " {
+		t.Fatalf("backup = %q", got)
+	}
+
+	// Same version and same build: nothing to do.
+	res, err = Install(ctx, "lta_test", dir, item(ptr("1.0.0"), ptr("aaaa1111bbbb2222")), "1.0.0")
+	if err != nil || !res.UpToDate || res.Repackaged || ls.downloads.Load() != 2 {
+		t.Fatalf("same build: %+v, %v, %d downloads", res, err, ls.downloads.Load())
+	}
+
+	// Same version, another build: downloaded again.
+	clearBackups()
+	ls.pkg.Store(stamped(t, "1.0.0", "cccc3333dddd4444"))
+	res, err = Install(ctx, "lta_test", dir, item(ptr("1.0.0"), ptr("cccc3333dddd4444")), "1.0.0")
+	if err != nil || res.UpToDate || !res.Repackaged || ls.downloads.Load() != 3 || installedBuild() != "cccc3333dddd4444" {
+		t.Fatalf("another build: %+v, %v, %d downloads, build %q", res, err, ls.downloads.Load(), installedBuild())
+	}
+
+	// Latch names no build again: the same version stays, a newer one is installed as before.
+	res, err = Install(ctx, "lta_test", dir, item(ptr("1.0.0"), nil), "1.0.0")
+	if err != nil || !res.UpToDate || ls.downloads.Load() != 3 {
+		t.Fatalf("no latestBuild, same version: %+v, %v, %d downloads", res, err, ls.downloads.Load())
+	}
+	clearBackups()
+	ls.pkg.Store(stamped(t, "1.1.0", ""))
+	res, err = Install(ctx, "lta_test", dir, item(ptr("1.1.0"), nil), "1.1.0")
+	if err != nil || res.UpToDate || res.Repackaged || ls.downloads.Load() != 4 || Installed(dir)["s1"].Latch.Version != "1.1.0" {
+		t.Fatalf("no latestBuild, newer version: %+v, %v, %d downloads", res, err, ls.downloads.Load())
 	}
 }
