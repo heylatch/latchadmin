@@ -337,6 +337,7 @@ export default {
     install: "Instalar",
     update: "Actualizar",
     current: "Al día",
+    repackaged: "Reempaquetado en Latch. Actualizar lo descarga de nuevo.",
     upToDate: "{{name}} está al día",
     installedToast: "{{name}} {{version}} instalado",
     policyHelp: "Instalar y aplicar al reiniciar: las versiones nuevas se copian en cuanto salen y se ejecutan desde el próximo reinicio del servidor. Instalar y recargar al vaciarse: el recurso se reinicia cuando nadie esté jugando; si antes se acaba el tiempo de espera del servidor, el servidor se reinicia con avisos. Instalar y recargar ahora: además, el recurso se reinicia de inmediato. Tus archivos de configuración dentro de un recurso se conservan.",

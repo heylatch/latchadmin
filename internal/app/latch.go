@@ -12,6 +12,7 @@ import (
 	"github.com/heylatch/latchadmin/internal/buildinfo"
 	"github.com/heylatch/latchadmin/internal/latch"
 	"github.com/heylatch/latchadmin/internal/notify"
+	"github.com/heylatch/latchadmin/internal/resources"
 	"github.com/heylatch/latchadmin/internal/secret"
 	"github.com/heylatch/latchadmin/internal/store"
 	"github.com/heylatch/latchadmin/internal/supervisor"
@@ -251,6 +252,9 @@ type ScriptOnServer struct {
 	Folder    string `json:"folder,omitempty"`
 	Enabled   bool   `json:"enabled"`
 	Policy    string `json:"policy"`
+	// Repackaged: the installed version is the newest by number, but Latch repackaged it since it was downloaded
+	// (latch.LibraryItem.Repackaged). It has to be downloaded again like a new version.
+	Repackaged bool `json:"repackaged,omitempty"`
 }
 
 // Library lists the owner's MafiaHub scripts and where each is installed.
@@ -276,6 +280,7 @@ func (a *App) Library(ctx context.Context) ([]ScriptRow, error) {
 			s := ScriptOnServer{Policy: policyOf(sv, it.Script.ID)}
 			if r, ok := latch.Installed(sv.Dir)[it.Script.ID]; ok {
 				s.Installed, s.Folder, s.Enabled = r.Latch.Version, r.Folder, r.Enabled
+				s.Repackaged = it.Repackaged(r.Latch)
 			}
 			row.Servers[sv.ID] = s
 		}
@@ -340,9 +345,12 @@ func (a *App) installScript(ctx context.Context, key string, sv store.Server, sc
 		p := a.Proc(serverID)
 		if !res.UpToDate {
 			a.Store.Audit(user, "script.install", sv.Name, map[string]string{"script": it.Script.Slug, "version": res.Version})
-			if res.Backup != "" {
+			switch {
+			case res.Repackaged && res.Backup != "":
+				p.Panelf("Downloaded %s %s from Latch again: this version was repackaged after the copy on this server was downloaded (the replaced copy is in backups/scripts/%s)", it.Script.Slug, res.Version, res.Backup)
+			case res.Backup != "":
 				p.Panelf("Installed %s %s from Latch (the replaced version is in backups/scripts/%s)", it.Script.Slug, res.Version, res.Backup)
-			} else {
+			default:
 				p.Panelf("Installed %s %s from Latch", it.Script.Slug, res.Version)
 			}
 			if restart && p.Status().State == supervisor.Running {
@@ -380,7 +388,38 @@ func (a *App) SetScriptPolicy(serverID, scriptID, policy string) error {
 	})
 }
 
-// autoScripts installs new versions of scripts whose policy allows it.
+// scriptOutdated reports whether the installed copy of a Library script should be replaced by a download: a higher
+// version is out, or the installed version was repackaged under the same number (latch.LibraryItem.Repackaged).
+func scriptOutdated(it latch.LibraryItem, cur *resources.Latch) bool {
+	if cur == nil || !it.Usable() {
+		return false
+	}
+	return compare(*it.Script.LatestVersion, cur.Version) > 0 || it.Repackaged(cur)
+}
+
+// repackTried remembers, per server and script, the build an automatic download was made for when the package that
+// came back still wasn't that build. Without it such a script would be downloaded again every round.
+type repackTried struct {
+	mu    sync.Mutex
+	build map[string]string
+}
+
+func (r *repackTried) get(serverID, scriptID string) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.build[serverID+"/"+scriptID]
+}
+
+func (r *repackTried) set(serverID, scriptID, build string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.build == nil {
+		r.build = map[string]string{}
+	}
+	r.build[serverID+"/"+scriptID] = build
+}
+
+// autoScripts installs new versions of scripts whose policy allows it, and downloads a repackaged version again.
 func (a *App) autoScripts(ctx context.Context) {
 	key := a.key()
 	if key == "" {
@@ -400,8 +439,12 @@ func (a *App) autoScripts(ctx context.Context) {
 		for _, it := range items {
 			pol := policyOf(sv, it.Script.ID)
 			cur, ok := installed[it.Script.ID]
-			if pol == store.ScriptManual || !ok || !it.Usable() || compare(*it.Script.LatestVersion, cur.Latch.Version) <= 0 {
+			if pol == store.ScriptManual || !ok || !scriptOutdated(it, cur.Latch) {
 				continue
+			}
+			repackaged := it.Repackaged(cur.Latch)
+			if repackaged && a.repackTried.get(sv.ID, it.Script.ID) == *it.Script.LatestBuild {
+				continue // already downloaded for this build, and the package wasn't it
 			}
 			if a.Jobs.Active(sv.ID) != nil {
 				continue // an install or update runs on the server: the next round tries again
@@ -417,8 +460,17 @@ func (a *App) autoScripts(ctx context.Context) {
 					a.waitScripts(sv, it.Script.Name, resourceName(sv.Dir, res.Folder))
 					applies = "@appliesEmpty"
 				}
-				a.Notify(notify.Event{Kind: "script.updated", ServerID: sv.ID, Server: sv.Name, Link: "/servers/" + sv.ID + "/scripts", Vars: map[string]string{"script": it.Script.Name, "applies": applies},
-					Fields: []notify.Field{{Label: "f.previous", Value: cur.Latch.Version}, {Label: "f.version", Value: res.Version}}})
+				e := notify.Event{Kind: "script.updated", ServerID: sv.ID, Server: sv.Name, Link: "/servers/" + sv.ID + "/scripts", Vars: map[string]string{"script": it.Script.Name, "applies": applies},
+					Fields: []notify.Field{{Label: "f.previous", Value: cur.Latch.Version}, {Label: "f.version", Value: res.Version}}}
+				if res.Repackaged {
+					// The number didn't change: the message says the package did.
+					e.Phrase, e.Fields = "script.repackaged", []notify.Field{{Label: "f.version", Value: res.Version}}
+				}
+				a.Notify(e)
+				if now, ok := latch.Installed(sv.Dir)[it.Script.ID]; ok && repackaged && it.Repackaged(now.Latch) {
+					a.repackTried.set(sv.ID, it.Script.ID, *it.Script.LatestBuild)
+					a.Proc(sv.ID).Panelf("The package Latch sent for %s %s isn't the build it names as the newest, so automatic updates leave this version alone until Latch names another build. Update on the Scripts tab downloads it once more", it.Script.Slug, res.Version)
+				}
 			}
 			if err != nil {
 				a.Proc(sv.ID).Panelf("Automatic update of %s failed: %v", it.Script.Slug, err)

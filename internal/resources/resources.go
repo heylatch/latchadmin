@@ -29,6 +29,9 @@ type Latch struct {
 	Version  string `json:"version"`
 	Slug     string `json:"slug"`
 	Name     string `json:"name"`
+	// Build names the package itself: Latch can repackage a version under the same number, and the build is what
+	// changes then. Packages downloaded before Latch wrote it have none.
+	Build string `json:"build,omitempty"`
 }
 
 type Resource struct {

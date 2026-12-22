@@ -134,6 +134,8 @@ To show your server in the in-game server browser, register it on [mafiahub.dev]
 2. Add your license key as `LATCH_LICENSE` under **Configuration → Environment variables** (mark it secret). Your keys are at [heylatch.app/app/keys](https://heylatch.app/app/keys).
 3. On each server's **Latch scripts** tab, install scripts and choose how they update: when you click Update, at the next restart, when the server is empty, or right away.
 
+Latch can repackage a version without changing its number (a protection refresh does that); the server console then says to download it again. LatchAdmin treats that like a new version: the tab offers **Update** with a note, and scripts set to update automatically download the new package themselves.
+
 ## Scripting
 
 The `latchadmin` resource LatchAdmin keeps in each server has an API for your own resources. Server events tell your scripts what admins did (`Events.on('latchadmin:godmode', ...)`: noclip, godmode, freezes, teleports, kicks, warnings, bans, weather, announcements, players turned away and more), client events tell a player's own client about their godmode, noclip, freeze and warnings, and exports (`Imports.get('latchadmin')`) let a script check who is an admin, switch godmode, teleport, change the weather, kick, warn, ban, announce, edit the whitelist and refuse admin actions with guards. Moderation from a script goes through LatchAdmin's checks and is logged as `script <label>`; a script ranks below every panel user.

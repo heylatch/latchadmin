@@ -337,6 +337,7 @@ export default {
     install: "Installa",
     update: "Aggiorna",
     current: "Aggiornato",
+    repackaged: "Reimpacchettato su Latch. Aggiorna lo scarica di nuovo.",
     upToDate: "{{name}} è aggiornato",
     installedToast: "{{name}} {{version}} installato",
     policyHelp: "Installa, applica al riavvio: le nuove versioni vengono copiate appena escono e girano dal prossimo riavvio del server. Installa, ricarica quando vuoto: la risorsa si riavvia quando nessuno sta giocando; se prima scade l'attesa massima del server, il server si riavvia con gli avvisi. Installa e ricarica subito: in più la risorsa si riavvia immediatamente. I tuoi file di configurazione dentro una risorsa vengono mantenuti.",

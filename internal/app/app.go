@@ -62,6 +62,7 @@ type App struct {
 	waits       waitHub // player counts, and work waiting for servers to empty
 	alerts      alertHub
 	loops       loopTracker
+	repackTried repackTried // repackaged script versions an automatic download didn't bring (see autoScripts)
 	started     time.Time
 	// BridgeURL is the loopback address the latchadmin bridge resource asks for notices. Set by main.
 	BridgeURL string

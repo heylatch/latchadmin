@@ -337,6 +337,7 @@ export default {
     install: "Install",
     update: "Update",
     current: "Up to date",
+    repackaged: "Repackaged on Latch. Update downloads it again.",
     upToDate: "{{name}} is up to date",
     installedToast: "{{name}} {{version}} installed",
     policyHelp: "Install, apply at restart: new versions are copied in when they come out and run from the next server restart. Install, reload when empty: the resource restarts once no one is playing; if the server's wait limit runs out first, the server restarts with warnings. Install and reload now: the resource also restarts right away. Your config files inside a resource are kept.",

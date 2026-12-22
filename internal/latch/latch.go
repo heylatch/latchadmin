@@ -125,6 +125,9 @@ type LibraryItem struct {
 		Name          string  `json:"name"`
 		Ecosystem     string  `json:"ecosystem"`
 		LatestVersion *string `json:"latestVersion"`
+		// LatestBuild is the build of the newest version's package (a download carries it as "build" in its
+		// latch.json). An older Latch API doesn't send it.
+		LatestBuild *string `json:"latestBuild"`
 	} `json:"script"`
 	Workspace struct {
 		Slug string `json:"slug"`
@@ -137,6 +140,19 @@ type LibraryItem struct {
 // Usable reports whether the item can be installed (access active, published, a MafiaHub script).
 func (i LibraryItem) Usable() bool {
 	return (i.Status == "active" || i.Own) && i.Script.LatestVersion != nil && i.Script.Ecosystem == "mafiahub"
+}
+
+// Repackaged reports whether the installed copy has the newest version's number but isn't its package anymore.
+// Latch repackages a version under the same number when its protection is refreshed; the license server then tells
+// the owner to download it again, and after a while the old package is refused. The rule is the one of `latch pull`:
+// same version, Latch names a build, and the installed latch.json names another one or none (a copy downloaded
+// before packages carried a build). When Latch names no build (an older API), only the version number counts.
+func (i LibraryItem) Repackaged(cur *resources.Latch) bool {
+	s := i.Script
+	if cur == nil || s.LatestVersion == nil || cur.Version != *s.LatestVersion {
+		return false
+	}
+	return s.LatestBuild != nil && *s.LatestBuild != "" && cur.Build != *s.LatestBuild
 }
 
 func Library(ctx context.Context, key string) ([]LibraryItem, error) {
@@ -171,6 +187,9 @@ type InstallResult struct {
 	UpToDate bool     `json:"upToDate"`
 	Updated  bool     `json:"updated"`
 	Backup   string   `json:"backup,omitempty"` // the replaced version, under backups/scripts/ ("<folder>/<version>-<time>")
+	// Repackaged: the installed copy already had this version number; it was downloaded again because Latch
+	// repackaged the version (LibraryItem.Repackaged).
+	Repackaged bool `json:"repackaged,omitempty"`
 }
 
 var linkRe = regexp.MustCompile(`https?://\S+`)
@@ -205,11 +224,15 @@ var DefaultKeep = []string{"config.json", "config/**", "data/**", "*.config.json
 // Install downloads the owner's copy of a script version and puts it into serverDir/resources.
 // Same rules as `latch pull`: it never writes through a link and never over a folder that isn't a Latch package.
 // The replaced version is kept under backups/scripts/<folder>/ (the newest three).
+// A version that is already installed isn't downloaded again, unless Latch repackaged it since (item.Repackaged).
 func Install(ctx context.Context, key, serverDir string, item LibraryItem, version string) (InstallResult, error) {
 	res := InstallResult{Script: item.Script.Slug, Version: version}
+	repackaged := false
 	if cur, ok := Installed(serverDir)[item.Script.ID]; ok && cur.Latch.Version == version {
-		res.Folder, res.UpToDate = cur.Folder, true
-		return res, nil
+		if repackaged = item.Repackaged(cur.Latch); !repackaged {
+			res.Folder, res.UpToDate = cur.Folder, true
+			return res, nil
+		}
 	}
 	var dl struct {
 		FileName string `json:"fileName"`
@@ -239,7 +262,9 @@ func Install(ctx context.Context, key, serverDir string, item LibraryItem, versi
 	if err != nil {
 		return res, fmt.Errorf("package: %w", err)
 	}
-	return install(zr, serverDir, item.Script.ID, item.Script.Slug, version)
+	res, err = install(zr, serverDir, item.Script.ID, item.Script.Slug, version)
+	res.Repackaged = repackaged && err == nil
+	return res, err
 }
 
 // install puts a downloaded package into serverDir. The package is unpacked next to resources/ first, the owner's
