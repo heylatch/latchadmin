@@ -253,7 +253,7 @@ export default function PlayersTab({ server }) {
       <StaleNote query={players} />
       <CapsNote server={server} caps={caps} />
       <Tabs value={view} onValueChange={(v) => setParams((p) => (p.set("view", v), p), { replace: true })}>
-        <TabsList variant="line" className="h-auto flex-wrap">
+        <TabsList variant="line" className="flex-wrap group-data-horizontal/tabs:h-auto">
           {sections.map((s) => (
             <TabsTrigger key={s.id} value={s.id}>
               {t(`players.tabs.${s.id}`)}
