@@ -167,7 +167,7 @@ func TestBridgeCalls(t *testing.T) {
 		{"not linked", "kick", accPlayer, map[string]string{"accountId": accPlayer, "reason": "x"}, false, "notLinked"},
 		{"mod can't ban", "ban", accMod, map[string]any{"accountId": accPlayer, "reason": "x"}, false, "forbidden"},
 		{"other server's admin", "ban", accOther, map[string]any{"accountId": accPlayer, "reason": "x"}, false, "forbidden"},
-		{"mod can't whitelist", "whitelist.set", accMod, map[string]bool{"on": true}, false, "forbidden"},
+		{"mod can't whitelist", "whitelist.set", accMod, map[string]string{"mode": "admins"}, false, "forbidden"},
 		{"mod can't see history", "history", accMod, map[string]string{"accountId": accPlayer}, false, "forbidden"},
 		{"mod warns", "warn", accMod, map[string]string{"accountId": accPlayer, "reason": "language"}, true, ""},
 		{"kick needs a reason", "kick", accMod, map[string]string{"accountId": accPlayer}, false, "invalid"},
@@ -189,12 +189,19 @@ func TestBridgeCalls(t *testing.T) {
 		}
 	}
 	time.Sleep(time.Second) // past the per-second call limit
+	if got := call(t, h, "whitelist.set", accOwner, map[string]string{"mode": "nobody"}); got.OK || !strings.Contains(got.Error, "who can join") {
+		t.Errorf("unknown join mode: %+v", got)
+	}
+	if got := call(t, h, "whitelist.set", accOwner, map[string]string{"mode": "admins"}); !got.OK {
+		t.Errorf("admins only: %+v", got)
+	}
 	// The mod sees only what players.kick allows; the owner sees everything.
 	if got := call(t, h, "lists", accMod, nil); !got.OK || string(got.Data) != "{}" {
 		t.Errorf("mod lists = %s", got.Data)
 	}
 	var lists struct {
 		Whitelist struct {
+			Mode    string
 			Entries []struct{ AccountID string } `json:"entries"`
 		} `json:"whitelist"`
 		Bans []struct {
@@ -204,7 +211,7 @@ func TestBridgeCalls(t *testing.T) {
 		Log []struct{ Action string } `json:"log"`
 	}
 	got := call(t, h, "lists", accOwner, nil)
-	if err := json.Unmarshal(got.Data, &lists); err != nil || len(lists.Whitelist.Entries) != 1 || len(lists.Bans) != 1 || lists.Bans[0].SteamID != "765" || len(lists.Log) == 0 {
+	if err := json.Unmarshal(got.Data, &lists); err != nil || lists.Whitelist.Mode != "admins" || len(lists.Whitelist.Entries) != 1 || len(lists.Bans) != 1 || lists.Bans[0].SteamID != "765" || len(lists.Log) == 0 {
 		t.Fatalf("owner lists = %s", got.Data)
 	}
 	// history: identifiers with their trust, for the ban form (players.ban alone gets only those).
@@ -351,7 +358,10 @@ func TestPlayersREST(t *testing.T) {
 		{owner, "PATCH", "/api/servers/s1", `{"noticeLang":"xx"}`, 400, ""},
 		{owner, "POST", "/api/servers/s1/whitelist", `{"accountId":"nope"}`, 400, "32 characters"},
 		{owner, "POST", "/api/servers/s1/whitelist", `{"accountId":"` + accOther + `","name":"Cid","note":"friend"}`, 200, `"note":"friend"`},
-		{owner, "PUT", "/api/servers/s1/whitelist", `{"on":true}`, 200, `"on":true`},
+		{owner, "PUT", "/api/servers/s1/whitelist", `{"mode":"whitelist"}`, 200, `"mode":"whitelist"`},
+		{owner, "PUT", "/api/servers/s1/whitelist", `{"mode":"admins"}`, 200, `"mode":"admins"`},
+		{owner, "PUT", "/api/servers/s1/whitelist", `{"mode":"nobody"}`, 400, "who can join"},
+		{owner, "PUT", "/api/servers/s1/whitelist", `{}`, 400, "who can join"},
 		{owner, "DELETE", "/api/servers/s1/whitelist/" + accOther, "", 200, `"entries":[]`},
 		{owner, "DELETE", "/api/servers/s1/whitelist/" + accOther, "", 404, ""},
 		{owner, "POST", "/api/servers/s1/whitelist/requests/" + accOther, "", 404, ""},
@@ -490,7 +500,7 @@ func TestResourceOffWarnings(t *testing.T) {
 	if got := warnings(); got != "[bansResourceOff] 1" {
 		t.Fatalf("resource off: %s", got)
 	}
-	owner("PUT", "/api/servers/s1/whitelist", `{"on":true}`)
+	owner("PUT", "/api/servers/s1/whitelist", `{"mode":"admins"}`)
 	_ = s.App.Store.UpdateServer("s1", func(sv *store.Server) error { sv.NoticesOff = false; return nil })
 	s.App.BridgeURL = ""
 	if got := warnings(); got != "[whitelistResourceOff bansResourceOff] 1" {
@@ -532,7 +542,7 @@ func TestBridgeScriptCalls(t *testing.T) {
 		{"warns offline", "warn", script, map[string]string{"accountId": accNobody, "reason": "x"}, true, ""},
 		{"can't read the lists", "lists", script, nil, false, "forbidden"},
 		{"can't see history", "history", script, map[string]string{"accountId": accPlayer}, false, "forbidden"},
-		{"can't switch the whitelist", "whitelist.set", script, map[string]bool{"on": true}, false, "forbidden"},
+		{"can't switch the whitelist", "whitelist.set", script, map[string]string{"mode": "admins"}, false, "forbidden"},
 		{"can't approve requests", "request.approve", script, map[string]string{"accountId": accPlayer}, false, "forbidden"},
 		{"can't link", "link", script, map[string]string{"code": "AAAAAA"}, false, "forbidden"},
 		{"bad label", "kick", map[string]string{"script": "a/b"}, map[string]string{"accountId": accPlayer, "reason": "x"}, false, "invalid"},

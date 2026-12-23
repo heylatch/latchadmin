@@ -352,10 +352,12 @@ type Sync struct {
 	Texts     map[string]string `json:"texts"`
 }
 
-// SyncWhitelist is the whitelist as the game needs it.
+// SyncWhitelist is the whitelist as the game needs it. With AdminsOnly the list is off too: IDs is empty, and only
+// the linked admins get in.
 type SyncWhitelist struct {
-	On  bool     `json:"on"`
-	IDs []string `json:"ids"`
+	On         bool     `json:"on"`
+	AdminsOnly bool     `json:"adminsOnly"`
+	IDs        []string `json:"ids"`
 }
 
 // SyncBan is an active ban. Until is RFC 3339, "" for a permanent ban. The resource turns a player away when any
@@ -388,7 +390,11 @@ type SyncAdmin struct {
 func (a *App) BuildSync(sv store.Server, now time.Time) (Sync, error) {
 	s := Sync{MenuKey: sv.Menu(), Bans: []SyncBan{}, Admins: []SyncAdmin{}, Texts: textsFor(sv.NoticeLang)}
 	err := a.Players.Read(sv.ID, func(b *players.Book) {
-		s.Whitelist = SyncWhitelist{On: b.Whitelist.On, IDs: b.WhitelistIDs()}
+		mode := b.Whitelist.Mode()
+		s.Whitelist = SyncWhitelist{On: mode != players.JoinEveryone, AdminsOnly: mode == players.JoinAdmins, IDs: []string{}}
+		if mode != players.JoinAdmins {
+			s.Whitelist.IDs = b.WhitelistIDs()
+		}
 		for _, x := range b.ActiveBans(now) {
 			sb := SyncBan{ID: x.ID, AccountID: x.AccountID, SteamID: x.SteamID, DiscordID: x.DiscordID, HardwareID: x.HardwareID, Reason: x.Reason, Exempt: []string{}}
 			if !x.Until.IsZero() {
@@ -475,6 +481,17 @@ func (a *App) admins(id string) []SyncAdmin {
 		}
 	})
 	sort.Slice(out, func(i, j int) bool { return out[i].AccountID < out[j].AccountID })
+	return out
+}
+
+// JoinAdminUsers returns the panel users who get into a server whoever else may join: linked, and with in-game rights
+// on it.
+func (a *App) JoinAdminUsers(id string) []string {
+	out := []string{}
+	for _, ad := range a.admins(id) {
+		out = append(out, ad.User)
+	}
+	sort.Strings(out)
 	return out
 }
 
@@ -765,6 +782,9 @@ func (a *App) reportEvent(sv store.Server, e Event, now time.Time) {
 		case "whitelist":
 			a.whitelistRequest(sv, p, now)
 			a.Players.Log(id, players.LogEntry{At: now, Source: players.SourceGame, Actor: p.Name, ActorID: p.AccountID, Action: "rejected", Detail: "whitelist"})
+		case "adminsOnly":
+			// No request: while only admins may join there's nothing to approve.
+			a.Players.Log(id, players.LogEntry{At: now, Source: players.SourceGame, Actor: p.Name, ActorID: p.AccountID, Action: "rejected", Detail: "adminsOnly"})
 		case "ban":
 			switch e.MatchedBy {
 			case "steamId", "discordId", "hardwareId":

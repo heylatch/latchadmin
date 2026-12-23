@@ -122,6 +122,25 @@ func TestBuildSync(t *testing.T) {
 	if !slices.Equal(x.Whitelist.IDs, []string{accPlayer}) {
 		t.Fatalf("whitelist ids = %v", x.Whitelist.IDs)
 	}
+	x = step("admins only", func() {
+		if err := a.SetJoinMode("s1", panel, players.JoinAdmins); err != nil {
+			t.Fatal(err)
+		}
+	}, now)
+	if !x.Whitelist.On || !x.Whitelist.AdminsOnly || len(x.Whitelist.IDs) != 0 || x.Whitelist.IDs == nil {
+		t.Fatalf("admins only = %+v", x.Whitelist)
+	}
+	x = step("whitelist mode", func() {
+		if err := a.SetJoinMode("s1", panel, players.JoinWhitelist); err != nil {
+			t.Fatal(err)
+		}
+	}, now)
+	if !x.Whitelist.On || x.Whitelist.AdminsOnly || !slices.Equal(x.Whitelist.IDs, []string{accPlayer}) {
+		t.Fatalf("whitelist mode = %+v", x.Whitelist)
+	}
+	if err := a.SetJoinMode("s1", panel, "nobody"); err == nil {
+		t.Fatal("unknown mode accepted")
+	}
 	x = step("menu key + language", func() {
 		_ = a.Store.UpdateServer("s1", func(sv *store.Server) error { sv.MenuKey, sv.NoticeLang = "F7", "tr"; return nil })
 	}, now)
@@ -153,6 +172,24 @@ func TestBuildSync(t *testing.T) {
 	}, now.Add(2*time.Hour))
 	if len(x.Admins) != 1 {
 		t.Fatalf("admins after unlink = %+v", x.Admins)
+	}
+}
+
+// While only admins may join, a player turned away is logged but leaves no request.
+func TestAdminsOnlyRejection(t *testing.T) {
+	a := gameApp(t)
+	if err := a.SetJoinMode("s1", Actor{User: "owner", Source: players.SourcePanel}, players.JoinAdmins); err != nil {
+		t.Fatal(err)
+	}
+	report(t, a, `{"type":"rejected","accountId":"`+accOther+`","name":"Cid","why":"adminsOnly"}`)
+	_ = a.Players.Read("s1", func(b *players.Book) {
+		if len(b.Requests) != 0 {
+			t.Errorf("requests = %+v", b.Requests)
+		}
+	})
+	log := a.Players.LogTail("s1", players.LogQuery{Limit: 10})
+	if len(log) != 2 || log[0].Action != "rejected" || log[0].Detail != "adminsOnly" || log[1].Action != "join.admins" {
+		t.Fatalf("log = %+v", log)
 	}
 }
 

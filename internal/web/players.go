@@ -149,14 +149,14 @@ func (s *Server) playersOnline(w http.ResponseWriter, r *http.Request, _ ctxUser
 	if err != nil {
 		return err
 	}
-	on := false
-	if err := s.bookRead(sv.ID, func(b *players.Book) { on = b.Whitelist.On }); err != nil {
+	mode := players.JoinEveryone
+	if err := s.bookRead(sv.ID, func(b *players.Book) { mode = b.Whitelist.Mode() }); err != nil {
 		return err
 	}
 	info := s.App.GameInfoOf(sv.ID)
 	writeJSON(w, 200, map[string]any{
 		"connected": s.App.NoticesConnected(sv.ID), "enabled": !sv.NoticesOff, "caps": info.Caps, "game": info.Game,
-		"version": info.Version, "menuKey": sv.Menu(), "online": s.App.OnlineViews(sv.ID), "whitelistOn": on,
+		"version": info.Version, "menuKey": sv.Menu(), "online": s.App.OnlineViews(sv.ID), "joinMode": mode,
 	})
 	return nil
 }
@@ -342,10 +342,11 @@ func (s *Server) playerWarn(w http.ResponseWriter, r *http.Request, u ctxUser) e
 	return nil
 }
 
+// whitelistView is who can join a server, the whitelist and its requests, and the panel users who always get in.
 func (s *Server) whitelistView(id string) (map[string]any, error) {
-	out := map[string]any{}
+	out := map[string]any{"admins": s.App.JoinAdminUsers(id)}
 	err := s.bookRead(id, func(b *players.Book) {
-		out["on"] = b.Whitelist.On
+		out["mode"] = b.Whitelist.Mode()
 		out["entries"] = append([]players.Entry{}, b.Whitelist.Entries...)
 		out["requests"] = append([]players.Request{}, b.Requests...)
 	})
@@ -366,7 +367,7 @@ func (s *Server) whitelist(w http.ResponseWriter, r *http.Request, _ ctxUser) er
 }
 
 func (s *Server) whitelistSet(w http.ResponseWriter, r *http.Request, u ctxUser) error {
-	var in struct{ On bool }
+	var in struct{ Mode players.JoinMode }
 	if err := decode(r, &in); err != nil {
 		return err
 	}
@@ -374,7 +375,7 @@ func (s *Server) whitelistSet(w http.ResponseWriter, r *http.Request, u ctxUser)
 	if err != nil {
 		return err
 	}
-	if err := s.App.SetWhitelist(sv.ID, panelActor(u), in.On); err != nil {
+	if err := s.App.SetJoinMode(sv.ID, panelActor(u), in.Mode); err != nil {
 		return playerErr(err)
 	}
 	return s.whitelist(w, r, u)

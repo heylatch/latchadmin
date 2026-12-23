@@ -380,16 +380,20 @@ func (a *App) LiftBan(id string, by Actor, banID string) (players.Ban, error) {
 	return ban, nil
 }
 
-// SetWhitelist turns the whitelist on or off.
-func (a *App) SetWhitelist(id string, by Actor, on bool) error {
+// SetJoinMode changes who can join a server: everyone, only linked admins, or the whitelist (and linked admins).
+// Players who are online stay.
+func (a *App) SetJoinMode(id string, by Actor, mode players.JoinMode) error {
+	if !players.ValidJoinMode(mode) {
+		return inputf("Pick who can join: everyone, admins or whitelist.")
+	}
 	sv, err := a.serverName(id)
 	if err != nil {
 		return err
 	}
 	changed := false
 	if err := a.Players.Update(id, func(b *players.Book) error {
-		changed = b.Whitelist.On != on
-		b.Whitelist.On = on
+		changed = b.Whitelist.Mode() != mode
+		b.Whitelist.SetMode(mode)
 		return nil
 	}); err != nil {
 		return err
@@ -398,10 +402,7 @@ func (a *App) SetWhitelist(id string, by Actor, on bool) error {
 		return nil
 	}
 	a.nudge(id)
-	action := "whitelist.off"
-	if on {
-		action = "whitelist.on"
-	}
+	action := "join." + string(mode)
 	a.Players.Log(id, by.log(players.LogEntry{Action: action}))
 	a.audit(by, action, sv.Name, nil)
 	return nil
@@ -569,8 +570,9 @@ type CallArgs struct {
 	Reason    string `json:"reason"`
 	Hours     int    `json:"hours"`
 	BanID     string `json:"banId"`
-	On        bool   `json:"on"`
 	Note      string `json:"note"`
+	// Mode is who can join (whitelist.set).
+	Mode players.JoinMode `json:"mode"`
 	// Idents are the identifiers a ban also covers, as the admin picked them.
 	Idents []players.IdentRef `json:"idents"`
 }
@@ -714,10 +716,10 @@ type ListsData struct {
 	Log       []players.LogEntry `json:"log,omitempty"`
 }
 
-// ListsWhitelist is the whitelist in a lists answer.
+// ListsWhitelist is who can join and the whitelist in a lists answer.
 type ListsWhitelist struct {
-	On      bool            `json:"on"`
-	Entries []players.Entry `json:"entries"`
+	Mode    players.JoinMode `json:"mode"`
+	Entries []players.Entry  `json:"entries"`
 }
 
 // HistoryData answers the menu's "history" call. Seen is null for an account never seen. Idents are the account's
@@ -756,7 +758,7 @@ func (a *App) runCall(sv store.Server, u store.User, by Actor, op string, args C
 		ok.Data = map[string]string{"banId": b.ID, "accountId": b.AccountID, "name": b.Name}
 		return ok, err
 	case "whitelist.set":
-		return ok, a.SetWhitelist(id, by, args.On)
+		return ok, a.SetJoinMode(id, by, args.Mode)
 	case "whitelist.add":
 		_, err := a.WhitelistAdd(id, by, args.AccountID, args.Name, args.Note)
 		return ok, err
@@ -776,7 +778,7 @@ func (a *App) runCall(sv store.Server, u store.User, by Actor, op string, args C
 		now := time.Now()
 		if err := a.Players.Read(id, func(b *players.Book) {
 			if canWL {
-				d.Whitelist = &ListsWhitelist{On: b.Whitelist.On, Entries: append([]players.Entry{}, b.Whitelist.Entries...)}
+				d.Whitelist = &ListsWhitelist{Mode: b.Whitelist.Mode(), Entries: append([]players.Entry{}, b.Whitelist.Entries...)}
 				d.Requests = append([]players.Request{}, b.Requests...)
 			}
 			if canBan {
