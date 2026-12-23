@@ -82,6 +82,10 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/status-boards/{bid}/refresh", s.api("panel.settings", s.refreshBoard))
 	// Servers
 	m.HandleFunc("GET /api/games", s.api(signedIn, s.games))
+	// The Visual C++ runtime game servers need on Windows. Installing it takes the permission to add servers: the
+	// panel only ever runs Microsoft's own signed installer.
+	m.HandleFunc("GET /api/visual-cpp", s.api(signedIn, s.visualCpp))
+	m.HandleFunc("POST /api/visual-cpp", s.api("server.add", s.installVisualCpp))
 	m.HandleFunc("GET /api/servers", s.api(signedIn, s.listServers))
 	m.HandleFunc("POST /api/servers", s.api("server.add", s.installServer))
 	// Importing runs whatever binary sits in the chosen folder, so it needs every permission (like the folder browser).
@@ -847,6 +851,25 @@ func (s *Server) games(w http.ResponseWriter, r *http.Request, _ ctxUser) error 
 	return nil
 }
 
+func (s *Server) visualCpp(w http.ResponseWriter, _ *http.Request, _ ctxUser) error {
+	rt, j := s.App.VisualCpp()
+	out := map[string]any{"state": rt.State, "version": rt.Version, "min": rt.Min, "url": rt.URL}
+	if j != nil {
+		out["job"] = j.Snapshot()
+	}
+	writeJSON(w, 200, out)
+	return nil
+}
+
+func (s *Server) installVisualCpp(w http.ResponseWriter, _ *http.Request, u ctxUser) error {
+	j, err := s.App.InstallVisualCpp(u.Username)
+	if err != nil {
+		return badRequest(err)
+	}
+	writeJSON(w, 202, j.Snapshot())
+	return nil
+}
+
 type serverView struct {
 	store.Server
 	Env      []envView            `json:"env"`
@@ -1016,6 +1039,9 @@ func (s *Server) installServer(w http.ResponseWriter, r *http.Request, u ctxUser
 	var in app.NewServer
 	if err := decode(r, &in); err != nil {
 		return err
+	}
+	if err := s.App.NeedVisualCpp(); err != nil {
+		return fail(409, "visualCpp", sentence(err.Error()))
 	}
 	// The database is set up first, so a wrong password shows on the form instead of after a long download.
 	var db *dbsetup.Conn
