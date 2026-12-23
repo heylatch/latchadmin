@@ -195,7 +195,7 @@ async function arcane() {
   check("arcane: token removed from the environment", s.env.LATCHADMIN_BRIDGE_TOKEN === undefined && s.env.LATCHADMIN_BRIDGE_URL);
   await wait(400);
   const hello = lp.events("hello")[0];
-  check("arcane: hello with caps", hello && hello.game === "arcane-mp" && hello.version === "2.1.0" && hello.caps.connecting && hello.caps.menu && hello.caps.freeze && hello.caps.noclip && hello.caps.season, hello);
+  check("arcane: hello with caps", hello && hello.game === "arcane-mp" && hello.version === "2.2.0" && hello.caps.connecting && hello.caps.menu && hello.caps.freeze && hello.caps.noclip && hello.caps.season, hello);
   const snap = lp.events("players")[0];
   check("arcane: players snapshot, idents, no ip", snap && snap.players.length === 2 && snap.players[1].steamId === "765" && snap.players[1].discordName === "bramh" && !JSON.stringify(snap).includes("10.0.0.9"), snap);
   check("arcane: poll v2 with key", lp.polls[0] && lp.polls[0].url.includes("v=2&rev=") && lp.polls[0].auth === "Bearer " + TOKEN);
@@ -400,6 +400,23 @@ async function arcane() {
   await lp.reply({ notices: [], commands: [], sync: baseSync({ rev: "ffffffffffff", admins: [] }) });
   check("sync: lost rights drop godmode and noclip", admin.invulnerable === false && admin.last("latchadmin:self").noclip === false && admin.last("latchadmin:me").admin === false);
 
+  // Admins only: the list doesn't count, linked admins get in, bans still apply. Off lets everyone in again.
+  await lp.reply({ notices: [], commands: [], sync: baseSync({ rev: "adadadadadad", whitelist: { on: true, adminsOnly: true, ids: [WL] } }) });
+  const onList = conn(WL);
+  await ev.fire("playerConnecting", onList);
+  const linkedAdmin = conn(ADMIN);
+  await ev.fire("playerConnecting", linkedAdmin);
+  const bannedThen = conn(BANNED);
+  await ev.fire("playerConnecting", bannedThen);
+  check("gate: admins only", onList.rejected === "Only admins can join this server right now." && linkedAdmin.rejected === null && bannedThen.rejected === "Banned: cheating", [onList.rejected, linkedAdmin.rejected, bannedThen.rejected]);
+  await wait(350);
+  check("report: admins only", lp.events("rejected").some((e) => e.why === "adminsOnly" && e.accountId === WL));
+  await lp.reply({ notices: [], commands: [], sync: baseSync({ rev: "eeeeeeeeeeee", whitelist: { on: false, adminsOnly: false, ids: [] } }) });
+  const anyone = conn(acc(0x97));
+  await ev.fire("playerConnecting", anyone);
+  check("gate: everyone", anyone.rejected === null, anyone.rejected);
+  await lp.reply({ notices: [], commands: [], sync: baseSync({ rev: "ffffffffffff", admins: [] }) });
+
   // Turned off: the last sync's bans and whitelist still hold for this run; nothing is reported any more.
   await lp.reply({}, 410);
   const before = lp.reports.length;
@@ -491,7 +508,7 @@ async function scripting() {
   check("event: unfreeze", r && r.ok && last("freeze").on === false && other.holds.length === 0 && other.last("latchadmin:self").frozen === false, last("freeze"));
 
   // Queries.
-  check("exports: queries", ex.isAdmin(admin) && !ex.isAdmin(other) && ex.isGodmode(admin) && !ex.isGodmode(other) && ex.isGodmode(1) && ex.isGodmode(ADMIN) && !ex.isFrozen(other) && ex.version() === "2.1.0");
+  check("exports: queries", ex.isAdmin(admin) && !ex.isAdmin(other) && ex.isGodmode(admin) && !ex.isGodmode(other) && ex.isGodmode(1) && ex.isGodmode(ADMIN) && !ex.isFrozen(other) && ex.version() === "2.2.0");
   check("exports: hasPermission", ex.hasPermission(admin, "players.ban") && !ex.hasPermission(admin, "nonsense") && !ex.hasPermission(other, "ingame.self"));
   const ad = ex.adminOf(admin);
   check("exports: adminOf", ad && ad.user === "deniz" && ad.perms.length === all.length && ex.adminOf(other) === null, ad);

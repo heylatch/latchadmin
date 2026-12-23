@@ -117,7 +117,7 @@ Payloads are frozen objects; copy what you want to keep.
 | `latchadmin:menuOpened` | | An admin opened the admin menu (`player` and `by` are the admin). | menu |
 | `latchadmin:menuClosed` | | They closed it. | menu |
 | `latchadmin:adminJoined` | `user`, `perms` | A player whose game account is linked to a LatchAdmin user with in-game rights on this server connected. `perms` lists those rights. | game |
-| `latchadmin:rejected` | `why`, `discordName`, `banId`, `matchedBy` | A connecting player was turned away. `why` is `'whitelist'`, `'ban'` or `'starting'` (LatchAdmin hadn't answered yet). For a ban, `matchedBy` says which identifier matched (`'accountId'`, `'steamId'`, `'discordId'`, `'hardwareId'`). `player` is `null`: they never got in. | game |
+| `latchadmin:rejected` | `why`, `discordName`, `banId`, `matchedBy` | A connecting player was turned away. `why` is `'whitelist'`, `'adminsOnly'` (only admins may join right now, resource 2.2.0), `'ban'` or `'starting'` (LatchAdmin hadn't answered yet). For a ban, `matchedBy` says which identifier matched (`'accountId'`, `'steamId'`, `'discordId'`, `'hardwareId'`). `player` is `null`: they never got in. | game |
 | `latchadmin:whitelistAdded` | | An account was put on the whitelist. | menu, script |
 | `latchadmin:whitelistRemoved` | | An account was taken off it. | menu, script |
 | `latchadmin:requestApproved` | | A whitelist request was approved. | menu |
@@ -168,7 +168,7 @@ Actions take an optional `by` as their last argument: your label in LatchAdmin's
 
 | Export | Returns |
 | --- | --- |
-| `version()` | The resource's version, such as `'2.1.0'`. |
+| `version()` | The resource's version, such as `'2.2.0'`. |
 | `isAdmin(player)` | `true` when the player's game account is linked to a LatchAdmin user with at least one in-game power on this server (`ingame.self`, `ingame.players` or `ingame.world`). Users who can only moderate or announce don't count. |
 | `isNoclip(player)` | `true` while the player is in noclip. Movement checks of an anti-cheat can skip them. |
 | `isGodmode(player)` | `true` while the player takes no damage through this resource. |

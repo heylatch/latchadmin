@@ -642,9 +642,10 @@ const ops: Record<string, Op> = {
     return { message: 'Ban lifted.' }
   },
   'whitelist.set': async (ctx) => {
-    if (typeof ctx.args.on !== 'boolean') refuse('On or off?')
-    await viaPanel(ctx.origin, 'whitelist.set', { on: ctx.args.on }, null, null, {})
-    return { message: ctx.args.on ? 'Whitelist on.' : 'Whitelist off.' }
+    const mode = ctx.args.mode
+    if (mode !== 'everyone' && mode !== 'admins' && mode !== 'whitelist') refuse('Pick who can join.')
+    await viaPanel(ctx.origin, 'whitelist.set', { mode }, null, null, {})
+    return { message: mode === 'everyone' ? 'Everyone can join.' : mode === 'admins' ? 'Only admins can join.' : 'Only the whitelist and admins can join.' }
   },
   'whitelist.add': async (ctx) => {
     const name = await whitelistAdd(ctx.origin, accountArg(ctx), clip(ctx.args.name, LIMITS.name))

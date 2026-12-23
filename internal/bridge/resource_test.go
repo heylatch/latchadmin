@@ -49,7 +49,7 @@ func TestManifestMatchesFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	m, err := readManifest(raw)
-	if err != nil || !m.LatchAdmin.Managed || m.Version != "2.1.0" {
+	if err != nil || !m.LatchAdmin.Managed || m.Version != "2.2.0" {
 		t.Fatalf("manifest: %+v %v", m, err)
 	}
 	s := string(raw)

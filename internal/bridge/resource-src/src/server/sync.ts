@@ -22,6 +22,7 @@ export interface Admin {
 
 export const DEFAULT_TEXTS: Record<string, string> = {
   notWhitelisted: "You're not on this server's whitelist. Your request was sent to the admins.",
+  adminsOnly: 'Only admins can join this server right now.',
   tooFast: 'Too many tries. Wait a minute and connect again.',
   banned: "You're banned from this server: {reason}",
   bannedUntil: "You're banned from this server until {until}: {reason}",
@@ -37,6 +38,7 @@ export interface Sync {
   rev: string
   menuKey: string
   whitelistOn: boolean
+  adminsOnly: boolean // on top of whitelistOn: the list doesn't count, only linked admins get in
   whitelist: Set<string>
   bans: SyncBan[]
   admins: Map<string, Admin>
@@ -96,6 +98,7 @@ export function parseSync(raw: unknown): Sync | null {
     rev,
     menuKey: MENU_KEY_RE.test(menuKey) ? menuKey.toUpperCase() : 'F10',
     whitelistOn: wl.on === true,
+    adminsOnly: wl.on === true && wl.adminsOnly === true,
     whitelist,
     bans,
     admins,
