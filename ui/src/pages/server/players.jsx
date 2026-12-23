@@ -42,8 +42,8 @@ function resourceState(server, enabled, connected) {
 
 const TONES = { connected: "bg-success", waiting: "bg-warning", stopped: "bg-muted-foreground/50", off: "bg-muted-foreground/50" }
 
-// Strip: the resource's state, the menu key, the whitelist and whether the user's own in-game account is linked.
-function Strip({ server, state, menuKey, whitelistOn }) {
+// Strip: the resource's state, the menu key, who can join and whether the user's own in-game account is linked.
+function Strip({ server, state, menuKey, joinMode }) {
   const { t } = useTranslation()
   const { user } = useSession()
   const can = useCan()
@@ -61,10 +61,10 @@ function Strip({ server, state, menuKey, whitelistOn }) {
         <span className="text-muted-foreground">{t("players.strip.menu")}</span>
         <Kbd className="font-mono">{menuKey}</Kbd>
       </span>
-      {whitelistOn != null && (
+      {joinMode && (
         <span className="flex items-center gap-2">
           <span className="text-muted-foreground">{t("players.strip.whitelist")}</span>
-          <span>{whitelistOn ? t("players.wl.on") : t("players.wl.off")}</span>
+          <span>{t(`players.wl.mode.${joinMode}`)}</span>
         </span>
       )}
       <span className="flex items-center gap-2 sm:ml-auto">
@@ -239,7 +239,7 @@ export default function PlayersTab({ server }) {
   const connected = players.data?.connected ?? server.notices?.connected
   const state = resourceState(server, enabled, connected)
   const menuKey = players.data?.menuKey || server.menuKey || "F10"
-  const whitelistOn = whitelist.data?.on ?? players.data?.whitelistOn ?? server.ingame?.whitelistOn ?? null
+  const joinMode = whitelist.data?.mode ?? players.data?.joinMode ?? server.ingame?.joinMode
   const requests = whitelist.data?.requests?.length ?? 0
   const reloadAll = () => (players.reload(), whitelist.reload(), setBump((n) => n + 1))
   const listed = new Set((whitelist.data?.entries ?? []).map((e) => e.accountId))
@@ -249,7 +249,7 @@ export default function PlayersTab({ server }) {
   if (!sections.length) return <EmptyState icon={UsersIcon} title={t("players.noViewTitle")} description={t("players.noViewText")} />
   return (
     <div className="space-y-4">
-      <Strip server={server} state={state} menuKey={menuKey} whitelistOn={whitelistOn} />
+      <Strip server={server} state={state} menuKey={menuKey} joinMode={joinMode} />
       <StaleNote query={players} />
       <CapsNote server={server} caps={caps} />
       <Tabs value={view} onValueChange={(v) => setParams((p) => (p.set("view", v), p), { replace: true })}>

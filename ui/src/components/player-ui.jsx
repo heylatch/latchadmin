@@ -376,7 +376,7 @@ export function LogAction({ entry }) {
   return <span>{t(`players.log.actions.${key}`, { defaultValue: entry.action })}</span>
 }
 
-const REJECT_WHY = ["whitelist", "ban", "starting"]
+const REJECT_WHY = ["whitelist", "adminsOnly", "ban", "starting"]
 
 // shownDetail is the detail worth a column of its own: not what LogAction already says.
 export function shownDetail(entry) {
