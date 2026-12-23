@@ -63,7 +63,7 @@ export function LogTab({ lists }: { lists: Lists }) {
                           </>
                         ) : null}
                       </span>
-                      {fs(e, 'detail') ? <span className="log-detail">{fs(e, 'detail')}</span> : null}
+                      {fs(e, 'detail') ? <span className="log-detail">{fs(e, 'detail') === 'adminsOnly' ? 'admins only' : fs(e, 'detail')}</span> : null}
                     </span>
                     <span className="log-meta">
                       <span className="log-time" title={clock(t)}>

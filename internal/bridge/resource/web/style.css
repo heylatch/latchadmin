@@ -1407,55 +1407,28 @@ button.lg {
   color: var(--fg);
 }
 
-/* switches (whitelist on/off) */
-.switch-row {
+/* one of several options (who can join): .check rows with a round dot */
+.choices {
   display: flex;
-  align-items: center;
-  gap: 12px;
+  flex-direction: column;
+  gap: 8px;
 }
 
-.switch-row.disabled {
-  opacity: 0.6;
-}
-
-.switch-text {
-  flex: 1;
-  min-width: 0;
-}
-
-.switch {
-  position: relative;
-  flex: none;
-  width: 40px;
-  min-height: 24px;
-  height: 24px;
-  padding: 0;
-  border-radius: 999px;
-  border: 1px solid var(--input);
-  background: rgb(0 0 0 / 0.3);
-}
-
-.switch .knob {
-  position: absolute;
-  top: 3px;
-  left: 3px;
-  width: 16px;
-  height: 16px;
+.check-box.dot {
   border-radius: 50%;
-  background: #a3a3a3;
-  box-shadow: 0 1px 2px rgb(0 0 0 / 0.4);
-  transition: transform 180ms var(--ease-out), background-color 180ms ease;
 }
 
-.switch.on,
-.switch.on:hover:not(:disabled) {
-  background: var(--primary);
-  border-color: var(--primary);
-}
-
-.switch.on .knob {
-  transform: translateX(16px);
+.check-box.dot::after {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
   background: var(--primary-fg);
+  opacity: 0;
+}
+
+.check input:checked + .check-box.dot::after {
+  opacity: 1;
 }
 
 /* ---------- Search, lists and rows ---------- */

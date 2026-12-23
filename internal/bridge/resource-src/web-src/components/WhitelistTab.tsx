@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { run } from '../bridge'
 import { ago, dateTime, f, fa, fn, fs, shortId, when, type Obj } from '../format'
 import type { Lists } from './Panel'
-import { Avatar, Callout, ConfirmButton, Empty, Icon, IconButton, Section, Skeleton, Switch, useBusy } from './ui'
+import { Avatar, Callout, Choices, ConfirmButton, Empty, Icon, IconButton, Section, Skeleton, useBusy } from './ui'
 
 export function ListsStatus({ lists }: { lists: Lists }) {
   if (lists.error)
@@ -25,11 +25,17 @@ export function RefreshButton({ lists }: { lists: Lists }) {
   return <IconButton icon="refresh" label="Refresh" className={lists.loading ? 'spinning' : undefined} onClick={lists.load} disabled={lists.loading} />
 }
 
+const MODES = [
+  { value: 'everyone', label: 'Everyone', hint: 'Anyone who isn’t banned gets in.' },
+  { value: 'admins', label: 'Admins only', hint: 'Only linked admins get in.' },
+  { value: 'whitelist', label: 'Whitelist', hint: 'Listed players and linked admins get in.' },
+]
+
 export function WhitelistTab({ lists }: { lists: Lists }) {
   const [busy, go] = useBusy()
   const [q, setQ] = useState('')
   const wl = (f(lists.data, 'whitelist') ?? {}) as Obj
-  const on = f(wl, 'on') === true
+  const mode = fs(wl, 'mode')
   const entries = fa(wl, 'entries') as Obj[]
   const requests = fa(lists.data, 'requests') as Obj[]
   const doing = (key: string, op: string, args: Record<string, unknown>) =>
@@ -45,14 +51,8 @@ export function WhitelistTab({ lists }: { lists: Lists }) {
       <ListsStatus lists={lists} />
       {lists.data ? (
         <>
-          <Section title="Whitelist" icon="shield" aside={<RefreshButton lists={lists} />}>
-            <Switch
-              label={on ? 'On: only listed players get in' : 'Off: everyone gets in'}
-              hint="Linked admins always get in."
-              checked={on}
-              disabled={!!busy}
-              onChange={(v) => doing('set', 'whitelist.set', { on: v })}
-            />
+          <Section title="Who can join" icon="shield" aside={<RefreshButton lists={lists} />}>
+            <Choices name="join-mode" label="Who can join" value={mode} options={MODES} disabled={!!busy} onChange={(v) => doing('set', 'whitelist.set', { mode: v })} />
           </Section>
           <Section title="Requests" icon="clock" aside={<span className={requests.length ? 'count hot' : 'count'}>{requests.length}</span>}>
             {requests.length === 0 ? (

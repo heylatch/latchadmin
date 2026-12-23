@@ -170,6 +170,30 @@ func TestWarningsAndSeen(t *testing.T) {
 	}
 }
 
+func TestJoinMode(t *testing.T) {
+	var w Whitelist
+	if w.Mode() != JoinEveryone {
+		t.Fatalf("empty = %s", w.Mode())
+	}
+	// Files from 0.5.0 have only "on".
+	if (Whitelist{On: true}).Mode() != JoinWhitelist {
+		t.Fatal("an old file's whitelist")
+	}
+	for _, m := range []JoinMode{JoinAdmins, JoinWhitelist, JoinAdmins, JoinEveryone} {
+		w.SetMode(m)
+		if w.Mode() != m {
+			t.Fatalf("set %s, got %s", m, w.Mode())
+		}
+		// 0.5.0 reads only "on": it must not open a server that isn't open to everyone.
+		if w.On != (m != JoinEveryone) {
+			t.Fatalf("%s: on = %v", m, w.On)
+		}
+	}
+	if ValidJoinMode("") || ValidJoinMode("nobody") || !ValidJoinMode(JoinAdmins) {
+		t.Fatal("ValidJoinMode")
+	}
+}
+
 func TestStorePersistence(t *testing.T) {
 	dir := t.TempDir()
 	s := Open(dir)

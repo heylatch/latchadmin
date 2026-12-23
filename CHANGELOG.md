@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.5.1
+
+**Added**
+- Who can join, on a server's Players tab and in the in-game menu: everyone, admins only, or the whitelist.
+  - Admins only is made for maintenance and testing: only panel users with a linked in-game account and in-game permissions get in. The panel names them, and warns before you lock yourself out.
+  - Players turned away while only admins may join see why, and leave no whitelist request. The whitelist is kept for later.
+  - Players who are online stay when you change it.
+  - The `latchadmin` resource is now 2.2.0. `latchadmin:rejected` says `adminsOnly` for these players.
+
+**Changed**
+- A script version that Latch repackaged under the same number is offered as an update on the Latch scripts tab, and scripts set to update automatically download it again.
+
+**Fixed**
+- Turning the `latchadmin` resource off while bans or the whitelist are in use asks first again.
+- The tabs of a server no longer cover the page below them on narrow screens.
+
 ## 0.5.0
 
 **Added**

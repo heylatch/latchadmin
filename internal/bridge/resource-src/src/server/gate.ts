@@ -1,4 +1,5 @@
-// The connecting gate (Arcane MP's playerConnecting): bans and the whitelist from the last sync. A handler that throws
+// The connecting gate (Arcane MP's playerConnecting): bans and who can join (everyone, admins only or the whitelist)
+// from the last sync. A handler that throws
 // or takes longer than the admission timeout turns the player away, so everything here is caught and bounded.
 // Once LatchAdmin turned the resource off (410), the gate keeps the last sync's bans and whitelist for the rest of
 // this run instead of letting everyone in; it only stops reporting.
@@ -111,11 +112,12 @@ export async function check(c: Loose): Promise<void> {
   }
   const s = sync.current!
   // the whitelist and admin rights go by the proven accountId only; linked admins always get in
-  if (s.whitelistOn && !s.whitelist.has(p.accountId) && !sync.admin(p.accountId)) {
-    reject(c, sync.text('notWhitelisted'))
-    panel.report({ type: 'rejected', ...p, why: 'whitelist' })
-    turnedAway(p, { why: 'whitelist' })
-  }
+  if (!s.whitelistOn || sync.admin(p.accountId)) return
+  if (!s.adminsOnly && s.whitelist.has(p.accountId)) return
+  const why = s.adminsOnly ? 'adminsOnly' : 'whitelist'
+  reject(c, sync.text(s.adminsOnly ? 'adminsOnly' : 'notWhitelisted'))
+  panel.report({ type: 'rejected', ...p, why })
+  turnedAway(p, { why })
 }
 
 export function install() {

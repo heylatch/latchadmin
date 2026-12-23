@@ -33,9 +33,9 @@ export function NoticesCard({ server, reload }) {
   const [form, setForm] = useState({ enabled: n.enabled, warnings: (n.warnings ?? []).map(String), lang: n.lang || "en", menuKey })
   const [pending, setPending] = useState(false)
   const [announce, setAnnounce] = useState(false)
-  // Turning the resource off while bans or the whitelist are in use asks first: nothing else checks them.
+  // Turning the resource off while there are bans or not everyone may join asks first: nothing else checks them.
   const [confirmOff, setConfirmOff] = useState(false)
-  const guarded = Boolean(server.inGame?.whitelistOn) || (server.inGame?.activeBans ?? 0) > 0
+  const guarded = (server.ingame?.joinMode ?? "everyone") !== "everyone" || (server.ingame?.activeBans ?? 0) > 0
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }))
   const setEnabled = (v) => (!v && guarded && n.enabled ? setConfirmOff(true) : set("enabled", v))
   const running = server.status.state === "running"

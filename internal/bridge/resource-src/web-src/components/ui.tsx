@@ -306,24 +306,20 @@ export function Avatar({ name, size = 'md' }: { name: string; size?: 'sm' | 'md'
   )
 }
 
-export function Switch({ checked, onChange, label, hint, disabled }: { checked: boolean; onChange: (v: boolean) => void; label: string; hint?: string; disabled?: boolean }) {
+// Choices: a list of options where one is picked, as real radio inputs under drawn dots.
+export function Choices<T extends string>({ name, label, value, options, onChange, disabled }: { name: string; label: string; value: T; options: Array<{ value: T; label: string; hint: string }>; onChange: (v: T) => void; disabled?: boolean }) {
   return (
-    <div className={disabled ? 'switch-row disabled' : 'switch-row'}>
-      <div className="switch-text">
-        <div className="label">{label}</div>
-        {hint ? <div className="hint">{hint}</div> : null}
-      </div>
-      <button
-        type="button"
-        role="switch"
-        aria-checked={checked}
-        aria-label={label}
-        className={checked ? 'switch on' : 'switch'}
-        disabled={disabled}
-        onClick={() => onChange(!checked)}
-      >
-        <span className="knob" />
-      </button>
+    <div className="choices" role="radiogroup" aria-label={label}>
+      {options.map((o) => (
+        <label key={o.value} className={disabled ? 'check disabled' : 'check'}>
+          <input type="radio" name={name} value={o.value} checked={value === o.value} disabled={disabled} onChange={() => onChange(o.value)} />
+          <span className="check-box dot" aria-hidden="true" />
+          <span className="check-text">
+            <span className="label">{o.label}</span>
+            <span className="hint">{o.hint}</span>
+          </span>
+        </label>
+      ))}
     </div>
   )
 }

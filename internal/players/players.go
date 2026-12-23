@@ -66,10 +66,43 @@ type IdentSeen struct {
 	LastAt   time.Time `json:"lastAt"`
 }
 
-// Whitelist lets only the listed accounts join while On.
+// Whitelist lets only the listed accounts join while On. With AdminsOnly on top, the list isn't used either: only
+// linked admins get in. On stays set then, so a LatchAdmin from before AdminsOnly (0.5.0) that reads this file keeps
+// the server closed to everyone but the list and the admins instead of opening it.
 type Whitelist struct {
-	On      bool    `json:"on"`
-	Entries []Entry `json:"entries"`
+	On         bool    `json:"on"`
+	AdminsOnly bool    `json:"adminsOnly,omitempty"`
+	Entries    []Entry `json:"entries"`
+}
+
+// JoinMode is who can join a server. Linked admins get in with every mode, banned players with none.
+type JoinMode string
+
+const (
+	JoinEveryone  JoinMode = "everyone"
+	JoinAdmins    JoinMode = "admins"
+	JoinWhitelist JoinMode = "whitelist"
+)
+
+// ValidJoinMode reports whether m is one of the join modes.
+func ValidJoinMode(m JoinMode) bool {
+	return m == JoinEveryone || m == JoinAdmins || m == JoinWhitelist
+}
+
+// Mode returns who can join.
+func (w Whitelist) Mode() JoinMode {
+	switch {
+	case !w.On:
+		return JoinEveryone
+	case w.AdminsOnly:
+		return JoinAdmins
+	}
+	return JoinWhitelist
+}
+
+// SetMode changes who can join. The list itself stays as it is.
+func (w *Whitelist) SetMode(m JoinMode) {
+	w.On, w.AdminsOnly = m != JoinEveryone, m == JoinAdmins
 }
 
 // Entry is one account on the whitelist.

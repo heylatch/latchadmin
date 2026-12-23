@@ -874,13 +874,13 @@ type serverView struct {
 // inGameView sums up a server's in-game features for the server page. Caps is null until the running resource has
 // said what works in this game.
 type inGameView struct {
-	MenuKey     string          `json:"menuKey"`
-	Caps        map[string]bool `json:"caps"`
-	Game        string          `json:"game,omitempty"`
-	Version     string          `json:"version,omitempty"`
-	WhitelistOn bool            `json:"whitelistOn"`
-	ActiveBans  int             `json:"activeBans"`
-	OnlineCount int             `json:"onlineCount"`
+	MenuKey     string           `json:"menuKey"`
+	Caps        map[string]bool  `json:"caps"`
+	Game        string           `json:"game,omitempty"`
+	Version     string           `json:"version,omitempty"`
+	JoinMode    players.JoinMode `json:"joinMode"`
+	ActiveBans  int              `json:"activeBans"`
+	OnlineCount int              `json:"onlineCount"`
 	// Error is set when the server's player list can't be read (players/<id>.json damaged).
 	Error string `json:"error,omitempty"`
 }
@@ -956,7 +956,7 @@ func (s *Server) view(sv store.Server, set []string) serverView {
 	info := s.App.GameInfoOf(sv.ID)
 	v.InGame = inGameView{MenuKey: sv.Menu(), Caps: info.Caps, Game: info.Game, Version: info.Version, OnlineCount: s.App.OnlineCount(sv.ID)}
 	if err := s.App.Players.Read(sv.ID, func(b *players.Book) {
-		v.InGame.WhitelistOn = b.Whitelist.On
+		v.InGame.JoinMode = b.Whitelist.Mode()
 		v.InGame.ActiveBans = len(b.ActiveBans(time.Now()))
 	}); err != nil {
 		v.InGame.Error = sentence(err.Error())
@@ -964,7 +964,7 @@ func (s *Server) view(sv store.Server, set []string) serverView {
 	// Nothing in the game checks the whitelist or bans while the resource is off (or the panel runs without its
 	// bridge, so the resource can't be installed).
 	if sv.NoticesOff || s.App.BridgeURL == "" {
-		if v.InGame.WhitelistOn {
+		if v.InGame.JoinMode == players.JoinAdmins || v.InGame.JoinMode == players.JoinWhitelist {
 			v.Warnings = append(v.Warnings, "whitelistResourceOff")
 		}
 		if v.InGame.ActiveBans > 0 {

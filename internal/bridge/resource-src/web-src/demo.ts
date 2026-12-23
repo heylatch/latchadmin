@@ -28,7 +28,7 @@ const players: OnlinePlayer[] = [
 const iso = (t: number) => new Date(t).toISOString()
 const lists = {
   whitelist: {
-    on: true,
+    mode: 'whitelist',
     entries: [
       { accountId: hex(1), name: 'Ada Whitlock', note: 'Staff', addedBy: 'deniz', addedAt: iso(now - 40 * 1440 * min) },
       { accountId: hex(2), name: 'Bram Holloway', note: '', addedBy: 'ada', addedAt: iso(now - 12 * 1440 * min) },
@@ -143,8 +143,8 @@ export function runDemo() {
           ? { ok: false, error: `${String(args.name)} is already on the whitelist.` }
           : { ok: true, message: `${String(args.name)} is on the whitelist.` }
       case 'whitelist.set':
-        lists.whitelist.on = args.on === true
-        return { ok: true, message: args.on ? 'Whitelist on: only listed players get in.' : 'Whitelist off: everyone gets in.' }
+        lists.whitelist.mode = String(args.mode)
+        return { ok: true, message: args.mode === 'everyone' ? 'Everyone can join.' : args.mode === 'admins' ? 'Only admins can join.' : 'Only the whitelist and admins can join.' }
       case 'whitelist.remove': {
         const n = listName(lists.whitelist.entries, args.accountId)
         lists.whitelist.entries = lists.whitelist.entries.filter((e) => e.accountId !== args.accountId)

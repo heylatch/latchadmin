@@ -1,6 +1,6 @@
 {
   "name": "latchadmin-resource-src",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "private": true,
   "description": "Source of the latchadmin game resource (notices, admin menu, whitelist and ban gate). `npm run build` writes ../resource/, which LatchAdmin embeds and installs into each server.",
   "license": "MIT",

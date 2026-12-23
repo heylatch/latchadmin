@@ -104,7 +104,7 @@ func TestUpgradeFromV1(t *testing.T) {
 			t.Errorf("old %s left behind", f)
 		}
 	}
-	if !complete(target) || Version() != "2.1.0" {
+	if !complete(target) || Version() != "2.2.0" {
 		t.Fatal("not complete after the upgrade")
 	}
 }

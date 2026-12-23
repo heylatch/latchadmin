@@ -84,7 +84,7 @@ declare namespace LatchAdmin {
   type RestartWarningEvent = Base & { seconds: number; title: string; text: string }
   type AdminJoinedEvent = PlayerEvent & { user: string; perms: Permission[] }
   type RejectedEvent = PlayerEvent & {
-    why: 'whitelist' | 'ban' | 'starting'
+    why: 'whitelist' | 'adminsOnly' | 'ban' | 'starting'
     discordName: string
     banId?: string
     matchedBy?: 'accountId' | 'steamId' | 'discordId' | 'hardwareId'
@@ -203,7 +203,7 @@ declare namespace LatchAdmin {
 
   interface Exports {
     // --- queries (answer at once) ---
-    /** The resource's version, e.g. "2.1.0". */
+    /** The resource's version, e.g. "2.2.0". */
     version(): string
     /** A linked admin with at least one in-game power (ingame.self, ingame.players or ingame.world). */
     isAdmin(player: PlayerArg): boolean

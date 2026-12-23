@@ -323,6 +323,7 @@ __export(sync_exports, {
 });
 var DEFAULT_TEXTS = {
   notWhitelisted: "You're not on this server's whitelist. Your request was sent to the admins.",
+  adminsOnly: "Only admins can join this server right now.",
   tooFast: "Too many tries. Wait a minute and connect again.",
   banned: "You're banned from this server: {reason}",
   bannedUntil: "You're banned from this server until {until}: {reason}",
@@ -390,6 +391,7 @@ function parseSync(raw) {
     rev,
     menuKey: MENU_KEY_RE.test(menuKey) ? menuKey.toUpperCase() : "F10",
     whitelistOn: wl.on === true,
+    adminsOnly: wl.on === true && wl.adminsOnly === true,
     whitelist,
     bans,
     admins,
@@ -1429,9 +1431,10 @@ var ops = {
     return { message: "Ban lifted." };
   },
   "whitelist.set": async (ctx) => {
-    if (typeof ctx.args.on !== "boolean") refuse("On or off?");
-    await viaPanel(ctx.origin, "whitelist.set", { on: ctx.args.on }, null, null, {});
-    return { message: ctx.args.on ? "Whitelist on." : "Whitelist off." };
+    const mode = ctx.args.mode;
+    if (mode !== "everyone" && mode !== "admins" && mode !== "whitelist") refuse("Pick who can join.");
+    await viaPanel(ctx.origin, "whitelist.set", { mode }, null, null, {});
+    return { message: mode === "everyone" ? "Everyone can join." : mode === "admins" ? "Only admins can join." : "Only the whitelist and admins can join." };
   },
   "whitelist.add": async (ctx) => {
     const name = await whitelistAdd(ctx.origin, accountArg(ctx), clip(ctx.args.name, LIMITS.name));
@@ -1757,11 +1760,12 @@ async function check2(c) {
     return;
   }
   const s2 = current;
-  if (s2.whitelistOn && !s2.whitelist.has(p.accountId) && !admin(p.accountId)) {
-    reject(c, text("notWhitelisted"));
-    report({ type: "rejected", ...p, why: "whitelist" });
-    turnedAway(p, { why: "whitelist" });
-  }
+  if (!s2.whitelistOn || admin(p.accountId)) return;
+  if (!s2.adminsOnly && s2.whitelist.has(p.accountId)) return;
+  const why = s2.adminsOnly ? "adminsOnly" : "whitelist";
+  reject(c, text(s2.adminsOnly ? "adminsOnly" : "notWhitelisted"));
+  report({ type: "rejected", ...p, why });
+  turnedAway(p, { why });
 }
 function install() {
   if (!Events || typeof Events.on !== "function") return;
@@ -1778,7 +1782,7 @@ function install() {
 }
 
 // src/server/main.ts
-var VERSION = true ? "2.1.0" : "0.0.0";
+var VERSION = true ? "2.2.0" : "0.0.0";
 function broadcast(notice) {
   const payload2 = JSON.stringify(notice);
   const all = players();

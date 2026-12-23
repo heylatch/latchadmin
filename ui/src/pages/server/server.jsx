@@ -214,7 +214,7 @@ export default function ServerPage() {
             </Alert>
           )}
           <Tabs value={current.id}>
-            <TabsList className="h-auto flex-wrap">
+            <TabsList className="flex-wrap group-data-horizontal/tabs:h-auto">
               {tabs.map((x) => (
                 <TabsTrigger key={x.id} value={x.id} asChild>
                   <Link to={x.id === tabs[0].id ? `/servers/${id}` : `/servers/${id}/${x.id}`}>{t(`server.tabs.${x.id}`)}</Link>

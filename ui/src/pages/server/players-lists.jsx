@@ -7,10 +7,9 @@ import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
-import { Field, FieldContent, FieldDescription, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { Spinner } from "@/components/ui/spinner"
-import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { ConfirmDialog, EmptyState, ErrorNote, Query, Section } from "@/components/common"
@@ -18,7 +17,7 @@ import { AccountId, Actor, Covers, LiftDialog, LogAction, banEnd, capable, pastL
 import { useApi } from "@/hooks/use-api"
 import { api } from "@/lib/api"
 import { formatDateTime, formatRelative, formatSeconds } from "@/lib/format"
-import { useCan } from "@/lib/session"
+import { useCan, useSession } from "@/lib/session"
 import { cn } from "@/lib/utils"
 
 // useDebounced follows a value after it stopped changing for `ms`.
@@ -53,26 +52,30 @@ function SearchBox({ value, onChange, label, className }) {
   )
 }
 
-// ---------- Whitelist ----------
+// ---------- Who can join ----------
+
+const JOIN_MODES = ["everyone", "admins", "whitelist"]
 
 export function WhitelistSection({ server, query, caps, onAdd, onOpen }) {
   const { t } = useTranslation()
   const can = useCan()
-  const [confirmOn, setConfirmOn] = useState(false)
-  const [switching, setSwitching] = useState(false)
+  const { user } = useSession()
+  // asking: the stricter mode waiting for a yes; switching: the mode being saved.
+  const [asking, setAsking] = useState(null)
+  const [switching, setSwitching] = useState(null)
   const [removing, setRemoving] = useState(null)
   const [busy, setBusy] = useState(null)
   const [filter, setFilter] = useState("")
 
-  async function setOn(on) {
-    setSwitching(true)
+  async function setMode(mode) {
+    setSwitching(mode)
     try {
-      query.setData(await api.setWhitelist(server.id, on))
-      toast.success(t(on ? "players.wl.turnedOn" : "players.wl.turnedOff"))
+      query.setData(await api.setJoinMode(server.id, mode))
+      toast.success(t("players.wl.saved", { mode: t(`players.wl.mode.${mode}`) }))
     } catch (err) {
       toast.error(err.message)
     } finally {
-      setSwitching(false)
+      setSwitching(null)
     }
   }
 
@@ -93,6 +96,8 @@ export function WhitelistSection({ server, query, caps, onAdd, onOpen }) {
       {(wl) => {
         const entries = wl.entries ?? []
         const requests = wl.requests ?? []
+        const admins = wl.admins ?? []
+        const limited = wl.mode !== "everyone"
         const f = filter.trim().toLowerCase()
         const rows = entries.filter((e) => matches(f, e.name, e.accountId, e.note))
         const resourceOff = server.notices?.enabled === false
@@ -145,28 +150,32 @@ export function WhitelistSection({ server, query, caps, onAdd, onOpen }) {
                 </Table>
               </div>
             ) : (
-              <p className="rounded-xl border border-dashed px-4 py-6 text-center text-sm text-muted-foreground">{t(wl.on ? "players.wl.noRequests" : "players.wl.noRequestsOff")}</p>
+              <p className="rounded-xl border border-dashed px-4 py-6 text-center text-sm text-muted-foreground">{t(wl.mode === "whitelist" ? "players.wl.noRequests" : "players.wl.noRequestsOff")}</p>
             )}
           </Section>
         )
         return (
           <div className="space-y-6">
-            {requests.length > 0 && requestsSection}
+            {wl.mode === "whitelist" && requests.length > 0 && requestsSection}
             <Card>
               <CardHeader>
-                <CardTitle>{t("players.wl.title")}</CardTitle>
+                <CardTitle id="join-title">{t("players.wl.title")}</CardTitle>
                 <CardDescription>{t("players.wl.text")}</CardDescription>
               </CardHeader>
               <CardContent className="space-y-4">
-                <Field orientation="horizontal">
-                  <FieldContent>
-                    <FieldLabel htmlFor="wl-on">{t("players.wl.switch")}</FieldLabel>
-                    <FieldDescription>{wl.on ? t("players.wl.switchOn") : t("players.wl.switchOff")}</FieldDescription>
-                  </FieldContent>
-                  <Switch id="wl-on" checked={Boolean(wl.on)} disabled={switching} onCheckedChange={(v) => (v ? setConfirmOn(true) : setOn(false))} />
-                </Field>
+                <RadioGroup value={switching ?? wl.mode} onValueChange={(v) => (v === "everyone" ? setMode(v) : setAsking(v))} aria-labelledby="join-title" className="gap-2" disabled={Boolean(switching)}>
+                  {JOIN_MODES.map((m) => (
+                    <label key={m} htmlFor={`join-${m}`} className="flex items-start gap-3 rounded-lg border p-3 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring has-data-[state=checked]:border-foreground/40 has-data-[state=checked]:bg-muted/50">
+                      <RadioGroupItem id={`join-${m}`} value={m} className="mt-0.5" />
+                      <span className="min-w-0">
+                        <span className="block text-sm font-medium">{t(`players.wl.mode.${m}`)}</span>
+                        <span className="block text-sm text-muted-foreground">{t(`players.wl.mode.${m}Help`)}</span>
+                      </span>
+                    </label>
+                  ))}
+                </RadioGroup>
                 {resourceOff && (
-                  <Alert variant={wl.on ? "destructive" : "default"}>
+                  <Alert variant={limited ? "destructive" : "default"}>
                     <TriangleAlertIcon aria-hidden="true" />
                     <AlertDescription className="flex flex-wrap items-center justify-between gap-3">
                       <span>{t("players.wl.resourceOff")}</span>
@@ -179,12 +188,26 @@ export function WhitelistSection({ server, query, caps, onAdd, onOpen }) {
                   </Alert>
                 )}
                 {!capable(caps, "connecting") && (
-                  <Alert variant={wl.on ? "destructive" : "default"}>
+                  <Alert variant={limited ? "destructive" : "default"}>
                     <TriangleAlertIcon aria-hidden="true" />
                     <AlertDescription>{t("players.wl.noConnecting", { game: server.gameName })}</AlertDescription>
                   </Alert>
                 )}
-                {wl.on && !entries.length && (
+                {limited && admins.length > 0 && <p className="text-sm break-words text-muted-foreground">{t("players.wl.alwaysIn", { names: admins.join(", ") })}</p>}
+                {wl.mode === "admins" && !admins.includes(user.username) && (
+                  <Alert variant={admins.length ? "default" : "destructive"}>
+                    <TriangleAlertIcon aria-hidden="true" />
+                    <AlertDescription className="flex flex-wrap items-center justify-between gap-3">
+                      <span>{t(admins.length ? "players.wl.notYou" : "players.wl.noAdmins")}</span>
+                      {!user.game && (
+                        <Button size="sm" variant="outline" asChild>
+                          <Link to="/settings#in-game">{t("players.strip.linkAction")}</Link>
+                        </Button>
+                      )}
+                    </AlertDescription>
+                  </Alert>
+                )}
+                {wl.mode === "whitelist" && !entries.length && (
                   <Alert>
                     <TriangleAlertIcon aria-hidden="true" />
                     <AlertDescription>{t("players.wl.emptyOn")}</AlertDescription>
@@ -193,9 +216,10 @@ export function WhitelistSection({ server, query, caps, onAdd, onOpen }) {
               </CardContent>
             </Card>
 
-            {!requests.length && requestsSection}
+            {(wl.mode !== "whitelist" || !requests.length) && requestsSection}
             <Section
               title={t("players.wl.entries", { n: entries.length })}
+              description={wl.mode !== "whitelist" && entries.length ? t("players.wl.listUnused") : undefined}
               action={
                 <Button size="sm" variant="outline" onClick={onAdd}>
                   <PlusIcon aria-hidden="true" />
@@ -252,12 +276,21 @@ export function WhitelistSection({ server, query, caps, onAdd, onOpen }) {
             </Section>
 
             <ConfirmDialog
-              open={confirmOn}
-              onOpenChange={setConfirmOn}
+              open={asking === "admins"}
+              onOpenChange={(o) => !o && setAsking(null)}
+              title={t("players.wl.adminsTitle")}
+              description={t("players.wl.adminsText", { n: admins.length })}
+              confirmLabel={t("players.wl.onConfirm")}
+              onConfirm={() => setMode("admins")}>
+              {!admins.includes(user.username) && <p className="text-sm text-warning">{t(admins.length ? "players.wl.notYou" : "players.wl.noAdmins")}</p>}
+            </ConfirmDialog>
+            <ConfirmDialog
+              open={asking === "whitelist"}
+              onOpenChange={(o) => !o && setAsking(null)}
               title={t("players.wl.onTitle")}
               description={t("players.wl.onText", { n: entries.length })}
               confirmLabel={t("players.wl.onConfirm")}
-              onConfirm={() => setOn(true)}
+              onConfirm={() => setMode("whitelist")}
             />
             <ConfirmDialog
               open={Boolean(removing)}
