@@ -396,6 +396,17 @@ async function arcane() {
   await wait(350);
   check("report: join and leave once each", lp.events("leave").length === 1 && lp.events("join").length === 1 && lp.events("join")[0].name === "Cleo");
 
+  // A hello sent before the connection is up is lost: worldReady brings the player's client up without it.
+  const linked = baseSync({ rev: "abababababab" });
+  linked.admins = [...linked.admins, { accountId: third.accountId, user: "cleo", perms: ["ingame.self"] }];
+  await lp.reply({ notices: [], commands: [{ id: "c9", type: "warn", accountId: third.accountId, warnId: "w9", reason: "Be nice", by: "ilimix" }], sync: linked });
+  check("ready: nothing sent before the client is up", !third.last("latchadmin:me") && !third.last("latchadmin:warn"), third.got);
+  await ev.fire("worldReady", third);
+  const up = third.last("latchadmin:me");
+  check("ready: worldReady sends rights, key and warnings", up && up.admin && up.menuKey === "F9" && third.last("latchadmin:warn").warnId === "w9", third.got);
+  await ev.fire("worldReady", third);
+  check("ready: a later world load doesn't repeat the warning", third.got.filter((g) => g[0] === "latchadmin:warn").length === 1, third.got);
+
   // A sync that drops the admin turns their tools off and closes the menu.
   await lp.reply({ notices: [], commands: [], sync: baseSync({ rev: "ffffffffffff", admins: [] }) });
   check("sync: lost rights drop godmode and noclip", admin.invulnerable === false && admin.last("latchadmin:self").noclip === false && admin.last("latchadmin:me").admin === false);

@@ -1894,6 +1894,15 @@ function joined(p) {
   snapshotSoon();
   pushSoon();
 }
+function clientUp(p) {
+  if (!p) return;
+  const { entry } = track(p);
+  entry.ready = true;
+  sendMe(entry, true);
+  deliverWarns(entry);
+  const s2 = selfOf(entry.key);
+  if (s2.noclip || s2.godmode || s2.invisible || frozen.has(entry.key)) sendSelf(entry);
+}
 function left(p) {
   if (!p) return;
   const entry = untrack(p);
@@ -2021,6 +2030,7 @@ function start() {
   install();
   for (const e of ["playerConnected", "playerConnect"]) on(e, (p) => joined(p));
   for (const e of ["playerDisconnected", "playerDisconnect"]) on(e, (p) => left(p));
+  on("worldReady", (p) => clientUp(p));
   on("chatCommand", (p, message, command2, args) => chatCommand(p, message, command2, args));
   on("resourceStop", (name) => {
     if (!name || name === RESOURCE) cleanup();
@@ -2028,12 +2038,7 @@ function start() {
   });
   onClient(NET.hello, (p) => {
     if (!allow(`${playerKey(p)}:hello`, 3, 0.5)) return;
-    const { entry } = track(p);
-    entry.ready = true;
-    sendMe(entry, true);
-    deliverWarns(entry);
-    const s2 = selfOf(entry.key);
-    if (s2.noclip || s2.godmode || s2.invisible || frozen.has(entry.key)) sendSelf(entry);
+    clientUp(p);
   });
   onClient(NET.act, (p, payload2) => handle(p, payload2));
   onClient(NET.warnSeen, (p, payload2) => {
