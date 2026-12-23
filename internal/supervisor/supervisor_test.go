@@ -4,6 +4,8 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"github.com/heylatch/latchadmin/internal/windeps"
 )
 
 func TestCrashWindowCountsRecentCrashes(t *testing.T) {
@@ -155,5 +157,28 @@ func TestNoCrashLoopWithoutAutoRestart(t *testing.T) {
 		if st := crash(p, 1, t0.Add(time.Duration(i)*time.Second)); st.CrashLoop != nil {
 			t.Fatal("nothing restarts, so there is no restart to stop")
 		}
+	}
+}
+
+func TestLoadFailureStopsRestarts(t *testing.T) {
+	p := testProc(t)
+	p.explain = func(code int, _ string) *windeps.Failure {
+		if code != 3221225781 {
+			return nil
+		}
+		return &windeps.Failure{DLLs: []string{"MSVCP140.dll"}, VisualCpp: true}
+	}
+	st := crash(p, 3221225781, time.Now())
+	if st.State != Crashed || !st.NextStart.IsZero() || st.LoadFailure == nil || !st.LoadFailure.VisualCpp {
+		t.Fatalf("got %s, next %v, failure %+v", st.State, st.NextStart, st.LoadFailure)
+	}
+	if st.LastExit != "exit code 3221225781: MSVCP140.dll not found" {
+		t.Errorf("last exit %q", st.LastExit)
+	}
+	if err := p.halt(); err != nil || p.Status().LoadFailure != nil {
+		t.Errorf("a stop should clear it: %v, %+v", err, p.Status().LoadFailure)
+	}
+	if st := crash(p, 1, time.Now()); st.LoadFailure != nil || st.NextStart.IsZero() {
+		t.Errorf("another crash should restart as usual: %+v", st)
 	}
 }

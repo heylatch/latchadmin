@@ -63,6 +63,7 @@ type App struct {
 	alerts      alertHub
 	loops       loopTracker
 	repackTried repackTried // repackaged script versions an automatic download didn't bring (see autoScripts)
+	visualCpp   *Job        // the last Visual C++ install, guarded by mu
 	started     time.Time
 	// BridgeURL is the loopback address the latchadmin bridge resource asks for notices. Set by main.
 	BridgeURL string
@@ -252,6 +253,9 @@ func (a *App) onState(id string, s supervisor.State) {
 		restart := "@noRestart"
 		if !st.NextStart.IsZero() {
 			restart = "@restartIn|in=" + time.Until(st.NextStart).Round(time.Second).String()
+		}
+		if st.LoadFailure != nil {
+			restart = "@loadFailure"
 		}
 		loop := st.CrashLoop
 		if loop != nil {

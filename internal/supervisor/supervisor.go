@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/heylatch/latchadmin/internal/windeps"
 )
 
 type State string
@@ -70,6 +72,9 @@ type Status struct {
 	MaxPlayers int  `json:"maxPlayers,omitempty"`
 	// CrashLoop is set when crash restarts stopped because the server kept crashing. A start clears it.
 	CrashLoop *CrashLoop `json:"crashLoop,omitempty"`
+	// LoadFailure is set when Windows couldn't load the server's binary (a DLL is missing). It isn't restarted
+	// then, since nothing changes by itself. A start clears it.
+	LoadFailure *windeps.Failure `json:"loadFailure,omitempty"`
 }
 
 // CrashLoop says why crash restarts stopped: Crashes crashes within Minutes minutes, the last one At.
@@ -118,12 +123,15 @@ type Proc struct {
 	// CrashLimit reports how many crashes within how long stop crash restarts (0 = no limit). Read at each crash,
 	// like AutoRestart.
 	CrashLimit func() (int, time.Duration)
+	// explain tells why Windows couldn't load the binary, or nil for any other exit code (replaced in tests).
+	explain func(code int, exe string) *windeps.Failure
 
 	mu         sync.Mutex
 	cmd        *exec.Cmd
 	stdin      io.WriteCloser
 	killer     killer
 	st         Status
+	exe        string // what was launched last
 	stopping   bool
 	done       chan struct{} // closed when the process has exited
 	fin        chan struct{} // closed after exit handling, when the state is final
@@ -158,7 +166,7 @@ var readyRe = regexp.MustCompile(`(?i)server successfully started`)
 
 // New creates a stopped server. resolve builds its launch spec.
 func New(id, logDir string, resolve func() (Spec, error)) *Proc {
-	return &Proc{ID: id, logDir: logDir, resolve: resolve, st: Status{State: Stopped}, subs: map[chan Line]struct{}{}}
+	return &Proc{ID: id, logDir: logDir, resolve: resolve, st: Status{State: Stopped}, explain: windeps.Explain, subs: map[chan Line]struct{}{}}
 }
 
 func (p *Proc) Status() Status {
@@ -172,6 +180,10 @@ func (p *Proc) Status() Status {
 	if s.CrashLoop != nil {
 		l := *s.CrashLoop
 		s.CrashLoop = &l
+	}
+	if s.LoadFailure != nil {
+		f := *s.LoadFailure
+		s.LoadFailure = &f
 	}
 	return s
 }
@@ -196,7 +208,7 @@ func (p *Proc) SetUpdating(on bool) error {
 		}
 		p.cancelRestart()
 		p.st.State = Updating
-		p.st.CrashLoop = nil
+		p.st.CrashLoop, p.st.LoadFailure = nil, nil
 	} else {
 		// Only leave Updating: the server may already have been started again.
 		if p.st.State != Updating {
@@ -230,7 +242,7 @@ func (p *Proc) Start() error {
 	p.cancelRestart()
 	// Claim the start under the lock, so a crash-restart timer or a second click can't launch a second process.
 	p.st.State = Starting
-	p.st.Crashes, p.backoff, p.st.CrashLoop = 0, 0, nil
+	p.st.Crashes, p.backoff, p.st.CrashLoop, p.st.LoadFailure = 0, 0, nil, nil
 	p.crashes.reset()
 	p.mu.Unlock()
 	if err := p.launch(); err != nil {
@@ -286,7 +298,7 @@ func (p *Proc) launch() error {
 	done := make(chan struct{})
 	fin := make(chan struct{})
 	p.mu.Lock()
-	p.cmd, p.stdin, p.killer, p.done, p.fin, p.stopping = cmd, stdin, k, done, fin, false
+	p.cmd, p.exe, p.stdin, p.killer, p.done, p.fin, p.stopping = cmd, spec.Exe, stdin, k, done, fin, false
 	p.st = Status{State: Starting, PID: cmd.Process.Pid, StartedAt: time.Now(), Crashes: p.st.Crashes}
 	p.cpuPrev = cpuSample{}
 	cb := p.OnState
@@ -323,7 +335,7 @@ func (p *Proc) exited(err error) {
 // handleExit records how the process ended and schedules a crash restart if one is due.
 func (p *Proc) handleExit(code int, now time.Time) {
 	p.mu.Lock()
-	wasStopping := p.stopping
+	wasStopping, exe := p.stopping, p.exe
 	uptime := now.Sub(p.st.StartedAt)
 	if p.killer != nil {
 		p.killer.Close()
@@ -343,6 +355,10 @@ func (p *Proc) handleExit(code int, now time.Time) {
 	}
 	p.Panelf("Server exited unexpectedly (exit code %d)", code)
 	autoRestart := p.AutoRestart != nil && p.AutoRestart() // read now, not at launch: the setting may have changed
+	failure := p.explain(code, exe)
+	if failure != nil {
+		autoRestart = false
+	}
 	limit, window := 0, time.Duration(0)
 	if p.CrashLimit != nil {
 		limit, window = p.CrashLimit()
@@ -356,6 +372,10 @@ func (p *Proc) handleExit(code int, now time.Time) {
 	}
 	wait := p.backoff
 	p.st.State = Crashed
+	if failure != nil {
+		p.st.LoadFailure = failure
+		p.st.LastExit += ": " + failure.Short()
+	}
 	// A server that quit by itself with code 0 (someone typed "quit" in the console) didn't crash: it's restarted
 	// as before but doesn't count towards the limit.
 	var loop *CrashLoop
@@ -372,6 +392,8 @@ func (p *Proc) handleExit(code int, now time.Time) {
 	cb := p.OnState
 	p.mu.Unlock()
 	switch {
+	case failure != nil:
+		p.Panelf("%s. LatchAdmin doesn't restart it by itself until then", failure.Advice())
 	case loop != nil:
 		p.Panelf("Crashed %d times in %d minutes, so it won't be restarted again. Fix the cause, then start it", loop.Crashes, loop.Minutes)
 	case autoRestart:
@@ -444,7 +466,7 @@ func (p *Proc) halt() error {
 	p.cancelRestart()
 	if p.cmd == nil {
 		crashed := p.st.State == Crashed
-		p.st.CrashLoop = nil
+		p.st.CrashLoop, p.st.LoadFailure = nil, nil
 		p.mu.Unlock()
 		if crashed {
 			p.setState(Stopped) // through setState, so "was running" and the stop event are recorded
