@@ -35,6 +35,8 @@ var allowedHosts = map[string]bool{
 	"discordapp.com":     true,
 	"canary.discord.com": true,
 	"ptb.discord.com":    true,
+	// Microsoft's permanent link to the Visual C++ Redistributable, when someone presses Install (package windeps).
+	"aka.ms": true,
 }
 
 // Download hosts that the hosts above redirect to. Only the storage accounts of MafiaHub and Latch, not every R2
@@ -45,6 +47,7 @@ var allowedDownloadHosts = map[string]bool{
 	"4dc16afe8ffbae7eee8ad9ba2e789ac9.r2.cloudflarestorage.com": true, // Latch script packages (signed, short-lived links)
 	"release-assets.githubusercontent.com":                      true, // GitHub release assets
 	"objects.githubusercontent.com":                             true, // GitHub release assets (older links)
+	"download.visualstudio.microsoft.com":                       true, // the Visual C++ Redistributable
 }
 
 // ErrNotAllowed is returned for any URL outside the allow-list.
