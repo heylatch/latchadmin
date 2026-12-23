@@ -10,7 +10,7 @@ export interface Online {
   accountId: string
   name: string
   since: number
-  ready: boolean // the client script said hello
+  ready: boolean // the client script is up (its hello, or worldReady)
   me: string // last MePayload sent, as JSON, to send only changes
 }
 
