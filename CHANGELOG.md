@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.2
 
 **Added**
 - Visual C++ check on Windows: game servers don't start without the Microsoft Visual C++ Redistributable (14.40 or newer), so a new server is installed only once it's there.
