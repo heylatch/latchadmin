@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+**Added**
+- Visual C++ check on Windows: game servers don't start without the Microsoft Visual C++ Redistributable (14.40 or newer), so a new server is installed only once it's there.
+  - **Install Visual C++** downloads it from Microsoft, checks Microsoft's signature and installs it. Windows may ask for permission on the machine LatchAdmin runs on.
+  - It isn't installed while game servers run, because the installer can't replace files they use.
+
+**Changed**
+- When Windows can't load a server because a DLL is missing (exit code 3221225781), the server's page, the console and Diagnostics name the missing file and say what to do. The server isn't restarted over and over then.
+
 ## 0.5.1
 
 **Added**

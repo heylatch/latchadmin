@@ -67,7 +67,7 @@
 
 Keep the window open while the panel runs. To stop the panel, press **Ctrl+C** in the window: your game servers stop cleanly (they save and quit) and start again with the panel. Closing the window instead gives them only a few seconds before Windows ends everything.
 
-Game servers need the [Microsoft Visual C++ Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe) (2015–2022, 14.40 or newer). Without it a server exits right after starting.
+Game servers need the [Microsoft Visual C++ Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe) (2015–2022, 14.40 or newer). LatchAdmin checks for it before it installs a server; if it's missing or too old, **Install Visual C++** downloads it from Microsoft and installs it. Windows may ask for permission on the machine LatchAdmin runs on.
 
 ### Linux
 
@@ -190,7 +190,7 @@ Everything the panel keeps is in the data folder: `latchadmin.json` (settings an
 
 ## Troubleshooting
 
-- **A server exits right after starting on Windows:** install the Visual C++ Redistributable linked above.
+- **A server exits right after starting on Windows (exit code 3221225781):** Windows couldn't find a DLL the server needs. The server's page names the file, and installs Visual C++ when that is what's missing.
 - **"Server will not be announced to masterlist" in the console:** the MafiaHub server token is missing.
 - **Players can't connect:** open the game port for both UDP and TCP, and check that the port in `server.json` matches the one you registered on MafiaHub. **Panel → Diagnostics** points out port clashes and ports in use, and has the firewall commands for each server.
 - **Forgot your password:** another user with the "manage users" permission can set a new one. If you're the only user, stop the panel, move `latchadmin-data` away and set up again (your servers' files are untouched; add them back with "Use an existing server").

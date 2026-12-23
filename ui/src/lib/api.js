@@ -84,6 +84,8 @@ export const api = {
   serverStats: (s, range) => get(`/servers/${id(s)}/stats?range=${id(range)}`),
 
   games: () => get("/games"),
+  visualCpp: () => get("/visual-cpp"),
+  installVisualCpp: () => post("/visual-cpp"),
   servers: () => get("/servers"),
   server: (s) => get(`/servers/${id(s)}`),
   installServer: (b) => post("/servers", b),

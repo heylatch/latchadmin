@@ -16,6 +16,8 @@ func TestAllowed(t *testing.T) {
 		"https://github.com/heylatch/latchadmin/releases/download/v1.0.0/SHA256SUMS",
 		"https://objects.githubusercontent.com/x",
 		"https://discord.com/api/webhooks/1/abc",
+		"https://aka.ms/vs/17/release/vc_redist.x64.exe",
+		"https://download.visualstudio.microsoft.com/download/pr/a/b/VC_redist.x64.exe",
 	}
 	bad := []string{
 		"http://api.heylatch.app/public/v1/me",           // not HTTPS
@@ -28,6 +30,7 @@ func TestAllowed(t *testing.T) {
 		"https://user@api.heylatch.app/",                       // userinfo
 		"https://api.heylatch.app:8443/",                       // other port
 		"https://heylatch.app/",                                // not an API host
+		"https://download.microsoft.com/x.exe",                 // only the host the link leads to
 		"https://127.0.0.1/",
 		"file:///etc/passwd",
 	}

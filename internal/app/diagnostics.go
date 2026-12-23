@@ -113,7 +113,7 @@ type Issue struct {
 	Key   string `json:"key"`
 	Port  int    `json:"port,omitempty"`
 	Proto string `json:"proto,omitempty"`
-	With  string `json:"with,omitempty"` // the other user of the port
+	With  string `json:"with,omitempty"` // the other user of the port, or the missing files
 }
 
 // RecentError is one error from the last days: a background task's last error or a failed game update.
@@ -309,6 +309,16 @@ func (a *App) diagnoseServer(ctx context.Context, sv store.Server, c configInfo,
 	}
 	if d.CrashLoop {
 		add(Issue{Key: "crashLoop"})
+	}
+	if f := st.LoadFailure; f != nil {
+		switch {
+		case f.VisualCpp:
+			add(Issue{Key: "visualCpp"})
+		case len(f.DLLs) > 0:
+			add(Issue{Key: "dllMissing", With: strings.Join(f.DLLs, ", ")})
+		default:
+			add(Issue{Key: "dllUnknown"})
+		}
 	}
 
 	switch {
@@ -706,6 +716,12 @@ func issueText(i Issue) string {
 		return fmt.Sprintf("running, but port %d doesn't answer", i.Port)
 	case "crashLoop":
 		return "crash restarts stopped after repeated crashes"
+	case "visualCpp":
+		return "the Visual C++ Redistributable is missing or too old"
+	case "dllMissing":
+		return "files the server needs are missing: " + with
+	case "dllUnknown":
+		return "a DLL the server needs is missing"
 	case "noToken":
 		return "no MafiaHub server token (not listed on the server browser)"
 	case "bridgeWaiting":

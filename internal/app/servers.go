@@ -136,6 +136,9 @@ func (a *App) InstallServer(in NewServer, db *dbsetup.Conn, user string, onCreat
 	if err := a.folderClash(dir); err != nil {
 		return nil, err
 	}
+	if err := a.NeedVisualCpp(); err != nil {
+		return nil, err
+	}
 	a.mu.Lock()
 	if a.installing == nil {
 		a.installing = map[string]bool{}

@@ -17,6 +17,7 @@ import { Spinner } from "@/components/ui/spinner"
 import { ErrorNote, JobLost, PageHeader } from "@/components/common"
 import { DatabaseFields, databaseRequest, defaultDatabaseName, emptyDatabase } from "@/components/database-fields"
 import { FolderPicker } from "@/components/folder-picker"
+import { useVisualCpp, VisualCppNotice } from "@/components/visual-cpp"
 import { useApi } from "@/hooks/use-api"
 import { useJob } from "@/hooks/use-job"
 import { api } from "@/lib/api"
@@ -89,7 +90,7 @@ const FRAMEWORKS = [
   { id: "spellbox", name: "Spell-Box", help: "add.spellboxHelp", beta: true, author: "Trident" },
 ]
 
-function InstallForm() {
+function InstallForm({ blocked }) {
   const { t } = useTranslation()
   const can = useCan()
   const navigate = useNavigate()
@@ -262,8 +263,13 @@ function InstallForm() {
             <ErrorNote error={error} />
           </FieldGroup>
         </CardContent>
-        <CardFooter className="justify-end">
-          <Button type="submit" disabled={running || !form.name || !form.dir}>
+        <CardFooter className="flex-wrap justify-end gap-3">
+          {blocked && !running && (
+            <p id="install-blocked" className="text-sm text-muted-foreground">
+              {t("vcpp.first")}
+            </p>
+          )}
+          <Button type="submit" disabled={running || blocked || !form.name || !form.dir} aria-describedby={blocked ? "install-blocked" : undefined}>
             {running ? <Spinner /> : <DownloadIcon aria-hidden="true" />}
             {t("add.install")}
           </Button>
@@ -439,6 +445,7 @@ export default function AddServerPage() {
   const can = useCan()
   // Adding an existing folder runs the binary found in it, so only accounts with every permission may do it.
   const canImport = can("all")
+  const vc = useVisualCpp()
   const mode = canImport && params.get("mode") === "import" ? "import" : "install"
   return (
     <div className="space-y-6">
@@ -454,8 +461,9 @@ export default function AddServerPage() {
           onClick={() => setParams({ mode: "import" }, { replace: true })}
         />
       </div>
+      <VisualCppNotice vc={vc} />
       <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
-        {mode === "install" ? <InstallForm /> : <ImportForm />}
+        {mode === "install" ? <InstallForm blocked={vc.needed} /> : <ImportForm />}
         <aside className="space-y-3 rounded-xl border bg-muted/30 p-4 text-sm">
           <p className="font-medium">{t("add.howTitle")}</p>
           <ol className="list-decimal space-y-2 pl-5 text-muted-foreground">
