@@ -2,7 +2,7 @@ import { Link, Navigate, useOutletContext, useParams } from "react-router"
 import { useTranslation } from "react-i18next"
 import { useState } from "react"
 import { toast } from "sonner"
-import { ArrowUpCircleIcon, CalendarClockIcon, CpuIcon, FolderIcon, MemoryStickIcon, NetworkIcon, OctagonXIcon, PackageIcon, PlayIcon, SirenIcon, TimerIcon, TriangleAlertIcon, UsersIcon } from "lucide-react"
+import { ArrowUpCircleIcon, CalendarClockIcon, CircleCheckIcon, CpuIcon, FolderIcon, MemoryStickIcon, NetworkIcon, OctagonXIcon, PackageIcon, PlayIcon, SirenIcon, TimerIcon, TriangleAlertIcon, UsersIcon } from "lucide-react"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -10,6 +10,7 @@ import { Card } from "@/components/ui/card"
 import { Spinner } from "@/components/ui/spinner"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Query, StateBadge } from "@/components/common"
+import { useVisualCpp, VisualCppNotice } from "@/components/visual-cpp"
 import { WaitBanner } from "@/components/wait-banner"
 import { useApi } from "@/hooks/use-api"
 import { api } from "@/lib/api"
@@ -129,13 +130,12 @@ function NextRestartLine({ server }) {
   )
 }
 
-// CrashLoopBanner: crash restarts stopped because the server kept crashing. Starting it clears the mark.
-function CrashLoopBanner({ server, reload }) {
+// StartButton starts a crashed server from its banner.
+function StartButton({ server, reload }) {
   const { t } = useTranslation()
   const can = useCan()
   const [pending, setPending] = useState(false)
-  const loop = server.status.crashLoop
-  if (server.status.state !== "crashed" || !loop) return null
+  if (!can("server.control")) return null
   async function start() {
     setPending(true)
     try {
@@ -149,17 +149,65 @@ function CrashLoopBanner({ server, reload }) {
     }
   }
   return (
+    <Button size="sm" variant="outline" disabled={pending || Boolean(server.job)} onClick={start}>
+      {pending ? <Spinner /> : <PlayIcon aria-hidden="true" />}
+      {t("server.start")}
+    </Button>
+  )
+}
+
+// CrashLoopBanner: crash restarts stopped because the server kept crashing. Starting it clears the mark.
+function CrashLoopBanner({ server, reload }) {
+  const { t } = useTranslation()
+  const loop = server.status.crashLoop
+  if (server.status.state !== "crashed" || !loop) return null
+  return (
     <Alert variant="destructive">
       <OctagonXIcon aria-hidden="true" />
       <AlertTitle>{t("server.crashLoopTitle", { count: loop.crashes, minutes: loop.minutes })}</AlertTitle>
       <AlertDescription className="flex flex-wrap items-center justify-between gap-3">
         <span>{t("server.crashLoopText")}</span>
-        {can("server.control") && (
-          <Button size="sm" variant="outline" disabled={pending || Boolean(server.job)} onClick={start}>
-            {pending ? <Spinner /> : <PlayIcon aria-hidden="true" />}
-            {t("server.start")}
-          </Button>
-        )}
+        <StartButton server={server} reload={reload} />
+      </AlertDescription>
+    </Alert>
+  )
+}
+
+// LoadFailureBanner: Windows couldn't load the server because a file is missing. It names the file, and installs
+// Visual C++ when that's what is missing.
+function LoadFailureBanner({ server, reload }) {
+  const failure = server.status.state === "crashed" ? server.status.loadFailure : null
+  if (!failure) return null
+  return failure.visualCpp ? <VisualCppFailure server={server} reload={reload} /> : <MissingFile server={server} reload={reload} files={failure.dlls} />
+}
+
+function VisualCppFailure({ server, reload }) {
+  const { t } = useTranslation()
+  const vc = useVisualCpp()
+  if (!vc.known) return null
+  if (vc.needed) return <VisualCppNotice vc={vc} variant="destructive" />
+  return (
+    <Alert>
+      <CircleCheckIcon aria-hidden="true" />
+      <AlertTitle>{t("vcpp.readyTitle")}</AlertTitle>
+      <AlertDescription className="flex flex-wrap items-center justify-between gap-3">
+        <span>{t("vcpp.readyText")}</span>
+        <StartButton server={server} reload={reload} />
+      </AlertDescription>
+    </Alert>
+  )
+}
+
+function MissingFile({ server, reload, files }) {
+  const { t } = useTranslation()
+  const known = files?.length > 0
+  return (
+    <Alert variant="destructive">
+      <OctagonXIcon aria-hidden="true" />
+      <AlertTitle className="[overflow-wrap:anywhere]">{known ? t("vcpp.fileTitle", { files: files.join(", ") }) : t("vcpp.unknownTitle")}</AlertTitle>
+      <AlertDescription className="flex flex-wrap items-center justify-between gap-3">
+        <span>{t(known ? "vcpp.fileText" : "vcpp.unknownText")}</span>
+        <StartButton server={server} reload={reload} />
       </AlertDescription>
     </Alert>
   )
@@ -200,6 +248,7 @@ export default function ServerPage() {
           </div>
           <StatusStrip server={server} />
           <CrashLoopBanner server={server} reload={reload} />
+          <LoadFailureBanner server={server} reload={reload} />
           <WaitBanner server={server} reload={reload} />
           {!server.tokenSet && can("config.edit") && (
             <Alert>

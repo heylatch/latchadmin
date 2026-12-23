@@ -203,7 +203,7 @@ function clashName(t, c) {
 function issueText(t, s, i) {
   const clash = s.clashes.find((c) => c.port === i.port)
   const name = clash ? clashName(t, clash) : t("diag.servers.otherServer")
-  return t(`diag.issue.${i.key}`, { port: i.port, proto: i.proto, name, panel: s.port })
+  return t(`diag.issue.${i.key}`, { port: i.port, proto: i.proto, name, panel: s.port, files: i.with })
 }
 
 // issueLink points to where an issue is fixed, when that's a page of this panel.
@@ -217,6 +217,10 @@ function issueLink(s, key) {
     case "noAnswer":
     case "bridgeWaiting":
       return `/servers/${s.id}/console`
+    case "visualCpp":
+    case "dllMissing":
+    case "dllUnknown":
+      return `/servers/${s.id}`
     default:
       return null
   }
