@@ -247,3 +247,28 @@ func TestUpdateSaveFailureUndoes(t *testing.T) {
 		}
 	})
 }
+
+// The settings added in 0.6.0 are off in an older file, and their defaults are filled in.
+func TestModerationSettingsDefaults(t *testing.T) {
+	dir := t.TempDir()
+	old := `{"instanceId":"x","settings":{"panelName":"P"},"users":[],"servers":[{"id":"a","name":"A","game":"arcane-mp","dir":"d","port":1}]}`
+	if err := os.WriteFile(filepath.Join(dir, "latchadmin.json"), []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sv, ok := s.Server("a")
+	if !ok || sv.Reports || sv.Queue != (Queue{}) || sv.AutoBan != (AutoBan{}) {
+		t.Fatalf("server = %+v", sv)
+	}
+	if sv.ReportCmd() != "report" || sv.Queue.MaxWaiting() != 300 || (Queue{Max: 20}).MaxWaiting() != 20 {
+		t.Fatal("defaults")
+	}
+	for c, want := range map[string]bool{"report": true, "ihbar_2-x": true, "ab": true, "a": false, "": false, "Report": false, "/report": false, "latchadmin": false, "a b": false, "abcdefghijklmnopqrstu": false, "şikayet": false} {
+		if ValidReportCommand(c) != want {
+			t.Errorf("%q: %v", c, !want)
+		}
+	}
+}

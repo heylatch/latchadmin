@@ -45,3 +45,20 @@ func TestInGameOf(t *testing.T) {
 		t.Error("ingame.self must not grant ingame.players")
 	}
 }
+
+func TestReportsPermission(t *testing.T) {
+	if !Has([]string{All}, "players.reports") {
+		t.Error("all doesn't include it")
+	}
+	// Nobody else gets it on their own.
+	for _, g := range Groups {
+		for _, p := range g.Perms {
+			if p != "players.reports" && Has([]string{p}, "players.reports") {
+				t.Errorf("%s implies it", p)
+			}
+		}
+	}
+	if i := slices.Index(InGame, "players.reports"); i < 1 || InGame[i-1] != "players.ban" {
+		t.Errorf("InGame = %v", InGame)
+	}
+}

@@ -12,6 +12,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sync"
 	"time"
 
@@ -100,6 +101,14 @@ type Server struct {
 	RestartWarnings []int  `json:"restartWarnings"`
 	NoticeLang      string `json:"noticeLang,omitempty"`
 	MenuKey         string `json:"menuKey,omitempty"`
+	// Reports lets players report something to the staff with /ReportCommand in the game chat (empty =
+	// DefaultReportCommand).
+	Reports       bool   `json:"reports"`
+	ReportCommand string `json:"reportCommand,omitempty"`
+	// Queue makes players wait in line when the server is full (Arcane MP).
+	Queue Queue `json:"queue"`
+	// AutoBan bans a player who collected enough warnings.
+	AutoBan AutoBan `json:"autoBan"`
 	// BridgeKey (sealed) lets the bridge resource ask the panel for notices. Never sent to the browser.
 	BridgeKey string `json:"bridgeKey,omitempty"`
 	// WasRunning is set while the server runs, so a panel restart (e.g. a self-update) brings it back.
@@ -112,6 +121,44 @@ type Server struct {
 	// KeepVersions is how many replaced game versions stay in backups/ to switch back to (0 = release.DefaultKeep).
 	KeepVersions int `json:"keepVersions,omitempty"`
 }
+
+// Queue is a server's connection queue. Reserved slots are kept for linked admins and the priority list; Max is how
+// many players may wait (0 = DefaultQueueMax).
+type Queue struct {
+	On       bool `json:"on"`
+	Reserved int  `json:"reserved"`
+	Max      int  `json:"max"`
+}
+
+// Queue limits.
+const (
+	DefaultQueueMax  = 300
+	MaxQueueReserved = 64
+	MaxQueueMax      = 1000
+)
+
+// MaxWaiting is how many players may wait, with the default filled in.
+func (q Queue) MaxWaiting() int {
+	if q.Max <= 0 {
+		return DefaultQueueMax
+	}
+	return q.Max
+}
+
+// AutoBan bans a player for Hours (0 = for good) once they have Warnings warnings (0 = off) within Days days (0 =
+// ever), counted since their last ban.
+type AutoBan struct {
+	Warnings int `json:"warnings"`
+	Days     int `json:"days"`
+	Hours    int `json:"hours"`
+}
+
+// Automatic ban limits.
+const (
+	MinAutoBanWarnings = 2
+	MaxAutoBanWarnings = 10
+	MaxAutoBanDays     = 365
+)
 
 // Restart is a daily restart time, local time. Days limits it to some weekdays (0 = Sunday … 6 = Saturday); empty
 // means every day.
@@ -182,7 +229,21 @@ type Settings struct {
 	CheckLatch bool `json:"checkLatch"`
 	// PublicURL is how the panel is reached from outside (https://panel.example.com), for links in notifications.
 	PublicURL string `json:"publicUrl"`
+	// Presets are ready-made reasons for warnings, kicks and bans, for every server.
+	Presets []Preset `json:"presets,omitempty"`
 }
+
+// Preset is a ready-made reason for one action ("warn", "kick" or "ban"). Hours is a ban's length (0 = permanent).
+type Preset struct {
+	ID     string `json:"id"`
+	Label  string `json:"label"`
+	Reason string `json:"reason"`
+	Action string `json:"action"`
+	Hours  int    `json:"hours"`
+}
+
+// MaxPresets is how many presets the panel keeps.
+const MaxPresets = 50
 
 // Webhook is a Discord webhook and the events it receives.
 type Webhook struct {
@@ -557,6 +618,23 @@ func (sv Server) Menu() string {
 		return DefaultMenuKey
 	}
 	return sv.MenuKey
+}
+
+// DefaultReportCommand is the chat command for player reports when a server has none set.
+const DefaultReportCommand = "report"
+
+var reportCommandRe = regexp.MustCompile(`^[a-z0-9_-]{2,20}$`)
+
+// ValidReportCommand reports whether c can be the chat command for player reports: 2 to 20 of a-z, 0-9, _ and -, and
+// not the resource's own /latchadmin.
+func ValidReportCommand(c string) bool { return reportCommandRe.MatchString(c) && c != "latchadmin" }
+
+// ReportCmd is the chat command for player reports, with the default filled in.
+func (sv Server) ReportCmd() string {
+	if !ValidReportCommand(sv.ReportCommand) {
+		return DefaultReportCommand
+	}
+	return sv.ReportCommand
 }
 
 // DefaultEmptyWait is how many hours work waits for a server to empty when the server has no setting.

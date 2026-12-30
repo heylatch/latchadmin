@@ -1,5 +1,5 @@
 // Package players keeps what the panel knows about a server's players: the whitelist and its requests, bans,
-// warnings and everyone seen on the server. Each server has one JSON file (<dir>/<serverID>.json), written like the
+// warnings, reports, staff notes, the queue's priority list and everyone seen on the server. Each server has one JSON file (<dir>/<serverID>.json), written like the
 // panel's own state: to a temporary file, flushed to disk and renamed over it, with the copy from before the last
 // change kept as .bak. Joins, leaves and admin actions go to a log next to it (<serverID>-log.jsonl), rotated to .1
 // at 10 MB.
@@ -50,10 +50,13 @@ var ErrNotFound = errors.New("not found")
 // Book is everything kept for one server.
 type Book struct {
 	Whitelist Whitelist        `json:"whitelist"`
-	Requests  []Request        `json:"requests"` // newest first
-	Bans      []Ban            `json:"bans"`     // oldest first
-	Warnings  []Warning        `json:"warnings"` // oldest first
-	Players   map[string]*Seen `json:"players"`  // by accountId
+	Requests  []Request        `json:"requests"`           // newest first
+	Bans      []Ban            `json:"bans"`               // oldest first
+	Warnings  []Warning        `json:"warnings"`           // oldest first
+	Players   map[string]*Seen `json:"players"`            // by accountId
+	Reports   []Report         `json:"reports,omitempty"`  // oldest first
+	Notes     []Note           `json:"notes,omitempty"`    // oldest first
+	Priority  []Entry          `json:"priority,omitempty"` // who goes ahead in the connection queue
 	// Idents remembers which accounts reported each identifier ("steamId:7656…"), so a value another account also
 	// reported (a faked one, or a shared machine) isn't trusted for a ban.
 	Idents map[string]*IdentSeen `json:"idents,omitempty"`
@@ -105,7 +108,7 @@ func (w *Whitelist) SetMode(m JoinMode) {
 	w.On, w.AdminsOnly = m != JoinEveryone, m == JoinAdmins
 }
 
-// Entry is one account on the whitelist.
+// Entry is one account on the whitelist or the queue's priority list.
 type Entry struct {
 	AccountID string    `json:"accountId"`
 	Name      string    `json:"name"`
@@ -297,7 +300,7 @@ func CleanIdent(s string) string {
 	return strings.ToLower(s)
 }
 
-// NewID returns a short random id with a prefix ("b" for bans, "w" for warnings).
+// NewID returns a short random id with a prefix ("b" for bans, "w" for warnings, "r" for reports, "n" for notes).
 func NewID(prefix string) string {
 	b := make([]byte, 5)
 	_, _ = rand.Read(b)
@@ -712,6 +715,11 @@ func (b *Book) NameOf(accountID string) string {
 	}
 	if r, ok := b.Request(accountID); ok {
 		return r.Name
+	}
+	for _, e := range b.Priority {
+		if e.AccountID == accountID {
+			return e.Name
+		}
 	}
 	return ""
 }
