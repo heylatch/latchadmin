@@ -46,7 +46,8 @@ func aclFor(list string) (*windows.SECURITY_DESCRIPTOR, error) {
 // Until now other accounts may have been able to write in the folder, so nothing in it is trusted. The folder itself
 // comes first, and every folder inside before its entries: once a folder is restricted nobody else can swap an entry
 // for a link, which is why the entries can be opened by path. Each is then checked and changed through one handle that
-// doesn't follow links. Windows' own way of passing a change on to everything inside (SetNamedSecurityInfo) works by
+// doesn't follow links. Links, files with several names (hard links) and anything the panel's user can't change stay as
+// they are and are counted in the error; a folder that couldn't be restricted isn't walked into. Windows' own way of passing a change on to everything inside (SetNamedSecurityInfo) works by
 // path and isn't used.
 func Private(dir string) error {
 	dir, err := realDir(dir)
@@ -71,10 +72,10 @@ func Private(dir string) error {
 		_ = windows.SetKernelObjectSecurity(h, windows.DACL_SECURITY_INFORMATION, old)
 		return fmt.Errorf("the panel couldn't write there afterwards, so the old permissions are back: %w", err)
 	}
-	if rootErr != nil && !errors.Is(rootErr, errOwner) {
-		return rootErr // others can still write in it, so nothing inside is safe to change
+	if rootErr != nil {
+		return rootErr // others can still change what is in it, so nothing inside is safe to touch
 	}
-	var failed error
+	var first error
 	count := 0
 	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		if p == dir {
@@ -87,16 +88,22 @@ func Private(dir string) error {
 			}
 			err = restrict(p, list)
 		}
-		if err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, errLink) {
-			failed = err
-			count++
+		if err == nil || errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if count++; count == 1 {
+			rel, _ := filepath.Rel(dir, p)
+			first = fmt.Errorf("%s: %w", rel, err)
+		}
+		if d != nil && d.IsDir() {
+			return fs.SkipDir // for the same reason
 		}
 		return nil
 	})
-	if failed != nil {
-		return fmt.Errorf("%d of the files in it kept their own permissions or owner (%w)", count, failed)
+	if first != nil {
+		return fmt.Errorf("entries in it that couldn't be protected: %d, the first is %w", count, first)
 	}
-	return rootErr
+	return nil
 }
 
 // realDir follows links to the folder dir stands for.
@@ -154,10 +161,12 @@ func canRestrict(dir string) error {
 
 var (
 	errLink  = errors.New("it is a link")
+	errNames = errors.New("it has another name elsewhere (a hard link)")
 	errOwner = errors.New("another account owns it and can change its permissions")
 )
 
-// openEntry opens a file or folder itself, never what a link in its place points to: a link gives errLink.
+// openEntry opens a file or folder itself, never what a link in its place points to: a link gives errLink, a file with
+// several names errNames. Other reparse points, like files a cloud drive keeps online, are opened like any file.
 func openEntry(path string, access uint32) (h windows.Handle, dir bool, err error) {
 	name, err := windows.UTF16PtrFromString(path)
 	if err != nil {
@@ -168,22 +177,39 @@ func openEntry(path string, access uint32) (h windows.Handle, dir bool, err erro
 	if err != nil {
 		return 0, false, err
 	}
-	var info windows.ByHandleFileInformation
-	if err = windows.GetFileInformationByHandle(h, &info); err == nil && info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-		err = errLink
-	}
-	if err != nil {
+	if dir, err = checkEntry(h); err != nil {
 		_ = windows.CloseHandle(h)
 		return 0, false, err
 	}
-	return h, info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0, nil
+	return h, dir, nil
+}
+
+func checkEntry(h windows.Handle) (dir bool, err error) {
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
+		return false, err
+	}
+	dir = info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0
+	if info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+		var tag struct{ attributes, tag uint32 } // FILE_ATTRIBUTE_TAG_INFO
+		if err := windows.GetFileInformationByHandleEx(h, windows.FileAttributeTagInfo, (*byte)(unsafe.Pointer(&tag)), uint32(unsafe.Sizeof(tag))); err != nil {
+			return false, err
+		}
+		if tag.tag&0x20000000 != 0 { // a name surrogate: it stands for something elsewhere
+			return false, errLink
+		}
+	}
+	if !dir && info.NumberOfLinks > 1 {
+		return false, errNames
+	}
+	return dir, nil
 }
 
 // restrict gives one file or folder this access list. An owner can always change the list, so one that isn't the
 // panel's user, SYSTEM or Administrators is replaced too, before the list or, when only the new list allows it, after.
 func restrict(path, list string) error {
-	owned, err := takeOwner(path)
-	if errors.Is(err, errLink) {
+	owned, err := ownerStep(path)
+	if errors.Is(err, errLink) || errors.Is(err, errNames) {
 		return err
 	}
 	if err := setACL(path, list); err != nil {
@@ -192,11 +218,14 @@ func restrict(path, list string) error {
 	if owned {
 		return nil
 	}
-	if _, err := takeOwner(path); err != nil {
+	if _, err := ownerStep(path); err != nil {
 		return fmt.Errorf("%w: %w", errOwner, err)
 	}
 	return setACL(path, list)
 }
+
+// ownerStep is replaced in tests.
+var ownerStep = takeOwner
 
 func setACL(path, list string) error {
 	h, dir, err := openEntry(path, windows.READ_CONTROL|windows.WRITE_DAC)
@@ -205,7 +234,7 @@ func setACL(path, list string) error {
 	}
 	defer windows.CloseHandle(h)
 	if dir != (list != fileACL) {
-		return errors.New("it changed meanwhile")
+		return errors.New("it isn't an ordinary file or folder")
 	}
 	want, err := aclFor(list)
 	if err != nil {

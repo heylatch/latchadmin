@@ -1,6 +1,7 @@
 package fsx
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -80,9 +81,14 @@ func TestPrivate(t *testing.T) {
 	// A junction leads out of the folder: what it points to isn't touched.
 	outside := write(t, filepath.Join(root, "game", "server.json"))
 	junction(t, filepath.Join(dir, "link"), filepath.Dir(outside))
-	before, beforeDir := access(t, outside), access(t, filepath.Dir(outside))
-	for range 2 { // the second start finds it done
-		if err := Private(dir); err != nil {
+	// So does a second name of a file that is somewhere else.
+	shared := write(t, filepath.Join(root, "game", "shared.json"))
+	if err := os.Link(shared, filepath.Join(dir, "shared.json")); err != nil {
+		t.Fatal(err)
+	}
+	before, beforeDir, beforeShared := access(t, outside), access(t, filepath.Dir(outside)), access(t, shared)
+	for range 2 { // the second start finds the rest done
+		if err := Private(dir); err == nil || !strings.HasPrefix(err.Error(), "entries in it that couldn't be protected: 2, the first is link: it is a link") {
 			t.Fatal(err)
 		}
 		later := write(t, filepath.Join(dir, "later.json"))
@@ -96,8 +102,44 @@ func TestPrivate(t *testing.T) {
 	if access(t, outside) != before || access(t, filepath.Dir(outside)) != beforeDir {
 		t.Error("a folder behind a link was changed")
 	}
+	if access(t, shared) != beforeShared {
+		t.Error("a file with another name was changed")
+	}
 	if raw, err := os.ReadFile(deep); err != nil || string(raw) != "x" {
 		t.Errorf("the panel can't read its own file: %v", err)
+	}
+}
+
+// A folder that couldn't be restricted isn't walked into: others could still swap what is in it.
+func TestPrivateSkipsWhatItCantProtect(t *testing.T) {
+	root := t.TempDir()
+	open(t, root, false)
+	file := write(t, filepath.Join(root, "data", "sub", "x.json"))
+	next := write(t, filepath.Join(root, "data", "y.json"))
+	before := access(t, file)
+	defer func(f func(string) (bool, error)) { ownerStep = f }(ownerStep)
+	ownerStep = func(path string) (bool, error) {
+		if filepath.Base(path) == "sub" {
+			return false, os.ErrPermission
+		}
+		return takeOwner(path)
+	}
+	err := Private(filepath.Join(root, "data"))
+	if err == nil || !strings.HasPrefix(err.Error(), "entries in it that couldn't be protected: 1, the first is sub: another account owns it") {
+		t.Fatal(err)
+	}
+	if access(t, file) != before {
+		t.Error("went into a folder that isn't protected")
+	}
+	onlyPrivate(t, next)
+	ownerStep = func(string) (bool, error) { return false, os.ErrPermission }
+	open(t, next, false)
+	before = access(t, next)
+	if err := Private(filepath.Join(root, "data")); !errors.Is(err, errOwner) {
+		t.Fatal(err)
+	}
+	if access(t, next) != before {
+		t.Error("the folder itself isn't protected, but its entries were changed")
 	}
 }
 
