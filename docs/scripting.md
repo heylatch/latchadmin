@@ -168,7 +168,7 @@ Actions take an optional `by` as their last argument: your label in LatchAdmin's
 
 | Export | Returns |
 | --- | --- |
-| `version()` | The resource's version, such as `'2.2.1'`. |
+| `version()` | The resource's version, such as `'2.2.0'`. |
 | `isAdmin(player)` | `true` when the player's game account is linked to a LatchAdmin user with at least one in-game power on this server (`ingame.self`, `ingame.players` or `ingame.world`). Users who can only moderate or announce don't count. |
 | `isNoclip(player)` | `true` while the player is in noclip. Movement checks of an anti-cheat can skip them. |
 | `isGodmode(player)` | `true` while the player takes no damage through this resource. |

@@ -203,7 +203,7 @@ declare namespace LatchAdmin {
 
   interface Exports {
     // --- queries (answer at once) ---
-    /** The resource's version, e.g. "2.2.1". */
+    /** The resource's version, e.g. "2.2.0". */
     version(): string
     /** A linked admin with at least one in-game power (ingame.self, ingame.players or ingame.world). */
     isAdmin(player: PlayerArg): boolean

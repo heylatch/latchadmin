@@ -1787,7 +1787,7 @@ function install() {
 }
 
 // src/server/main.ts
-var VERSION = true ? "2.2.1" : "0.0.0";
+var VERSION = true ? "2.2.0" : "0.0.0";
 function broadcast(notice) {
   const payload2 = JSON.stringify(notice);
   const all = players();
