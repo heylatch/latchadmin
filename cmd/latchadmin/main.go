@@ -60,6 +60,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("Can't listen on %s: %v (is LatchAdmin already running?)", addr, err)
 	}
+	ln = web.LimitConns(ln)
 	scheme := "http"
 	if *cert != "" {
 		scheme = "https"
