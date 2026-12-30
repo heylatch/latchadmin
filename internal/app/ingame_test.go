@@ -590,3 +590,34 @@ func TestScriptLabels(t *testing.T) {
 		}
 	}
 }
+
+// A snapshot that lists a player just before their join arrives doesn't swallow the join: the session is counted, the
+// join is logged and a warning that waited for them is sent, all once.
+func TestJoinAfterSnapshot(t *testing.T) {
+	a := gameApp(t)
+	t.Cleanup(a.Proc("s1").CloseLog)
+	if _, err := a.WarnPlayer("s1", Actor{User: "owner"}, accPlayer, "Be nice"); err != nil {
+		t.Fatal(err)
+	}
+	a.game.takeCommands("s1")
+	join := `{"type":"join","accountId":"` + accPlayer + `","name":"Ann"}`
+	report(t, a, `{"type":"players","players":[{"accountId":"`+accPlayer+`","name":"Ann"}]}`, join, join)
+	cmds := a.game.takeCommands("s1")
+	if len(cmds) != 1 || cmds[0].Type != "warn" || cmds[0].Reason != "Be nice" {
+		t.Fatalf("commands = %+v", cmds)
+	}
+	_ = a.Players.Read("s1", func(b *players.Book) {
+		if s, ok := b.SeenCopy(accPlayer); !ok || s.Sessions != 1 {
+			t.Fatalf("seen = %+v", s)
+		}
+	})
+	joins := 0
+	for _, e := range a.Players.LogTail("s1", players.LogQuery{Limit: 20}) {
+		if e.Action == "join" {
+			joins++
+		}
+	}
+	if joins != 1 {
+		t.Fatalf("%d join entries", joins)
+	}
+}

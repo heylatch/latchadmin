@@ -133,7 +133,9 @@ func (a *App) callReport(sv store.Server, accountID, name string, args CallArgs)
 		// reports wait too: only a closed one makes room.
 		texts := textsFor(sv.NoticeLang)
 		if errors.Is(err, players.ErrTooManyOpen) {
-			return failed("tooManyOpen", fill(texts["reportTooManyOpen"], map[string]string{"count": strconv.Itoa(players.MaxOpenReports)}))
+			res := failed("tooManyOpen", fill(texts["reportTooManyOpen"], map[string]string{"count": strconv.Itoa(players.MaxOpenReports)}))
+			res.Data = map[string]int{"count": players.MaxOpenReports}
+			return res
 		}
 		// The cause can name files on this machine.
 		a.Logf("couldn't save a report on %s: %v", sv.Name, err)

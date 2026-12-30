@@ -79,6 +79,9 @@ type queuedCommand struct {
 type OnlinePlayer struct {
 	players.Player
 	Since time.Time `json:"since"`
+	// joined: their join was handled (session counted, logged, waiting warnings sent). A player first seen in a
+	// snapshot hasn't had that yet; after a panel restart no join follows for them, and that's fine.
+	joined bool
 }
 
 // OnlineView is an online player with their identifiers and how far each is trusted.
@@ -772,15 +775,17 @@ func (a *App) reportEvent(sv store.Server, e Event, now time.Time) {
 		}
 		g := a.game.server(id)
 		cur := g.online[p.AccountID]
+		handled := cur != nil && cur.joined
 		if cur == nil {
-			g.online[p.AccountID] = &OnlinePlayer{Player: p, Since: now}
+			g.online[p.AccountID] = &OnlinePlayer{Player: p, Since: now, joined: true}
 		} else {
-			cur.Player = p
+			cur.Player, cur.joined = p, true
 		}
 		a.game.mu.Unlock()
-		if cur != nil {
-			return // already known from a snapshot
+		if handled {
+			return // the resource said it twice
 		}
+		// A snapshot may have listed them a moment before their join arrived: the join still counts once.
 		var unseen []players.Warning
 		a.Players.Touch(id, func(b *players.Book) {
 			b.See(p, true, now)
