@@ -919,6 +919,15 @@ type serverView struct {
 	Waiting *app.EmptyWait `json:"waiting,omitempty"`
 	// InGame is what the latchadmin resource's in-game side looks like right now.
 	InGame inGameView `json:"ingame"`
+	// Notice is set only in the answer to a settings change that was saved with something to know about it.
+	Notice *settingsNotice `json:"notice,omitempty"`
+}
+
+// settingsNotice tells whoever saved a server's settings what the panel couldn't check. Code "reservedUnchecked": the
+// queue's reserved slots were saved while the server's slots are unknown, and are cut to fit once they are.
+type settingsNotice struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
 }
 
 // inGameView sums up a server's in-game features for the server page. Caps is null until the running resource has
@@ -1210,6 +1219,10 @@ func (s *Server) patchServer(w http.ResponseWriter, r *http.Request, u ctxUser) 
 	if in.AutoBan != nil && !perms.Has(u.Permissions, "players.ban") {
 		return fail(403, "forbidden", "Changing automatic bans needs the Ban players permission.")
 	}
+	// The queue decides who gets in first, like the join mode and the priority list.
+	if in.Queue != nil && !perms.Has(u.Permissions, "players.whitelist") {
+		return fail(403, "forbidden", "Changing the connection queue needs the Manage who can join permission.")
+	}
 	if in.Keep != nil && (*in.Keep < release.MinKeep || *in.Keep > release.MaxKeep) {
 		return fail(400, "badKeep", fmt.Sprintf("Keep %d to %d versions.", release.MinKeep, release.MaxKeep))
 	}
@@ -1241,6 +1254,7 @@ func (s *Server) patchServer(w http.ResponseWriter, r *http.Request, u ctxUser) 
 		return fail(400, "badReportCommand", "The report command must be 2 to 20 characters: a-z, 0-9, _ or -, without the slash, and not latchadmin.")
 	}
 	queue, autoBan := sv.Queue, sv.AutoBan
+	var notice *settingsNotice
 	if q := in.Queue; q != nil {
 		queue = store.Queue{On: orElse(q.On, queue.On), Reserved: orElse(q.Reserved, queue.Reserved), Max: orElse(q.Max, queue.Max)}
 		if queue.Reserved < 0 || queue.Reserved > store.MaxQueueReserved {
@@ -1250,8 +1264,12 @@ func (s *Server) patchServer(w http.ResponseWriter, r *http.Request, u ctxUser) 
 			return fail(400, "badQueueMax", fmt.Sprintf("Players in the queue must be between 0 (the default, %d) and %d.", store.DefaultQueueMax, store.MaxQueueMax))
 		}
 		// Turning the queue off always works, also when the slots went down meanwhile.
-		if slots := s.App.Slots(sv); slots > 0 && queue.Reserved >= slots && (queue.On || queue.Reserved != sv.Queue.Reserved) {
+		if slots, checked := s.App.Slots(sv), queue.On || queue.Reserved != sv.Queue.Reserved; checked && slots > 0 && queue.Reserved >= slots {
 			return fail(400, "badReserved", fmt.Sprintf("Reserved slots must be below the server's %d slots.", slots))
+		} else if checked && slots == 0 && queue.Reserved > 0 {
+			// Nothing to check against yet (server.json has no maxplayers and the server hasn't said): the sync cuts
+			// the number once the slots are known, and whoever saved it hears that now.
+			notice = &settingsNotice{Code: "reservedUnchecked", Message: fmt.Sprintf("The server's slots aren't known yet, so the %d reserved slots couldn't be checked against them. If the server has that many slots or fewer, the reserved ones are cut to fit: one slot always stays open to everyone.", queue.Reserved)}
 		}
 	}
 	if b := in.AutoBan; b != nil {
@@ -1372,7 +1390,13 @@ func (s *Server) patchServer(w http.ResponseWriter, r *http.Request, u ctxUser) 
 		note("autoBan", autoBanDetail(autoBan))
 	}
 	s.App.Store.Audit(u.Username, "server.settings", sv.Name, detail)
-	return s.getServer(w, r, u)
+	if sv, err = s.server(r); err != nil {
+		return err
+	}
+	v := s.view(sv, u.Permissions)
+	v.Notice = notice
+	writeJSON(w, 200, v)
+	return nil
 }
 
 func onOff(on bool) string {

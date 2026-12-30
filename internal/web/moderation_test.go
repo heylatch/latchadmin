@@ -51,8 +51,9 @@ func as(t *testing.T, s *Server, id string, set ...string) func(string, string, 
 func TestModerationSettings(t *testing.T) {
 	s := testPanel(t)
 	owner := session(t, s, "u1")
-	mod := as(t, s, "u2", "server.settings", "players.ban")
+	mod := as(t, s, "u2", "server.settings", "players.ban", "players.whitelist")
 	noBan := as(t, s, "u2", "server.settings", "players.kick")
+	noJoin := as(t, s, "u2", "server.settings", "players.ban")
 	sv, _ := s.App.Store.Server("s1")
 	run(t, []step{
 		{owner, "GET", "/api/servers/s1", "", 200, `"reports":false,"reportCommand":"report","queue":{"on":false,"reserved":0,"max":300},"autoBan":{"warnings":0,"days":0,"hours":0}`},
@@ -63,7 +64,16 @@ func TestModerationSettings(t *testing.T) {
 		{mod, "PATCH", "/api/servers/s1", `{"reportCommand":"latchadmin"}`, 400, "badReportCommand"},
 		{mod, "PATCH", "/api/servers/s1", `{"reportCommand":"/report"}`, 400, "without the slash"},
 		{mod, "PATCH", "/api/servers/s1", `{"reportCommand":""}`, 400, "badReportCommand"},
-		{mod, "PATCH", "/api/servers/s1", `{"queue":{"on":true,"reserved":64,"max":0}}`, 200, `"queue":{"on":true,"reserved":64,"max":300}`}, // slots unknown
+		// The queue decides who gets in, so it takes the same right as the join mode and the priority list.
+		{noJoin, "PATCH", "/api/servers/s1", `{"queue":{"on":true}}`, 403, "Manage who can join permission"},
+		{noJoin, "PATCH", "/api/servers/s1", `{"reports":false,"queue":{"max":10}}`, 403, "forbidden"},
+		{noJoin, "GET", "/api/servers/s1", "", 200, `"reports":true,"reportCommand":"ihbar","queue":{"on":false,"reserved":0,"max":300}`},
+		{as(t, s, "u2", "players.whitelist"), "PATCH", "/api/servers/s1", `{"queue":{"on":true}}`, 403, ""},
+		// While the slots are unknown a reserved number is taken as it is, and the answer says it may be cut.
+		{mod, "PATCH", "/api/servers/s1", `{"queue":{"on":true,"reserved":64,"max":0}}`, 200, `"queue":{"on":true,"reserved":64,"max":300}`},
+		{mod, "PATCH", "/api/servers/s1", `{"queue":{"reserved":63}}`, 200, `"notice":{"code":"reservedUnchecked","message":"The server's slots aren't known yet, so the 63 reserved slots`},
+		{mod, "PATCH", "/api/servers/s1", `{"queue":{"reserved":64}}`, 200, `cut to fit: one slot always stays open to everyone."}`},
+		{mod, "GET", "/api/servers/s1", "", 200, `"queue":{"on":true,"reserved":64,"max":300}`},
 		{mod, "PATCH", "/api/servers/s1", `{"queue":{"reserved":65}}`, 400, "badReserved"},
 		{mod, "PATCH", "/api/servers/s1", `{"queue":{"reserved":-1}}`, 400, "badReserved"},
 		{mod, "PATCH", "/api/servers/s1", `{"queue":{"max":1001}}`, 400, "badQueueMax"},
@@ -86,6 +96,23 @@ func TestModerationSettings(t *testing.T) {
 		{mod, "PATCH", "/api/servers/s1", `{"queue":{"on":true,"reserved":10}}`, 400, "badReserved"},
 		{mod, "PATCH", "/api/servers/s1", `{"queue":{"on":true,"reserved":9}}`, 200, `"queue":{"on":true,"reserved":9,"max":50}`},
 	})
+	// Nothing to say about a number that was checked, that is 0, or in an answer to something else.
+	for _, body := range []string{`{"queue":{"on":true,"reserved":9}}`, `{"reports":true}`} {
+		if code, got := mod("PATCH", "/api/servers/s1", body); code != 200 || strings.Contains(string(got), `"notice"`) {
+			t.Errorf("%s: %d %s", body, code, got)
+		}
+	}
+	if err := os.Remove(filepath.Join(sv.Dir, "server.json")); err != nil {
+		t.Fatal(err)
+	}
+	for _, body := range []string{`{"queue":{"on":true,"reserved":0}}`, `{"queue":{"on":false,"reserved":0}}`, `{"reports":true}`} {
+		if code, got := mod("PATCH", "/api/servers/s1", body); code != 200 || strings.Contains(string(got), `"notice"`) {
+			t.Errorf("%s with unknown slots: %d %s", body, code, got)
+		}
+	}
+	if _, got := mod("GET", "/api/servers/s1", ""); strings.Contains(string(got), `"notice"`) {
+		t.Errorf("a notice outside the answer to a change: %s", got)
+	}
 }
 
 // The activity log says what the settings that let players in, ban them or take their reports were set to; other
