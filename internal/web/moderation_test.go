@@ -337,3 +337,50 @@ func TestWebhookModerationEvents(t *testing.T) {
 	s.App.Store.Read(func(st *store.State) { id = st.Webhooks[len(st.Webhooks)-1].ID })
 	run(t, []step{{u, "PATCH", "/api/webhooks/" + id, hook("4", `"report.new"`), 403, "eventForbidden"}})
 }
+
+// The refusal names the permission that's missing. A webhook that already sends moderation messages its editor may
+// not see can still be renamed, turned off and given other events, as long as it keeps its channel and its servers.
+func TestWebhookKeepsItsModerationEvents(t *testing.T) {
+	s := testPanel(t)
+	owner := session(t, s, "u1")
+	u := as(t, s, "u4", "panel.settings", "players.view")
+	none := as(t, s, "u4", "panel.settings")
+	url := "https://discord.com/api/webhooks/12345670/" + strings.Repeat("a", 40)
+	hook := func(name, url, events, servers string, on bool) string {
+		raw, _ := json.Marshal(map[string]any{"Name": name, "URL": url, "Lang": "en", "Events": strings.Split(events, ","), "Servers": strings.Fields(servers), "Enabled": on})
+		return string(raw)
+	}
+	const needsReports = "This webhook's moderation messages need the Handle reports permission: a webhook can only send what you may see in the panel yourself."
+	run(t, []step{
+		{u, "POST", "/api/webhooks", hook("Staff", url, "report.new", "", true), 403, needsReports},
+		{none, "POST", "/api/webhooks", hook("Staff", url, "player.ban,report.new,player.kick", "", true), 403, "need the See players and Handle reports permissions:"},
+		{owner, "POST", "/api/webhooks", hook("Staff", url, "report.new,server.crash", "", true), 200, "report.new"},
+	})
+	id := ""
+	s.App.Store.Read(func(st *store.State) { id = st.Webhooks[0].ID })
+	at := "/api/webhooks/" + id
+	run(t, []step{
+		// Renamed and turned off, the URL left out or sent as it is.
+		{u, "PATCH", at, hook("Reports", "", "report.new,server.crash", "", false), 200, `"name":"Reports"`},
+		{u, "PATCH", at, hook("Reports", " "+url+" ", "server.crash,report.new", "", true), 200, `"enabled":true`},
+		// Other events come and go; a moderation event the user may see too.
+		{u, "PATCH", at, hook("Reports", "", "report.new,server.ready,player.ban", "", true), 200, `"events":["report.new","server.ready","player.ban"]`},
+		{none, "PATCH", at, hook("Reports", "", "report.new,player.ban", "", true), 200, ""},
+		{none, "PATCH", at, hook("Reports", "", "report.new,player.ban,player.kick", "", true), 403, "need the See players permission:"},
+		// Another channel or other servers: only for someone who may see the reports.
+		{u, "PATCH", at, hook("Reports", strings.Replace(url, "12345670", "12345671", 1), "report.new,player.ban", "", true), 403, needsReports},
+		{u, "PATCH", at, hook("Reports", "", "report.new,player.ban", "s1", true), 403, needsReports},
+		// Without the report messages either is fine, and they don't come back.
+		{u, "PATCH", at, hook("Reports", "", "player.ban", "s1", true), 200, `"servers":["s1"]`},
+		{u, "PATCH", at, hook("Reports", "", "player.ban,report.new", "s1", true), 403, needsReports},
+		{owner, "PATCH", at, hook("Reports", "", "player.ban,report.new", "s1", true), 200, "report.new"},
+		{u, "PATCH", at, hook("Reports", "", "player.ban,report.new", "s1 s2", true), 403, needsReports},
+		{u, "PATCH", at, hook("Reports", "", "player.ban,report.new", "", true), 403, needsReports},
+		{u, "PATCH", at, hook("Mods", "", "report.new", "s1", true), 200, `"name":"Mods"`},
+	})
+	var h store.Webhook
+	s.App.Store.Read(func(st *store.State) { h = st.Webhooks[0] })
+	if h.Name != "Mods" || !slices.Equal(h.Events, []string{"report.new"}) || !slices.Equal(h.Servers, []string{"s1"}) {
+		t.Errorf("webhook = %+v", h)
+	}
+}

@@ -2545,10 +2545,10 @@ func (s *Server) saveWebhook(w http.ResponseWriter, r *http.Request, u ctxUser) 
 	if len(events) == 0 {
 		return fail(400, "noEvents", "Choose at least one event.")
 	}
-	// Checked on every save, so a webhook that already sends these can't be pointed somewhere else either.
-	for _, e := range events {
-		if p := notify.EventPerms[e]; p != "" && !perms.Has(u.Permissions, p) {
-			return fail(403, "eventForbidden", "A webhook can only send moderation messages you may see in the panel yourself.")
+	// A new webhook; one that exists is checked below, against what it sends already.
+	if id == "" {
+		if err := eventsAllowed(u, events, nil); err != nil {
+			return err
 		}
 	}
 	// Same rule as granting server access: "all servers" needs all-server access, and only servers you can see.
@@ -2579,6 +2579,16 @@ func (s *Server) saveWebhook(w http.ResponseWriter, r *http.Request, u ctxUser) 
 		for i := range st.Webhooks {
 			if st.Webhooks[i].ID == id && inScope(u, st.Webhooks[i].Servers, true) {
 				h := &st.Webhooks[i]
+				// Moderation messages the user may not see stay only while they keep going where they went: the
+				// same channel, about the same servers. So such a webhook can still be renamed or turned off, but
+				// not pointed somewhere else or widened.
+				var kept []string
+				if (in.URL == "" || strings.TrimSpace(in.URL) == secret.MustOpen(h.URL)) && sameSet(h.Servers, servers) {
+					kept = h.Events
+				}
+				if err := eventsAllowed(u, events, kept); err != nil {
+					return err
+				}
 				h.Name, h.Lang, h.Events, h.Servers, h.Enabled = in.Name, in.Lang, events, servers, in.Enabled
 				if sealed != "" {
 					h.URL, h.LastError = sealed, ""
@@ -2595,6 +2605,48 @@ func (s *Server) saveWebhook(w http.ResponseWriter, r *http.Request, u ctxUser) 
 	s.App.Store.Audit(u.Username, "webhook.save", saved.Name, map[string]string{"events": strings.Join(events, ",")})
 	writeJSON(w, 200, webhookView(saved))
 	return nil
+}
+
+// permLabels are the names of the permissions the moderation events need, as the Users page shows them.
+var permLabels = map[string]string{"players.view": "See players", "players.reports": "Handle reports"}
+
+// eventsAllowed refuses moderation events whose messages the user may not see in the panel, except the ones in kept
+// (what the webhook sends already, to the same place). The error names the permissions that are missing.
+func eventsAllowed(u ctxUser, events, kept []string) error {
+	var missing []string
+	for _, e := range events {
+		p := notify.EventPerms[e]
+		if p == "" || perms.Has(u.Permissions, p) || slices.Contains(kept, e) {
+			continue
+		}
+		label := permLabels[p]
+		if label == "" {
+			label = p
+		}
+		if !slices.Contains(missing, label) {
+			missing = append(missing, label)
+		}
+	}
+	switch len(missing) {
+	case 0:
+		return nil
+	case 1:
+		return fail(403, "eventForbidden", "This webhook's moderation messages need the "+missing[0]+" permission: a webhook can only send what you may see in the panel yourself.")
+	}
+	return fail(403, "eventForbidden", "This webhook's moderation messages need the "+strings.Join(missing[:len(missing)-1], ", ")+" and "+missing[len(missing)-1]+" permissions: a webhook can only send what you may see in the panel yourself.")
+}
+
+// sameSet reports whether two lists hold the same values, in any order.
+func sameSet(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for _, x := range a {
+		if !slices.Contains(b, x) {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Server) deleteWebhook(w http.ResponseWriter, r *http.Request, u ctxUser) error {
