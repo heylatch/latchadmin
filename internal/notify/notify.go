@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -37,6 +38,21 @@ var Groups = []struct {
 var EventPerms = map[string]string{
 	"player.kick": "players.view", "player.warn": "players.view", "player.ban": "players.view",
 	"player.unban": "players.view", "player.evade": "players.view", "report.new": "players.reports",
+}
+
+// More stands in for the moderation events of a server that came faster than they're posted. A webhook can't pick it:
+// each one gets it for the events it would have got.
+const More = "moderation.more"
+
+// Moderation reports whether an event is one of the moderation group. Players and server scripts raise those, as
+// often as they like.
+func Moderation(kind string) bool {
+	for _, g := range Groups {
+		if g.ID == "moderation" {
+			return slices.Contains(g.Events, kind)
+		}
+	}
+	return false
 }
 
 // ValidEvent reports whether e is a known event.
@@ -93,6 +109,8 @@ type Event struct {
 	Unless string
 	// Phrase is the text key when it isn't Kind: one event a webhook picks ("alert") with several messages.
 	Phrase string
+	// Skipped is set on More: how many events of each kind weren't posted.
+	Skipped map[string]int
 }
 
 const isComponentsV2 = 1 << 15
@@ -299,6 +317,9 @@ var texts = map[string]map[string]string{
 		"player.evade.text":              "The player was turned away: their game reported an ID that belongs to a ban. IDs can be faked or shared, so check before you ban this account too.",
 		"report.new.title":               "{server}: new report from {player}",
 		"report.new.text":                "A player reported something in the game. Claim it in the panel or the in-game menu.",
+		"moderation.more.title":          "{server}: more moderation messages than are posted",
+		"moderation.more.text":           "At most {limit} moderation messages a minute are posted for a server. The others are in the player log in the panel.",
+		"f.notPosted":                    "Not posted",
 		"unknownPlayer":                  "an unknown player",
 		"permanent":                      "Permanent",
 		"hour":                           "{n} hour",
@@ -447,6 +468,9 @@ var texts = map[string]map[string]string{
 		"player.evade.text":              "Oyuncu içeri alınmadı: oyunu, bir bana ait bir kimlik bildirdi. Kimlikler taklit edilebilir ya da ortak olabilir, bu hesabı da banlamadan önce kontrol et.",
 		"report.new.title":               "{server}: {player} yeni bir rapor gönderdi",
 		"report.new.text":                "Bir oyuncu oyundan bir şey bildirdi. Panelden ya da oyun içi menüden üstlenebilirsin.",
+		"moderation.more.title":          "{server}: moderasyon mesajlarının hepsi gönderilmedi",
+		"moderation.more.text":           "Bir sunucu için dakikada en fazla {limit} moderasyon mesajı gönderilir. Diğerleri paneldeki oyuncu kaydında.",
+		"f.notPosted":                    "Gönderilmeyen",
 		"unknownPlayer":                  "bilinmeyen bir oyuncu",
 		"permanent":                      "Kalıcı",
 		"hour":                           "{n} saat",

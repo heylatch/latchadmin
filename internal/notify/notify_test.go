@@ -215,3 +215,25 @@ func TestModerationTexts(t *testing.T) {
 		t.Errorf("tr: %q %q", head, fields)
 	}
 }
+
+func TestModerationGroupAndItsSummary(t *testing.T) {
+	for _, g := range Groups {
+		for _, e := range g.Events {
+			if Moderation(e) != (g.ID == "moderation") || (EventPerms[e] != "") != (g.ID == "moderation") {
+				t.Errorf("%s in %s: moderation %v, permission %q", e, g.ID, Moderation(e), EventPerms[e])
+			}
+		}
+	}
+	if Moderation(More) || ValidEvent(More) {
+		t.Error("the summary can be picked or counts against the budget")
+	}
+	e := Event{Kind: More, Server: "Main", Link: "/servers/s1/players?view=log", Vars: map[string]string{"limit": "20"}, Fields: []Field{{Label: "f.notPosted", Value: "37"}}}
+	head, fields := parts(e, "en")
+	if !strings.Contains(head, "### Main: more moderation messages than are posted") || !strings.Contains(head, "At most 20 moderation messages a minute") || !strings.Contains(head, "player log") || fields != "**Not posted:** 37" {
+		t.Errorf("en: %q %q", head, fields)
+	}
+	head, fields = parts(e, "tr")
+	if !strings.Contains(head, "dakikada en fazla 20 moderasyon mesajı") || !strings.Contains(head, "oyuncu kaydında") || fields != "**Gönderilmeyen:** 37" {
+		t.Errorf("tr: %q %q", head, fields)
+	}
+}

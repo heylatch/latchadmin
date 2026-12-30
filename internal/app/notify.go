@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
+	"sync"
 	"time"
 
 	"github.com/heylatch/latchadmin/internal/buildinfo"
@@ -13,48 +15,201 @@ import (
 	"github.com/heylatch/latchadmin/internal/store"
 )
 
+// Moderation events come from players and server scripts, as fast as those like. Each server gets modPerWindow of
+// them posted per modWindow; the others are counted, and when the window ends one message says how many there were.
+const (
+	modPerWindow = 20
+	modWindow    = time.Minute
+)
+
+// modCount is one server's moderation events in the window that began at start.
+type modCount struct {
+	start   time.Time
+	name    string // the server's, for the summary
+	posted  int
+	skipped map[string]int // by event kind
+}
+
+// modBudget limits the moderation events queued for each server.
+type modBudget struct {
+	mu      sync.Mutex
+	servers map[string]*modCount
+}
+
+// summary is the message about what a window left out, nil when it left nothing out.
+func (c *modCount) summary(id string, now time.Time) *notify.Event {
+	if len(c.skipped) == 0 {
+		return nil
+	}
+	return &notify.Event{Kind: notify.More, ServerID: id, Server: c.name, Link: "/servers/" + id + "/players?view=log", At: now,
+		Vars: map[string]string{"limit": strconv.Itoa(modPerWindow)}, Skipped: c.skipped}
+}
+
+// take reports whether a moderation event still fits its server's window, and counts it as left out when it doesn't.
+// before is the summary of the server's previous window, when that one ended with events left out.
+func (b *modBudget) take(e notify.Event, now time.Time) (ok bool, before *notify.Event) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	c := b.servers[e.ServerID]
+	if c != nil && now.Sub(c.start) >= modWindow {
+		before, c = c.summary(e.ServerID, now), nil
+	}
+	if c == nil {
+		if b.servers == nil {
+			b.servers = map[string]*modCount{}
+		}
+		c = &modCount{start: now}
+		b.servers[e.ServerID] = c
+	}
+	c.name = e.Server
+	if c.posted < modPerWindow {
+		c.posted++
+		return true, before
+	}
+	b.skipLocked(c, e.Kind)
+	return false, before
+}
+
+func (b *modBudget) skipLocked(c *modCount, kind string) {
+	if c.skipped == nil {
+		c.skipped = map[string]int{}
+	}
+	c.skipped[kind]++
+}
+
+// skip counts an event that fit the window but found the queue full, so the summary tells about it too.
+func (b *modBudget) skip(e notify.Event) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if c := b.servers[e.ServerID]; c != nil {
+		b.skipLocked(c, e.Kind)
+	}
+}
+
+// ended returns the summaries of the windows that are over, and forgets those windows.
+func (b *modBudget) ended(now time.Time) []notify.Event {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var out []notify.Event
+	for id, c := range b.servers {
+		if now.Sub(c.start) < modWindow {
+			continue
+		}
+		if e := c.summary(id, now); e != nil {
+			out = append(out, *e)
+		}
+		delete(b.servers, id)
+	}
+	return out
+}
+
+func (b *modBudget) forget(id string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.servers, id)
+}
+
 // Notify queues an event for the Discord webhooks that asked for it. It never blocks: if the queue is full
-// (Discord down for a long time), the event is dropped.
-func (a *App) Notify(e notify.Event) {
+// (Discord down for a long time), the event is dropped. Moderation events past their server's budget aren't queued.
+func (a *App) Notify(e notify.Event) { a.notifyAt(e, time.Now()) }
+
+func (a *App) notifyAt(e notify.Event, now time.Time) {
 	if e.At.IsZero() {
-		e.At = time.Now()
+		e.At = now
 	}
 	if a.notes == nil {
 		return
 	}
-	select {
-	case a.notes <- e:
-	default:
+	if !notify.Moderation(e.Kind) || e.ServerID == "" {
+		a.queue(e)
+		return
+	}
+	ok, before := a.budget.take(e, now)
+	if before != nil {
+		a.queue(*before)
+	}
+	if ok && !a.queue(e) {
+		a.budget.skip(e)
 	}
 }
 
+// queue puts an event in line for delivery, unless the line is full.
+func (a *App) queue(e notify.Event) bool {
+	select {
+	case a.notes <- e:
+		return true
+	default:
+		return false
+	}
+}
+
+// tidyEvery is how often the delivery loop looks for moderation windows that ended.
+const tidyEvery = 5 * time.Second
+
 // deliverLoop sends queued events one by one, so Discord sees them in order and its rate limit is respected.
 func (a *App) deliverLoop(ctx context.Context) {
+	tick := time.NewTicker(tidyEvery)
+	defer tick.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case e := <-a.notes:
 			a.deliver(ctx, e)
+		case now := <-tick.C:
+			a.tidyNotes(now)
 		}
 	}
 }
 
+// tidyNotes queues the summaries of the moderation windows that ended with events left out.
+func (a *App) tidyNotes(now time.Time) {
+	for _, e := range a.budget.ended(now) {
+		a.queue(e)
+	}
+}
+
 func (a *App) deliver(ctx context.Context, e notify.Event) {
-	var hooks []store.Webhook
+	type post struct {
+		w store.Webhook
+		e notify.Event
+	}
+	var posts []post
 	var panel string
 	a.Store.Read(func(st *store.State) {
 		panel = st.Settings.PanelName
 		for _, w := range st.Webhooks {
-			if wants(w, e) {
-				hooks = append(hooks, w)
+			if x, ok := forWebhook(w, e); ok {
+				posts = append(posts, post{w, x})
 			}
 		}
 	})
-	for _, w := range hooks {
-		a.SendWebhook(ctx, w, e, panel)
+	for _, p := range posts {
+		a.SendWebhook(ctx, p.w, p.e, panel)
 		time.Sleep(500 * time.Millisecond) // stay well under Discord's per-webhook limit
 	}
+}
+
+// forWebhook returns an event as one webhook gets it, and whether it gets it at all. The summary of moderation events
+// left out goes to each webhook with the number of those it picked.
+func forWebhook(w store.Webhook, e notify.Event) (notify.Event, bool) {
+	if e.Kind != notify.More {
+		return e, wants(w, e)
+	}
+	if !w.Enabled || (len(w.Servers) > 0 && !slices.Contains(w.Servers, e.ServerID)) {
+		return e, false
+	}
+	n := 0
+	for kind, c := range e.Skipped {
+		if slices.Contains(w.Events, kind) {
+			n += c
+		}
+	}
+	if n == 0 {
+		return e, false
+	}
+	e.Fields = []notify.Field{{Label: "f.notPosted", Value: strconv.Itoa(n)}}
+	return e, true
 }
 
 // wants reports whether a webhook gets an event: it's on, picked the event (and not the one that replaces it) and

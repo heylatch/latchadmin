@@ -55,6 +55,7 @@ type App struct {
 	refreshMu   sync.Mutex
 	lastRefresh map[string]time.Time
 	notes       chan notify.Event
+	budget      modBudget  // how many moderation events each server may still post
 	boardMu     sync.Mutex // one status board update at a time, so a board never gets two messages
 	resmon      resmonStore
 	notices     noticeHub
@@ -492,6 +493,7 @@ func (a *App) DeleteServer(id string) error {
 	a.resmon.forget(id)
 	a.notices.forget(id)
 	a.game.forget(id)
+	a.budget.forget(id)
 	if a.Players != nil {
 		a.Players.Forget(id)
 	}
