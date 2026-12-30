@@ -313,14 +313,26 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request, u ctxUser) error
 	return nil
 }
 
+// takeCheck counts a try at a signed-in user's own password or code. The caller refunds it when it was right.
+func (s *Server) takeCheck(u ctxUser) error {
+	if ok, wait := s.checks.Take(u.ID); !ok {
+		return fail(429, "rateLimited", fmt.Sprintf("Too many wrong passwords. Try again in %d minutes.", int(wait.Minutes())+1))
+	}
+	return nil
+}
+
 func (s *Server) changePassword(w http.ResponseWriter, r *http.Request, u ctxUser) error {
 	var in struct{ Current, Next string }
 	if err := decode(r, &in); err != nil {
 		return err
 	}
+	if err := s.takeCheck(u); err != nil {
+		return err
+	}
 	if !auth.CheckPassword(u.PasswordHash, in.Current) {
 		return fail(400, "badPassword", "Your current password is wrong.")
 	}
+	s.checks.Refund(u.ID)
 	if err := auth.ValidPassword(in.Next); err != nil {
 		return fail(400, "badPassword", "New password: "+err.Error()+".")
 	}
@@ -343,14 +355,19 @@ func (s *Server) reauth(u ctxUser, password, code string) error {
 	if password == "" {
 		return fail(400, "passwordRequired", "Enter your password.")
 	}
+	if err := s.takeCheck(u); err != nil {
+		return err
+	}
 	if !auth.CheckPassword(u.PasswordHash, password) {
 		s.App.Store.Audit(u.Username, "reauth.failed", "", nil)
 		return fail(400, "badPassword", "Your password is wrong.")
 	}
 	if u.TOTPSecret == "" {
+		s.checks.Refund(u.ID)
 		return nil
 	}
 	if strings.TrimSpace(code) == "" {
+		s.checks.Refund(u.ID) // nothing was guessed
 		return fail(400, "codeRequired", "Enter the code from your authenticator app.")
 	}
 	sec, err := secret.Open(u.TOTPSecret)
@@ -361,6 +378,7 @@ func (s *Server) reauth(u ctxUser, password, code string) error {
 	if !ok {
 		return fail(400, "badCode", "That code is wrong, expired or already used.")
 	}
+	s.checks.Refund(u.ID)
 	return s.App.Store.Update(func(st *store.State) error {
 		for i := range st.Users {
 			if st.Users[i].ID == u.ID {
@@ -435,9 +453,13 @@ func (s *Server) totpDisable(w http.ResponseWriter, r *http.Request, u ctxUser) 
 	if err := decode(r, &in); err != nil {
 		return err
 	}
+	if err := s.takeCheck(u); err != nil {
+		return err
+	}
 	if !auth.CheckPassword(u.PasswordHash, in.Password) {
 		return fail(400, "badPassword", "Wrong password.")
 	}
+	s.checks.Refund(u.ID)
 	if err := s.setUser(u.ID, func(x *store.User) { x.TOTPSecret = "" }); err != nil {
 		return err
 	}

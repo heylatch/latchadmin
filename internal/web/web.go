@@ -32,6 +32,7 @@ type Server struct {
 	logins *auth.Limiter // per address (IPv6 per /64)
 	names  *auth.Limiter // per username, so rotating addresses doesn't buy more guesses
 	setups *auth.Limiter
+	checks *auth.Limiter // per signed-in user: asking for the password again (settings, linking a game account)
 	// setupFails counts wrong setup PINs since start. Past maxSetupFails setup is closed until the panel restarts,
 	// so the 6-digit PIN can't be guessed from many addresses.
 	setupFails atomic.Int32
@@ -41,7 +42,7 @@ type Server struct {
 const maxSetupFails = 50
 
 func New(a *app.App, ui fs.FS) *Server {
-	s := &Server{App: a, UI: ui, mux: http.NewServeMux(), logins: auth.NewLimiter(10, 15*time.Minute), names: auth.NewLimiter(30, 15*time.Minute), setups: auth.NewLimiter(20, 15*time.Minute)}
+	s := &Server{App: a, UI: ui, mux: http.NewServeMux(), logins: auth.NewLimiter(10, 15*time.Minute), names: auth.NewLimiter(30, 15*time.Minute), setups: auth.NewLimiter(20, 15*time.Minute), checks: auth.NewLimiter(10, 15*time.Minute)}
 	s.routes()
 	return s
 }

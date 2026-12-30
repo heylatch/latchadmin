@@ -194,3 +194,38 @@ func TestImpossibleUsername(t *testing.T) {
 		t.Fatalf("an ordinary failed sign-in: %d, %d logged", w.Code, len(s.App.Store.AuditTail(10)))
 	}
 }
+
+// Whoever holds an open session can't use it to guess the account's password.
+func TestPasswordChecksAreLimited(t *testing.T) {
+	for _, c := range []struct{ method, path, field string }{
+		{"POST", "/api/me/password", "Current"},
+		{"DELETE", "/api/me/totp", "Password"},
+		{"POST", "/api/me/game-link", "Password"},
+	} {
+		s := testPanel(t)
+		// The new password is too short, so a right one changes nothing and can be sent again.
+		next := ""
+		if c.field == "Current" {
+			next = `,"Next":"short"`
+		}
+		try := func(uid, pw string) int {
+			return asUser(t, s, uid, c.method, c.path, `{"`+c.field+`":"`+pw+`"`+next+`}`).Code
+		}
+		for i := 0; i < 12; i++ {
+			if code := try("u1", ownerPassword); code == 429 {
+				t.Fatalf("%s: right password %d refused", c.path, i)
+			}
+		}
+		for i := 0; i < 10; i++ {
+			if code := try("u1", "wrong"); code != 400 {
+				t.Fatalf("%s: wrong password %d: %d", c.path, i, code)
+			}
+		}
+		if code := try("u1", ownerPassword); code != 429 {
+			t.Errorf("%s: past the limit: %d", c.path, code)
+		}
+		if code := try("u2", "wrong"); code != 400 {
+			t.Errorf("%s: another user: %d", c.path, code)
+		}
+	}
+}
