@@ -211,7 +211,7 @@ func TestModerationTexts(t *testing.T) {
 		}
 	}
 	e := Event{Kind: "player.ban", Phrase: "player.ban.auto", Server: "Main", Vars: map[string]string{"player": "@unknownPlayer"}, Fields: []Field{{Label: "f.length", Value: "@days|n=7"}, {Label: "f.length", Value: "@permanent"}}}
-	if head, fields := parts(e, "tr"); !strings.Contains(head, "bilinmeyen bir oyuncu otomatik olarak yasaklandı") || !strings.Contains(fields, "7 gün") || !strings.Contains(fields, "Kalıcı") {
+	if head, fields := parts(e, "tr"); !strings.Contains(head, "bilinmeyen bir oyuncu otomatik olarak banlandı") || !strings.Contains(fields, "7 gün") || !strings.Contains(fields, "Kalıcı") {
 		t.Errorf("tr: %q %q", head, fields)
 	}
 }
