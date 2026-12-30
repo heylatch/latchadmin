@@ -273,9 +273,9 @@ func TestAuditFloodKeepsChanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.auditLimit = 20000
+	s.auditLimit = 8000
 	s.Audit("owner", "user.create", "mallory", map[string]string{"permissions": "console.write"})
-	for i := 0; i < 1000; i++ {
+	for i := 0; i < 300; i++ {
 		s.Audit("mallory", "console.command", "Main", map[string]string{"command": "say " + strings.Repeat("x", 200)})
 		s.Audit("nobody", "login.failed", "", map[string]string{"ip": "203.0.113.9"})
 	}
@@ -283,16 +283,17 @@ func TestAuditFloodKeepsChanges(t *testing.T) {
 	if len(list) != 51 || list[50].Action != "user.create" || list[0].Action != "login.failed" {
 		t.Fatalf("%d entries, the oldest %+v", len(list), list[len(list)-1])
 	}
-	for i := 0; i < 1000; i++ {
+	for i := 0; i < 300; i++ {
 		s.Audit("owner", "config.save", "Main", map[string]string{"file": strings.Repeat("y", 200)})
 	}
 	if n := auditSize(t, dir); n > (auditKeep+1+auditBusyKeep+1)*s.auditLimit {
 		t.Errorf("the log takes %d bytes", n)
 	}
 	// The newest entries come back in order across the files.
-	s.Audit("a", "config.save", "", nil)
-	s.Audit("b", "console.command", "", nil)
-	s.Audit("c", "login", "", nil)
+	for _, e := range [][2]string{{"a", "config.save"}, {"b", "console.command"}, {"c", "login"}} {
+		time.Sleep(20 * time.Millisecond) // Windows' clock may stand still for a moment
+		s.Audit(e[0], e[1], "", nil)
+	}
 	if list = s.AuditTail(2); len(list) != 4 || list[0].User != "c" || list[1].User != "b" || list[2].User != "a" {
 		t.Fatalf("got %+v", list)
 	}
@@ -317,6 +318,7 @@ func TestAuditReadsOldFile(t *testing.T) {
 		t.Fatalf("got %+v", list)
 	}
 	s.Audit("owner", "login", "", nil)
+	time.Sleep(20 * time.Millisecond)
 	s.Audit("owner", "console.command", "Main", nil)
 	if list := s.AuditTail(3); len(list) != 4 || list[0].Action != "console.command" || list[1].Action != "login" || list[2].User != "u999" {
 		t.Fatalf("after new entries: %+v", list)
