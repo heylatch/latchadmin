@@ -363,7 +363,7 @@ func (s *Store) Log(id string, e LogEntry) {
 	if err := os.MkdirAll(filepath.Dir(bk.logPath), 0o700); err != nil {
 		return
 	}
-	err = logfile.Append(bk.logPath, raw, limit)
+	err = logfile.Append(bk.logPath, raw, limit, 1)
 	if err == nil && bk.ringLoaded {
 		bk.ring = append(bk.ring, e)
 		if len(bk.ring) > logRing {

@@ -2,6 +2,7 @@ package supervisor
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -215,5 +216,18 @@ func TestStatusMatcher(t *testing.T) {
 	}
 	if got := count("[11:04:06] [info] [Server]   Players: 0/64"); got != "" {
 		t.Errorf("a count without the heading was taken (%s)", got)
+	}
+}
+
+func TestCleanCommand(t *testing.T) {
+	for in, want := range map[string]string{" say hi \n": "say hi", strings.Repeat(" ", 5000) + "quit": "quit", "say a\tb": "say a\tb", "say é": "say é"} {
+		if got, err := CleanCommand(in); err != nil || got != want {
+			t.Errorf("%.20q: %q, %v", in, got, err)
+		}
+	}
+	for _, in := range []string{"", "  ", "a\nquit", "a\rquit", "a\x00", "a\x1b[2K", "a\u0085quit", strings.Repeat("a", 1001)} {
+		if got, err := CleanCommand(in); err == nil {
+			t.Errorf("%.20q accepted as %q", in, got)
+		}
 	}
 }

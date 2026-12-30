@@ -1518,10 +1518,14 @@ func (s *Server) command(w http.ResponseWriter, r *http.Request, u ctxUser) erro
 	if err != nil {
 		return err
 	}
-	if err := s.App.Proc(sv.ID).Send(in.Command); err != nil {
+	command, err := supervisor.CleanCommand(in.Command)
+	if err != nil {
 		return badRequest(err)
 	}
-	s.App.Store.Audit(u.Username, "console.command", sv.Name, map[string]string{"command": in.Command})
+	if err := s.App.Proc(sv.ID).Send(command); err != nil {
+		return badRequest(err)
+	}
+	s.App.Store.Audit(u.Username, "console.command", sv.Name, map[string]string{"command": command})
 	writeJSON(w, 200, map[string]bool{"ok": true})
 	return nil
 }
@@ -2208,6 +2212,7 @@ func (s *Server) announce(w http.ResponseWriter, r *http.Request, u ctxUser) err
 	if in.ShowName {
 		author = u.Username
 	}
+	in.Title, in.Text = app.CleanNotice(in.Title, in.Text) // the logs show what the players see
 	connected, err := s.App.Announce(sv.ID, in.Title, in.Text, author)
 	if err != nil {
 		return badRequest(err)

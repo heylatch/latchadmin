@@ -217,7 +217,7 @@ func (a *App) announce(id, title, text, author, source string) (bool, error) {
 		// Started with the resource off (or it was turned off while it ran): nothing in the game would show it.
 		return false, errors.New("the latchadmin resource starts with the server's next start; restart the server to use in-game features")
 	}
-	title, text = clean(title, 80), clean(text, 400)
+	title, text = CleanNotice(title, text)
 	if title == "" && text == "" {
 		return false, errors.New("write a message")
 	}
@@ -228,6 +228,9 @@ func (a *App) announce(id, title, text, author, source string) (bool, error) {
 	a.Proc(id).Panelf("Announcement: %s", strings.TrimSpace(title+" "+text))
 	return a.NoticesConnected(id), nil
 }
+
+// CleanNotice is an announcement's title and text as players see them.
+func CleanNotice(title, text string) (string, string) { return clean(title, 80), clean(text, 400) }
 
 func clean(s string, max int) string {
 	s = strings.TrimSpace(strings.Map(func(r rune) rune {

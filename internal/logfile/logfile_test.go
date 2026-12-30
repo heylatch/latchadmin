@@ -11,7 +11,7 @@ import (
 func TestAppendAndBack(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "x.jsonl")
 	for i := 0; i < 25; i++ {
-		if err := Append(p, fmt.Appendf(nil, "line %02d", i), 100); err != nil {
+		if err := Append(p, fmt.Appendf(nil, "line %02d", i), 100, 1); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -66,5 +66,47 @@ func TestBackLongLines(t *testing.T) {
 	Back(p, func(l []byte) bool { n++; return string(l) == "last" })
 	if n != 1 {
 		t.Fatalf("%d lines", n)
+	}
+}
+
+func TestAppendKeepsSeveralFiles(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "x.jsonl")
+	// A file from before the limit: only its newest part is kept.
+	if err := os.WriteFile(p, []byte(strings.Repeat("old old\n", 1000)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	size := func() (n int64, files int) {
+		list, _ := os.ReadDir(filepath.Dir(p))
+		for _, e := range list {
+			fi, _ := e.Info()
+			n += fi.Size()
+		}
+		return n, len(list)
+	}
+	for i := 0; i < 100; i++ {
+		if err := Append(p, fmt.Appendf(nil, "line %02d", i), 100, 3); err != nil {
+			t.Fatal(err)
+		}
+		if n, files := size(); n > 400 || files > 4 {
+			t.Fatalf("after line %d: %d bytes in %d files", i, n, files)
+		}
+		if i == 0 {
+			var got []string
+			Back(p, func(l []byte) bool { got = append(got, string(l)); return true })
+			if len(got) != 13 || got[0] != "line 00" || got[1] != "old old" {
+				t.Fatalf("after the first line: %q", got)
+			}
+		}
+	}
+	n := 99
+	Back(p, func(l []byte) bool {
+		if string(l) != fmt.Sprintf("line %02d", n) {
+			t.Fatalf("got %q, want line %02d", l, n)
+		}
+		n--
+		return true
+	})
+	if n != 99-40 { // 4 lines in the newest file, 12 in each of the three before
+		t.Fatalf("read down to line %d", n)
 	}
 }

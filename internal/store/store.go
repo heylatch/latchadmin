@@ -1,5 +1,5 @@
 // Package store keeps the panel's state in one JSON file (latchadmin.json in the data folder), written atomically.
-// Secrets inside it are sealed with package secret. The audit log is a separate JSONL file (audit.jsonl; the entries before it in .1).
+// Secrets inside it are sealed with package secret. The activity log is kept apart in JSONL files.
 package store
 
 import (
@@ -12,9 +12,12 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/heylatch/latchadmin/internal/fsx"
 	"github.com/heylatch/latchadmin/internal/logfile"
@@ -344,8 +347,9 @@ type Store struct {
 	last []byte
 
 	auditMu    sync.Mutex
-	audit      string
-	auditLimit int64
+	audit      string // sign-ins and changes
+	auditBusy  string // console commands, failed sign-ins and the like
+	auditLimit int64  // of each file
 }
 
 // parseState reads a state file. An empty file (or "null") is damaged too: it would start the panel with no users.
@@ -362,7 +366,7 @@ func parseState(b []byte) (State, error) {
 // written) is replaced by latchadmin.json.bak, the copy from before the last change, and kept as
 // latchadmin.json.damaged.
 func Open(dataDir string) (*Store, error) {
-	s := &Store{path: filepath.Join(dataDir, "latchadmin.json"), audit: filepath.Join(dataDir, "audit.jsonl"), auditLimit: logfile.DefaultLimit}
+	s := &Store{path: filepath.Join(dataDir, "latchadmin.json"), audit: filepath.Join(dataDir, "audit.jsonl"), auditBusy: filepath.Join(dataDir, "audit-busy.jsonl"), auditLimit: logfile.DefaultLimit}
 	b, err := os.ReadFile(s.path)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
@@ -621,47 +625,122 @@ type AuditEntry struct {
 	Detail map[string]string `json:"detail,omitempty"`
 }
 
-// The longest texts an entry keeps. Longer ones are cut, so nobody can fill the disk through the log.
+// The activity log is two files, so that actions anyone can repeat quickly never push out the ones that show who
+// changed what: audit.jsonl holds sign-ins and changes, audit-busy.jsonl console commands, failed sign-ins and the
+// like. Together they take at most 70 MB: 5 files of 10 MB for the first (.1 to .4 are the older ones), 2 of 10 MB for
+// the second.
 const (
-	maxAuditText   = 200
-	maxAuditDetail = 1000
+	auditKeep     = 4
+	auditBusyKeep = 1
 )
 
-func clip(s string, max int) string {
-	if len(s) <= max {
-		return s
-	}
-	return strings.ToValidUTF8(s[:max], "") + "…"
+// auditBusy are the actions that go to audit-busy.jsonl: many in a short time, or set off without an account. What
+// isn't listed goes to audit.jsonl.
+var auditBusy = map[string]bool{
+	"login.failed": true, "reauth.failed": true, "console.command": true,
+	"server.announce": true, "server.start": true, "server.stop": true, "server.restart": true,
+	"server.restartOnce": true, "server.restartOnceRemove": true, "server.skipRestart": true, "server.skipRestartOff": true,
+	"server.restartSkipped": true, "server.waitApply": true, "server.waitCancel": true,
+	"resource.start": true, "resource.stop": true, "resource.restart": true, "resource.ensure": true,
 }
 
-// Audit appends to the audit log, starting a new file past the size limit. Failures are ignored (the action already
-// happened).
-func (s *Store) Audit(user, action, target string, detail map[string]string) {
-	e := AuditEntry{At: time.Now().UTC(), User: clip(user, maxAuditText), Action: clip(action, maxAuditText), Target: clip(target, maxAuditText)}
-	if detail != nil {
-		e.Detail = make(map[string]string, len(detail))
-		for k, v := range detail {
-			e.Detail[k] = clip(v, maxAuditDetail)
+// busy reports whether an action goes to audit-busy.jsonl. Kicks, bans and whitelist entries do: each server's own
+// player log has them too.
+func busy(action string) bool {
+	return auditBusy[action] || strings.HasPrefix(action, "player.") || strings.HasPrefix(action, "whitelist.")
+}
+
+// The longest texts an entry keeps, and the longest line. A console command (up to 1000 bytes) always fits whole,
+// also with every character written out by tidy.
+const (
+	maxAuditText   = 200
+	maxAuditDetail = 5000
+	maxAuditLine   = 12 << 10
+)
+
+// tidy makes a text safe to read in the log: nothing in it can hide the rest. Long runs of blanks become their count,
+// characters that show nothing or reorder the text are written out, and a text that is cut ends with "…".
+func tidy(s string, max int) string {
+	s = strings.TrimSpace(s)
+	var b strings.Builder
+	for len(s) > 0 && b.Len() <= max {
+		rest := strings.TrimLeftFunc(s, unicode.IsSpace)
+		if rest != s {
+			run := s[:len(s)-len(rest)]
+			if n := utf8.RuneCountInString(run); n > 8 {
+				fmt.Fprintf(&b, " [%d spaces] ", n)
+			} else {
+				b.WriteString(strings.Repeat(" ", n))
+			}
+			s = rest
+			continue
+		}
+		r, n := utf8.DecodeRuneInString(s)
+		switch {
+		case unicode.IsGraphic(r) || r == '\u200c' || r == '\u200d': // the joiners belong to emoji and some scripts
+			b.WriteRune(r)
+		default:
+			fmt.Fprintf(&b, "\\u{%x}", r)
+		}
+		s = s[n:]
+	}
+	out := b.String()
+	if len(out) <= max {
+		return out
+	}
+	return strings.ToValidUTF8(out[:max], "") + "…"
+}
+
+// auditLine is an entry as it is written: with its texts tidied, and shortened further until the line fits.
+func auditLine(e AuditEntry) []byte {
+	for max := maxAuditDetail; ; max /= 2 {
+		t := AuditEntry{At: e.At, User: tidy(e.User, maxAuditText), Action: e.Action, Target: tidy(e.Target, maxAuditText)}
+		if e.Detail != nil && max > 16 {
+			t.Detail = make(map[string]string, len(e.Detail))
+			for k, v := range e.Detail {
+				t.Detail[k] = tidy(v, max)
+			}
+		}
+		var b bytes.Buffer
+		enc := json.NewEncoder(&b)
+		enc.SetEscapeHTML(false) // it would make some characters six times as long
+		_ = enc.Encode(t)
+		if b.Len() <= maxAuditLine || t.Detail == nil {
+			return bytes.TrimSpace(b.Bytes())
 		}
 	}
-	b, _ := json.Marshal(e)
-	s.auditMu.Lock()
-	defer s.auditMu.Unlock()
-	_ = logfile.Append(s.audit, b, s.auditLimit)
 }
 
-// AuditTail returns up to n most recent entries, newest first.
+// Audit appends to the activity log. Failures are ignored (the action already happened).
+func (s *Store) Audit(user, action, target string, detail map[string]string) {
+	s.auditMu.Lock()
+	defer s.auditMu.Unlock()
+	line := auditLine(AuditEntry{At: time.Now().UTC(), User: user, Action: action, Target: target, Detail: detail})
+	if busy(action) {
+		_ = logfile.Append(s.auditBusy, line, s.auditLimit, auditBusyKeep)
+	} else {
+		_ = logfile.Append(s.audit, line, s.auditLimit, auditKeep)
+	}
+}
+
+// AuditTail returns the most recent entries, newest first: up to n of each file, so changes still show after a flood
+// of commands or failed sign-ins.
 func (s *Store) AuditTail(n int) []AuditEntry {
 	s.auditMu.Lock()
 	defer s.auditMu.Unlock()
 	var out []AuditEntry
-	logfile.Back(s.audit, func(line []byte) bool {
-		var e AuditEntry
-		if json.Unmarshal(line, &e) == nil {
-			out = append(out, e)
-		}
-		return len(out) < n
-	})
+	for _, p := range []string{s.audit, s.auditBusy} {
+		got := 0
+		logfile.Back(p, func(line []byte) bool {
+			var e AuditEntry
+			if json.Unmarshal(line, &e) == nil {
+				out = append(out, e)
+				got++
+			}
+			return got < n
+		})
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].At.After(out[j].At) })
 	return out
 }
 

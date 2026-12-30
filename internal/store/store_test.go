@@ -1,11 +1,12 @@
 package store
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -249,41 +250,114 @@ func TestUpdateSaveFailureUndoes(t *testing.T) {
 	})
 }
 
-func TestAuditIsBounded(t *testing.T) {
+func auditSize(t *testing.T, dir string) (n int64) {
+	t.Helper()
+	list, err := filepath.Glob(filepath.Join(dir, "audit*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range list {
+		fi, err := os.Stat(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n += fi.Size()
+	}
+	return n
+}
+
+// Commands and failed sign-ins, however many, don't remove a change from the log, and the whole log has a hard limit.
+func TestAuditFloodKeepsChanges(t *testing.T) {
 	dir := t.TempDir()
 	s, err := Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	s.auditLimit = 20000
-	long := strings.Repeat("é", 1<<20)
-	for i := 0; i < 60; i++ {
-		s.Audit("u"+strconv.Itoa(i), "test", "", nil)
-		if i%6 == 0 {
-			s.Audit(long, long, long, map[string]string{"a": long})
-		}
+	s.Audit("owner", "user.create", "mallory", map[string]string{"permissions": "console.write"})
+	for i := 0; i < 1000; i++ {
+		s.Audit("mallory", "console.command", "Main", map[string]string{"command": "say " + strings.Repeat("x", 200)})
+		s.Audit("nobody", "login.failed", "", map[string]string{"ip": "203.0.113.9"})
 	}
-	size := int64(0)
-	for _, f := range []string{"audit.jsonl", "audit.jsonl.1"} {
-		fi, err := os.Stat(filepath.Join(dir, f))
-		if err != nil {
-			t.Fatal(err)
-		}
-		size += fi.Size()
+	list := s.AuditTail(50)
+	if len(list) != 51 || list[50].Action != "user.create" || list[0].Action != "login.failed" {
+		t.Fatalf("%d entries, the oldest %+v", len(list), list[len(list)-1])
 	}
-	if size > 2*s.auditLimit {
-		t.Errorf("the log takes %d bytes", size)
+	for i := 0; i < 1000; i++ {
+		s.Audit("owner", "config.save", "Main", map[string]string{"file": strings.Repeat("y", 200)})
 	}
-	// The newest entries come back in order, also those from before the new file started.
-	s.auditLimit = 1
-	s.Audit("last", "test", "", nil)
-	list := s.AuditTail(4)
-	if len(list) != 4 || list[0].User != "last" || list[1].User != "u59" || list[3].User != "u57" {
+	if n := auditSize(t, dir); n > (auditKeep+1+auditBusyKeep+1)*s.auditLimit {
+		t.Errorf("the log takes %d bytes", n)
+	}
+	// The newest entries come back in order across the files.
+	s.Audit("a", "config.save", "", nil)
+	s.Audit("b", "console.command", "", nil)
+	s.Audit("c", "login", "", nil)
+	if list = s.AuditTail(2); len(list) != 4 || list[0].User != "c" || list[1].User != "b" || list[2].User != "a" {
 		t.Fatalf("got %+v", list)
 	}
+}
+
+// A log from before the split and before the limit still shows, and is brought down to size.
+func TestAuditReadsOldFile(t *testing.T) {
+	dir := t.TempDir()
+	var old bytes.Buffer
+	for i := 0; i < 1000; i++ {
+		fmt.Fprintf(&old, `{"at":"2026-12-01T10:00:00.%06dZ","user":"u%d","action":"%s","target":"Main"}`+"\n", i, i, []string{"console.command", "user.update"}[i%2])
+	}
+	if err := os.WriteFile(filepath.Join(dir, "audit.jsonl"), old.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
 	s.auditLimit = 20000
-	s.Audit(long, "test", "", map[string]string{"a": long})
-	if e := s.AuditTail(1)[0]; len(e.User) > maxAuditText+3 || len(e.Detail["a"]) > maxAuditDetail+3 || !strings.HasSuffix(e.User, "é…") {
-		t.Errorf("long texts kept: %d and %d bytes", len(e.User), len(e.Detail["a"]))
+	if list := s.AuditTail(3); len(list) != 3 || list[0].User != "u999" || list[1].User != "u998" {
+		t.Fatalf("got %+v", list)
+	}
+	s.Audit("owner", "login", "", nil)
+	s.Audit("owner", "console.command", "Main", nil)
+	if list := s.AuditTail(3); len(list) != 4 || list[0].Action != "console.command" || list[1].Action != "login" || list[2].User != "u999" {
+		t.Fatalf("after new entries: %+v", list)
+	}
+	if n := auditSize(t, dir); n > 2*s.auditLimit {
+		t.Errorf("%d bytes left", n)
+	}
+}
+
+func TestAuditTexts(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range [][2]string{
+		{"  say hi ", "say hi"},
+		{strings.Repeat(" ", 5000) + "quit", "quit"},
+		{"say hi" + strings.Repeat(" ", 900) + "quit", "say hi [900 spaces] quit"},
+		{"a\tb\nc", "a b c"},
+		{"say \u202egnp\u200b\x1b[2K", `say \u{202e}gnp\u{200b}\u{1b}[2K`},
+		{"<ş> \"q\" \\ \U0001f468\u200d\U0001f469", "<ş> \"q\" \\ \U0001f468\u200d\U0001f469"},
+		{strings.Repeat("é", 1<<20), strings.Repeat("é", maxAuditDetail/2) + "…"},
+	} {
+		s.Audit("owner", "console.command", "Main", map[string]string{"command": c[0]})
+		if got := s.AuditTail(1)[0].Detail["command"]; got != c[1] {
+			t.Errorf("%.40q is logged as %.80q", c[0], got)
+		}
+	}
+	// A command of the longest kind is kept whole, whatever it is padded with.
+	for _, pad := range []string{"\u00ad", "\u200b", "\U000e0020", "\"", "\\", "<", "\x01"} {
+		cmd := strings.Repeat(pad, 995/len(pad)) + " quit"
+		s.Audit("owner", "console.command", "Main", map[string]string{"command": cmd})
+		if got := s.AuditTail(1)[0].Detail["command"]; !strings.HasSuffix(got, " quit") {
+			t.Errorf("padded with %q: ends with %q", pad, got[len(got)-20:])
+		}
+	}
+	// Characters that grow when they are written don't take a line past its limit.
+	big := strings.Repeat(`"\`+"\x01", 1<<20)
+	line := auditLine(AuditEntry{User: big, Action: "x", Target: big, Detail: map[string]string{"a": big, "b": big, "c": big, "d": big}})
+	var e AuditEntry
+	if err := json.Unmarshal(line, &e); err != nil || len(line) > maxAuditLine || len(e.Detail) != 4 || !strings.HasSuffix(e.Detail["d"], "…") {
+		t.Errorf("%d bytes, %v", len(line), err)
 	}
 }
