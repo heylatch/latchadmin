@@ -1,6 +1,7 @@
 package players
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -202,6 +203,55 @@ func TestWarningsSinceBan(t *testing.T) {
 	}
 }
 
+// A ban that the full list drops still resets the warnings from before it, also after the book was saved and read
+// again; only accounts with such a warning are remembered.
+func TestDroppedBanKeepsWarningsReset(t *testing.T) {
+	day := 24 * time.Hour
+	b := Book{Warnings: []Warning{{AccountID: accA, At: t0.Add(-40 * day)}, {AccountID: accA, At: t0.Add(-10 * day)}, {AccountID: accB, At: t0.Add(-2 * day)}}}
+	b.AddBan(Ban{ID: "old", AccountID: accA, At: t0.Add(-20 * day), Until: t0.Add(-19 * day)}, t0)
+	b.AddBan(Ban{ID: "first", AccountID: accA, At: t0.Add(-5 * day), Until: t0.Add(-4 * day)}, t0)
+	b.AddBan(Ban{ID: "b", AccountID: accB, At: t0.Add(-3 * day), Until: t0.Add(-2*day - time.Hour)}, t0)
+	if got := b.WarningsSinceBan(accA, time.Time{}); got != 0 {
+		t.Fatalf("before the list is full: %d", got)
+	}
+	// Enough other bans that ended to push all three out.
+	for i := range maxBans {
+		b.AddBan(Ban{ID: fmt.Sprint("x", i), AccountID: fmt.Sprintf("%032x", i+1), At: t0.Add(-day), Until: t0.Add(-time.Hour)}, t0)
+	}
+	if len(b.Bans) != maxBans || len(b.BansOf(accA)) != 0 || len(b.BansOf(accB)) != 0 {
+		t.Fatalf("%d bans, %d of the account", len(b.Bans), len(b.BansOf(accA)))
+	}
+	if got := b.WarningsSinceBan(accA, time.Time{}); got != 0 {
+		t.Fatalf("warnings from before the dropped ban count again: %d", got)
+	}
+	// The later of the account's two bans is the one kept. The other account's warning is newer than its ban, and the
+	// accounts without warnings have nothing to reset.
+	if len(b.BanResets) != 1 || !b.BanResets[accA].Equal(t0.Add(-5*day)) {
+		t.Fatalf("resets = %v", b.BanResets)
+	}
+	if got := b.WarningsSinceBan(accB, time.Time{}); got != 1 {
+		t.Fatalf("the other account: %d", got)
+	}
+	raw, err := json.Marshal(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, err := parseBook(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read.AddWarning(Warning{AccountID: accA, At: t0})
+	if got := read.WarningsSinceBan(accA, time.Time{}); got != 1 {
+		t.Fatalf("after a save and a new warning: %d", got)
+	}
+	// Once the old warnings are gone, so is the entry.
+	read.Warnings = read.Warnings[2:]
+	read.AddBan(Ban{ID: "y", AccountID: fmt.Sprintf("%032x", maxBans+1), At: t0.Add(-day), Until: t0.Add(-time.Hour)}, t0)
+	if read.BanResets != nil {
+		t.Fatalf("resets = %v", read.BanResets)
+	}
+}
+
 // A book from before 0.6.0 loads, and stays as it was until one of the new lists is used.
 func TestOldBookLoads(t *testing.T) {
 	dir := t.TempDir()
@@ -222,7 +272,7 @@ func TestOldBookLoads(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw, _ := os.ReadFile(p)
-	for _, k := range []string{"reports", "notes", "priority"} {
+	for _, k := range []string{"reports", "notes", "priority", "banResets"} {
 		if strings.Contains(string(raw), `"`+k+`"`) {
 			t.Errorf("an unused list is written: %s", raw)
 		}

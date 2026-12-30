@@ -263,10 +263,10 @@ func (b *Book) PriorityIDs() []string {
 
 // ---------- automatic bans ----------
 
-// WarningsSinceBan counts an account's warnings newer than its last ban (lifted or not) and, when since is set, not
-// older than since.
+// WarningsSinceBan counts an account's warnings newer than its last ban (lifted or not, still in the list or dropped
+// from it) and, when since is set, not older than since.
 func (b *Book) WarningsSinceBan(accountID string, since time.Time) int {
-	var last time.Time
+	last := b.BanResets[accountID]
 	for _, x := range b.Bans {
 		if x.AccountID == accountID && x.At.After(last) {
 			last = x.At
@@ -279,4 +279,30 @@ func (b *Book) WarningsSinceBan(accountID string, since time.Time) int {
 		}
 	}
 	return n
+}
+
+// keepReset remembers the time of a ban that is about to be dropped from the full list, so the account's warnings up
+// to it stay out of WarningsSinceBan. Accounts with no warning that old left are forgotten, so BanResets never holds
+// more accounts than there are warnings.
+func (b *Book) keepReset(x Ban) {
+	if b.BanResets == nil {
+		b.BanResets = map[string]time.Time{}
+	}
+	if x.At.After(b.BanResets[x.AccountID]) {
+		b.BanResets[x.AccountID] = x.At
+	}
+	oldest := map[string]time.Time{}
+	for _, w := range b.Warnings {
+		if at, ok := oldest[w.AccountID]; !ok || w.At.Before(at) {
+			oldest[w.AccountID] = w.At
+		}
+	}
+	for acc, reset := range b.BanResets {
+		if at, ok := oldest[acc]; !ok || at.After(reset) {
+			delete(b.BanResets, acc)
+		}
+	}
+	if len(b.BanResets) == 0 {
+		b.BanResets = nil
+	}
 }

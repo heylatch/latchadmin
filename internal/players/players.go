@@ -60,6 +60,9 @@ type Book struct {
 	// Idents remembers which accounts reported each identifier ("steamId:7656…"), so a value another account also
 	// reported (a faked one, or a shared machine) isn't trusted for a ban.
 	Idents map[string]*IdentSeen `json:"idents,omitempty"`
+	// BanResets is when an account was last banned by a ban the full list has dropped since, for the accounts that
+	// still have a warning from before it: an automatic ban doesn't count those warnings again.
+	BanResets map[string]time.Time `json:"banResets,omitempty"`
 }
 
 // IdentSeen is one reported identifier in the index: the accounts that reported it (at most a few) and when it was
@@ -423,6 +426,7 @@ func (b *Book) Deny(accountID string) (Request, error) {
 // ---------- bans ----------
 
 // AddBan stores a ban. Earlier active bans of the same account are lifted by it, so one account has one active ban.
+// Past maxBans the oldest ban that ended is dropped; the warnings it reset stay reset (see BanResets).
 func (b *Book) AddBan(ban Ban, now time.Time) {
 	for i := range b.Bans {
 		if x := &b.Bans[i]; x.AccountID == ban.AccountID && x.Active(now) {
@@ -435,6 +439,7 @@ func (b *Book) AddBan(ban Ban, now time.Time) {
 		if i < 0 {
 			break
 		}
+		b.keepReset(b.Bans[i])
 		b.Bans = slices.Delete(b.Bans, i, i+1)
 	}
 }
