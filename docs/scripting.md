@@ -115,7 +115,7 @@ Payloads are frozen objects; copy what you want to keep.
 | `latchadmin:announce` | `title`, `text` | An announcement was sent to every player's screen. | menu, script, panel |
 | `latchadmin:restartWarning` | `seconds`, `title`, `text` | Players were warned of a scheduled or one-off restart in `seconds`. | panel |
 | `latchadmin:menuOpened` | | An admin opened the admin menu (`player` and `by` are the admin). | menu |
-| `latchadmin:menuClosed` | | They closed it. | menu |
+| `latchadmin:menuClosed` | | The menu closed. Raised once for every `menuOpened`, whoever closed it: the admin (`menu`, with `by`), rights taken away or the resource turned off in LatchAdmin (`panel`), the admin leaving or the resource stopping (`game`). `by` is `null` unless the admin closed it. | menu, panel, game |
 | `latchadmin:adminJoined` | `user`, `perms` | A player whose game account is linked to a LatchAdmin user with in-game rights on this server connected. `perms` lists those rights. | game |
 | `latchadmin:rejected` | `why`, `discordName`, `banId`, `matchedBy` | A connecting player was turned away. `why` is `'whitelist'`, `'adminsOnly'` (only admins may join right now, resource 2.2.0), `'ban'`, `'starting'` (LatchAdmin hadn't answered yet) or `'queueFull'` (the server and its queue are full, 2.3.0). For a ban, `matchedBy` says which identifier matched (`'accountId'`, `'steamId'`, `'discordId'`, `'hardwareId'`). `player` is `null`: they never got in. | game |
 | `latchadmin:whitelistAdded` | | An account was put on the whitelist. | menu, script |
@@ -126,7 +126,7 @@ Payloads are frozen objects; copy what you want to keep.
 | `latchadmin:reportClaimed` | `reportId` | An admin took on the player's report (2.3.0). | menu, panel (only when the player was online) |
 | `latchadmin:reportClosed` | `reportId` | An admin closed the player's report (2.3.0). What staff wrote about how it ended isn't included. | menu, panel (as above) |
 | `latchadmin:queued` | `position`, `total`, `priority` | A connecting player has to wait in line (2.3.0). Raised once, not when someone finds a free slot at once. `priority` is `true` for linked admins and the priority list. `player` is `null`: they aren't in yet. | game |
-| `latchadmin:queueAdmitted` | `waitedSeconds` | A player who waited was let through (2.3.0). `player` is `null`; `playerConnected` follows when they're in. | game |
+| `latchadmin:queueAdmitted` | `waitedSeconds` | A player who waited was let through (2.3.0). `player` is `null`; `playerConnected` follows when they're in. Someone who was let through and didn't arrive in time waits again in the place they had, and the event is raised again when their turn comes. | game |
 | `latchadmin:action` | `action` + the fields of that event | Every one of the above. | all |
 
 `position` is `{ x, y, z }`.
@@ -188,7 +188,7 @@ Actions take an optional `by` as their last argument: your label in LatchAdmin's
 | `weathers()` | The weathers `setWeather` takes: `[{ id, label }]`. |
 | `seasons()` | `[{ id, label }]`, 0 to 3. |
 | `guardable()` | The action names a guard can be added for. |
-| `queue()` | The connection queue (2.3.0): `{ on, slots, reserved, waiting }`. `on` is `true` when players wait in line once the server is full; `slots` is 0 when LatchAdmin doesn't know how many the server has; `waiting` is how many wait now. |
+| `queue()` | The connection queue (2.3.0): `{ on, slots, reserved, waiting }`. `on` is `true` when players wait in line once the server is full; `slots` is 0 when LatchAdmin doesn't know how many the server has; `reserved` is how many of them are kept for linked admins and the priority list (see [the queue](#reports-the-queue-and-notes)); `waiting` is how many wait now. |
 | `queuePosition(accountId)` | A waiting player's place in line, 1 for the next one; 0 when they aren't waiting (2.3.0). |
 
 Admin queries answer `false` or `null` before LatchAdmin's first answer after a start, and after LatchAdmin turned the resource off.
@@ -249,6 +249,14 @@ The report command (`/report` unless the owner picked another word) is only take
 
 A resource that handles `playerConnecting` itself works next to the queue: the game waits for every handler, and a player your handler rejects leaves the line.
 
+How the queue fills the server:
+
+- **Reserved slots.** Everyone else gets in only while more than `reserved` slots are free. Linked admins and the priority list get in while any slot is free. So the reserved slots stay empty until an admin or someone on the priority list takes them, and they stay empty when admins are already online: a server with 64 slots and 4 reserved lets 60 other players in, however many admins are on.
+- **Let through, not there yet.** A player who was let through counts as a taken slot until the game says they joined, for up to 60 seconds after their last connection and never more than 3 minutes after they were let through. After that the slot goes to the next in line; when they connect again within 90 seconds they wait in the place they had, ahead of everyone who came later.
+- **A dropped connection.** A waiting player whose connection drops finds their place again in the same way, for 90 seconds.
+
+Only `queued` and `queueAdmitted` are raised. Nothing is raised when a waiting player gives up, when their connection drops, or when everyone waiting is let go to the game's own check because the queue was turned off or the resource stops. To follow the line, ask `queue()` (how many wait now) and `queuePosition(accountId)` (0 once someone is no longer waiting, whether they got in or left).
+
 ## Guards
 
 A guard runs before an action and can refuse it.
@@ -270,6 +278,8 @@ la.removeGuard(id)
 - At most 64 guards at a time.
 
 Guards run for actions from the in-game menu and from scripts, including the script that added them. Actions done in the LatchAdmin panel can't be refused: they reach the game as done.
+
+A guard is asked before something is switched on, never before it goes off: noclip, godmode or invisibility off and letting a frozen player go always work, so a `noclip`, `godmode`, `invisible` or `freeze` guard only ever sees `on: true`. A guard that refuses everything can't keep a player frozen or a tool on.
 
 Guardable actions: `noclip`, `godmode`, `invisible`, `heal`, `revive`, `freeze`, `goto`, `bring`, `waypoint`, `teleport`, `weather`, `time`, `season`, `announce`, `kick`, `warn`, `ban`, `unban`, `whitelistAdded`, `whitelistRemoved`, `requestApproved`.
 
@@ -307,7 +317,7 @@ The resource only hears about what reaches the game, so from the panel it raises
 - bans of an online player (`ban`, when the kick that carries it arrives),
 - reports claimed or closed while the player who sent them is online (`reportClaimed`, `reportClosed`),
 - announcements and restart warnings (`announce`, `restartWarning`),
-- rights taken away (`noclip`, `godmode`, `invisible` with `on: false`).
+- rights taken away (`noclip`, `godmode`, `invisible` with `on: false`, and `menuClosed` when their menu was open).
 
 Bans of offline players, lifted bans, whitelist changes and request decisions made in the panel raise nothing. Actions from the menu or a script raise their event once, when they're done, never a second time when LatchAdmin's command comes back.
 
@@ -324,7 +334,7 @@ Everything a script passes in is checked like a request from the menu.
 | `title`, `text` | Up to 80 and 400 characters reach players; longer is cut. |
 | `hours` | Whole number, 0 to 8760. |
 | `x`, `y`, `z` | Numbers; up to 100,000,000 for `x` and `y`, 10,000,000 for `z` (game units). |
-| Report text | 5 to 300 characters; longer is cut. Each player can send 3 in 10 minutes. |
+| Report text | 5 to 300 characters; longer is cut. Characters that show nothing (zero-width ones and the like) are taken out and combining marks don't count towards the 5. Each player can send 3 in 10 minutes and have 5 waiting at a time. |
 | Account id | 32 characters, 0-9 and a-f. |
 | `by` label | 1 to 40 letters, digits, spaces, `_ . : -`; no space at either end. |
 | Guards | 64 at most; 1 second each. |
