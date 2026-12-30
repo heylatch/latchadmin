@@ -30,9 +30,17 @@
 - Link your [Latch](https://heylatch.app) account and install the scripts you bought on each server.
 - Keep them up to date by hand, at the next restart, when the server is empty (the resource is reloaded once no one is playing), or right away.
 
+**Players and moderation**
+- A **Players** tab per server: who is online with kick, warn and ban, who can join (everyone, admins only or a whitelist), bans, the player history and a log of who did what. Link your game account and the same tools are in the in-game admin menu.
+- Player reports (off by default, **Players → Reports**): players type `/report` and what happened in the game chat (you choose the command). Staff sees new reports in the panel and as a card in the game, takes them on and closes them, and the player is told in chat. At most 3 reports per player in 10 minutes, 5 open ones per player, and 30 new ones per server in 10 minutes.
+- Connection queue (Arcane MP, off by default, **Players → Joining → Queue**): when the server is full, players wait in line and see their place. Keep up to 64 slots for linked admins and a priority list. LatchAdmin reads the number of slots from `maxplayers` in `server.json` when the server starts.
+- Presets (**Settings**): ready-made reasons for warnings, kicks and bans, the same for every server.
+- Automatic bans (off by default, per server): a player who gets 2 to 10 warnings within the days you choose is banned for the length you choose. Warnings from before the player's last ban don't count, and the rule also applies to warnings from users who can't ban.
+- Notes about a player for your staff, up to 50 per player. Players never see them.
+
 **Watching**
 - Statistics for every server and the machine: players, CPU, memory, uptime and crashes, from 1 hour to 7 days.
-- Discord alerts for your staff: crashes, crash loops, restarts, game and panel updates, script updates, player records, and alert rules for high CPU or memory, a slow resource, machine memory and low disk space.
+- Discord alerts for your staff: crashes, crash loops, restarts, game and panel updates, script updates, player records, moderation (kicks, warnings, bans, possible ban evasion and new player reports), and alert rules for high CPU or memory, a slow resource, machine memory and low disk space.
 - Announcements and restart warnings on players' screens: write a message in the panel and it shows at the top of every player's screen, and before each scheduled or one-off restart players get a countdown (10, 5 and 1 minutes by default). LatchAdmin keeps a small `latchadmin` resource in the server for this. It works on Arcane MP, Kingdoms Connected and Mafia 2 Online.
 - Resource performance: the script time, memory and slow ticks of every resource, from the server's own resource monitor.
 - A public status message for your players: which servers are online, how many are playing and how to connect, kept up to date in one Discord message.
@@ -40,10 +48,10 @@
 - Diagnostics (**Panel → Diagnostics**, for users who can change panel settings): the panel's version, system, uptime and free disk space; when each background task (scheduler, statistics, version check, Latch report, script updates, status boards) last ran and its last error; and for each server you can see, whether its port in `server.json` matches the panel, another server uses the same port, the game port answers while it runs, the port is free (UDP and TCP) while it's stopped, the MafiaHub server token is set, the in-game notices bridge is connected and the resource monitor works. It also gives copy-ready firewall commands for each server's port and a **Copy for support** button for a plain-text summary without folder paths, user names, tokens or other secrets. The checks run when you open the page or press **Run again**, only on this machine.
 
 **Languages**
-- The panel speaks English, German, Spanish, French, Italian, Portuguese, Russian and Turkish. Discord messages and in-game restart warnings come in English or Turkish.
+- The panel speaks English, German, Spanish, French, Italian, Portuguese, Russian and Turkish. In-game texts come in the same eight languages, set per server; Discord messages come in English or Turkish.
 
 **People**
-- Users with 16 permissions in 6 groups (txAdmin style), access to all servers or chosen ones, generated passwords and two-factor sign-in.
+- Users with 24 permissions in 8 groups (txAdmin style), access to all servers or chosen ones, generated passwords and two-factor sign-in.
 
 ## Supported games
 
@@ -154,6 +162,8 @@ The first account has all permissions. Under **Users** you can add people with e
 | Configuration | see configuration, edit configuration |
 | Updates | game updates, Latch scripts |
 | Panel | manage users, panel settings, update the panel, Latch account, activity log |
+| Players | see players, whitelist and queue priority, kick and warn (and write notes), ban, player reports |
+| In-game menu | tools for yourself, actions on players, weather and time |
 
 Each user also gets access to all servers or only chosen ones; other servers don't appear for them at all. Nobody can give a permission or a server they don't have themselves.
 
@@ -163,7 +173,7 @@ Game servers run as the same system account as the panel, so *manage resources*,
 
 Both kinds of message use a Discord webhook (Discord: Server settings → Integrations → Webhooks → New webhook → Copy webhook URL) and can be in English or Turkish. Webhook URLs are stored encrypted.
 
-**Staff alerts.** Under **Notifications → Staff alerts**, pick the events and the servers a channel hears about. Messages carry the event, the server's name and details like versions or player counts, never config, keys or console output. Set **Settings → Public address** to get an "Open in panel" button on each message.
+**Staff alerts.** Under **Notifications → Staff alerts**, pick the events and the servers a channel hears about. Messages carry the event, the server's name and details like versions or player counts, never config, keys or console output. The **Moderation** events also carry player names, who did it, the reason, a ban's length, and for a new report its text and the names of players nearby, so pick them only for a channel your staff reads. No message holds an account, Steam, Discord or hardware ID. A banned player who keeps trying with another account posts at most once per account in 10 minutes. Set **Settings → Public address** to get an "Open in panel" button on each message.
 
 **Alert rules.** Also under **Notifications**, five preset rules post to the webhooks that tick **Alert rules**: a server's CPU above a share of one core, a server's memory above some GB, any resource's script time per tick above some ms (the message names the resource; needs the game's `resmon`), the machine's memory above a percentage, and free space below some GB on the panel's drive or a server's drive (the message names the drive, such as `C:` or `/`, or says "a network drive", never a folder). Each rule has an on/off switch, a limit, how many minutes the value must stay past it, how often it may post at most (default every 30 minutes) and, except machine memory, the servers it covers. A rule sends one alert when it trips and one "back to normal" message once the value has stayed back for a minute; a trip inside the quiet time sends nothing, and neither does its recovery. Resources of one server that trip at the same time share one message that names the slowest three. Machine memory and disk space alerts go only to webhooks that cover every server. Rules are checked with the statistics the panel already collects (CPU and memory every 15 seconds, averaged over the last minute for CPU, resources once a minute), and their state is kept in memory, so a panel restart starts them over. The card also lists the crash-loop limit, which is set per server. Only users with access to every server can change the rules.
 

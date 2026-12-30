@@ -2,12 +2,12 @@
 
 LatchAdmin keeps a small resource called `latchadmin` in every server it runs. Besides notices, the whitelist and the in-game admin menu, it has an API for your own resources:
 
-- **Server events.** Something happened (an admin turned on godmode, a player was banned, the weather changed): react to it in your script.
+- **Server events.** Something happened (an admin turned on godmode, a player was banned or sent a report, the weather changed): react to it in your script.
 - **Client events.** The affected player's own client hears about their godmode, noclip, invisibility, freeze and warnings, so a client script can show an effect.
 - **Exports.** Ask who is an admin and what they may do, switch godmode or freeze a player, teleport, change the weather, kick, warn, ban, announce and edit the whitelist from your script.
 - **Guards.** Refuse an action before it happens: no noclip inside your event arena, no weather changes during a race.
 
-The resource is installed and updated by LatchAdmin (version 2.1.0 and later have this API). Don't edit it; refer to it from your own resources.
+The resource is installed and updated by LatchAdmin (version 2.1.0 and later have this API; what came later says so). Don't edit it; refer to it from your own resources.
 
 - [Quick start](#quick-start)
 - [Server events](#server-events)
@@ -107,7 +107,7 @@ Payloads are frozen objects; copy what you want to keep.
 | `latchadmin:kick` | `reason` | The player was kicked. | menu, script, panel |
 | `latchadmin:warn` | `reason`, `warnId` | The player was warned. They see a card they must acknowledge. | menu, script, panel |
 | `latchadmin:warnAcknowledged` | `warnId` | The player pressed the button on a warning card. | game |
-| `latchadmin:ban` | `reason`, `hours`, `until`, `banId` | The player was banned. `hours` is 0 for a permanent ban; `until` is an ISO time, `''` when permanent. | menu, script, panel (only when the player was online) |
+| `latchadmin:ban` | `reason`, `hours`, `until`, `banId`, `automatic` | The player was banned. `hours` is 0 for a permanent ban; `until` is an ISO time, `''` when permanent. `automatic` is `true` when the server's rule for repeated warnings banned them (2.3.0): the event follows the `warn` of the last warning. | menu, script, panel (only when the player was online) |
 | `latchadmin:unban` | `banId` (and the player fields when known) | A ban was lifted. | menu, script |
 | `latchadmin:weather` | `weather`, `label` | The weather changed. `weather` is the game's id (`'Rainy'`), `label` its name (`'Rain'`). | menu, script |
 | `latchadmin:time` | `hour`, `minute` | The time of day was set. | menu, script |
@@ -117,11 +117,16 @@ Payloads are frozen objects; copy what you want to keep.
 | `latchadmin:menuOpened` | | An admin opened the admin menu (`player` and `by` are the admin). | menu |
 | `latchadmin:menuClosed` | | They closed it. | menu |
 | `latchadmin:adminJoined` | `user`, `perms` | A player whose game account is linked to a LatchAdmin user with in-game rights on this server connected. `perms` lists those rights. | game |
-| `latchadmin:rejected` | `why`, `discordName`, `banId`, `matchedBy` | A connecting player was turned away. `why` is `'whitelist'`, `'adminsOnly'` (only admins may join right now, resource 2.2.0), `'ban'` or `'starting'` (LatchAdmin hadn't answered yet). For a ban, `matchedBy` says which identifier matched (`'accountId'`, `'steamId'`, `'discordId'`, `'hardwareId'`). `player` is `null`: they never got in. | game |
+| `latchadmin:rejected` | `why`, `discordName`, `banId`, `matchedBy` | A connecting player was turned away. `why` is `'whitelist'`, `'adminsOnly'` (only admins may join right now, resource 2.2.0), `'ban'`, `'starting'` (LatchAdmin hadn't answered yet) or `'queueFull'` (the server and its queue are full, 2.3.0). For a ban, `matchedBy` says which identifier matched (`'accountId'`, `'steamId'`, `'discordId'`, `'hardwareId'`). `player` is `null`: they never got in. | game |
 | `latchadmin:whitelistAdded` | | An account was put on the whitelist. | menu, script |
 | `latchadmin:whitelistRemoved` | | An account was taken off it. | menu, script |
 | `latchadmin:requestApproved` | | A whitelist request was approved. | menu |
 | `latchadmin:linked` | `user` | A player linked their game account to the LatchAdmin user `user` with `/latchadmin link CODE`. | game |
+| `latchadmin:reported` | `reportId`, `text` | The player sent a report with the server's report command (2.3.0). | game |
+| `latchadmin:reportClaimed` | `reportId` | An admin took on the player's report (2.3.0). | menu, panel (only when the player was online) |
+| `latchadmin:reportClosed` | `reportId` | An admin closed the player's report (2.3.0). What staff wrote about how it ended isn't included. | menu, panel (as above) |
+| `latchadmin:queued` | `position`, `total`, `priority` | A connecting player has to wait in line (2.3.0). Raised once, not when someone finds a free slot at once. `priority` is `true` for linked admins and the priority list. `player` is `null`: they aren't in yet. | game |
+| `latchadmin:queueAdmitted` | `waitedSeconds` | A player who waited was let through (2.3.0). `player` is `null`; `playerConnected` follows when they're in. | game |
 | `latchadmin:action` | `action` + the fields of that event | Every one of the above. | all |
 
 `position` is `{ x, y, z }`.
@@ -168,7 +173,7 @@ Actions take an optional `by` as their last argument: your label in LatchAdmin's
 
 | Export | Returns |
 | --- | --- |
-| `version()` | The resource's version, such as `'2.2.0'`. |
+| `version()` | The resource's version, such as `'2.3.0'`. |
 | `isAdmin(player)` | `true` when the player's game account is linked to a LatchAdmin user with at least one in-game power on this server (`ingame.self`, `ingame.players` or `ingame.world`). Users who can only moderate or announce don't count. |
 | `isNoclip(player)` | `true` while the player is in noclip. Movement checks of an anti-cheat can skip them. |
 | `isGodmode(player)` | `true` while the player takes no damage through this resource. |
@@ -183,6 +188,8 @@ Actions take an optional `by` as their last argument: your label in LatchAdmin's
 | `weathers()` | The weathers `setWeather` takes: `[{ id, label }]`. |
 | `seasons()` | `[{ id, label }]`, 0 to 3. |
 | `guardable()` | The action names a guard can be added for. |
+| `queue()` | The connection queue (2.3.0): `{ on, slots, reserved, waiting }`. `on` is `true` when players wait in line once the server is full; `slots` is 0 when LatchAdmin doesn't know how many the server has; `waiting` is how many wait now. |
+| `queuePosition(accountId)` | A waiting player's place in line, 1 for the next one; 0 when they aren't waiting (2.3.0). |
 
 Admin queries answer `false` or `null` before LatchAdmin's first answer after a start, and after LatchAdmin turned the resource off.
 
@@ -213,7 +220,7 @@ These go to LatchAdmin, which checks them again, logs them in the player log and
 | Export | Returns | Notes |
 | --- | --- | --- |
 | `kick(player, reason, by?)` | `{ ok }` | The player must be online. |
-| `warn(player, reason, by?)` | `{ ok }` | An online player or an account id. An offline player sees the warning when they next join. |
+| `warn(player, reason, by?)` | `{ ok, banned, until }` | An online player or an account id. An offline player sees the warning when they next join. `banned` is `true` when the server's rule for repeated warnings banned them with this one, `until` when that ends (`''` for good; both 2.3.0). |
 | `ban(player, { reason, hours, by? })` | `{ ok }` | An online player or an account id. `hours` is required: 0 for a permanent ban, or 1 to 8760. The ban covers the account only; ban other identifiers from the panel or the menu. |
 | `unban(banId, by?)` | `{ ok }` | The id from the `ban` event (`banId`). |
 | `announce(title, text, by?)` | `{ ok }` | Shown at the top of every player's screen. A title, a text or both. |
@@ -226,6 +233,21 @@ Events.on('myAnticheat:detected', async (player, what) => {
   if (!r.ok) console.log(`Ban refused: ${r.error}`)
 })
 ```
+
+### Reports, the queue and notes
+
+Players' reports, the queue's priority list and staff notes belong to LatchAdmin's users: there are no exports to send, claim or close a report, to change the priority list, or to read or write notes. Use the events to pass a report on:
+
+```js
+Events.on('latchadmin:reported', (e) => {
+  // e.text is what the player typed: escape it like any other player's text
+  console.log(`Report ${e.reportId} from ${e.name}: ${e.text}`)
+})
+```
+
+The report command (`/report` unless the owner picked another word) is only taken while reports are on. While they're off, your own resource can use it.
+
+A resource that handles `playerConnecting` itself works next to the queue: the game waits for every handler, and a player your handler rejects leaves the line.
 
 ## Guards
 
@@ -259,8 +281,9 @@ A LatchAdmin user's in-game rights on a server, as `hasPermission`, `adminOf` an
 | --- | --- |
 | `players.view` | See players, their history and the player log in the menu. |
 | `players.whitelist` | Edit the whitelist and its requests. |
-| `players.kick` | Kick and warn. |
+| `players.kick` | Kick, warn and write staff notes. |
 | `players.ban` | Ban and lift bans. |
+| `players.reports` | See and handle players' reports, and get a notice in game when one comes in (2.3.0). |
 | `ingame.self` | Noclip, godmode, invisibility, heal and revive themselves, teleport to their waypoint. |
 | `ingame.players` | Everything in `ingame.self`, and go to, bring, freeze, heal and revive other players. |
 | `ingame.world` | Weather, time and season. |
@@ -275,13 +298,14 @@ Rights are set per user in the LatchAdmin panel (**Users**). A user gets them in
 | `menu` | An admin in the in-game menu. | The admin, with their LatchAdmin `user`. | |
 | `panel` | A LatchAdmin user in the web panel, or LatchAdmin itself (restart warnings, rights taken away). | `null` | `user` when known. |
 | `script` | A resource through the exports. | `null` | `script`: its label. |
-| `game` | The player or the game: connecting, being turned away, acknowledging a warning, linking. | `null` | |
+| `game` | The player or the game: connecting, waiting in line, being turned away, sending a report, acknowledging a warning, linking. | `null` | |
 
 The resource only hears about what reaches the game, so from the panel it raises events for:
 
 - kicks of an online player (`kick`),
 - warnings to an online player (`warn`; a warning given while they were away isn't raised again when they join),
 - bans of an online player (`ban`, when the kick that carries it arrives),
+- reports claimed or closed while the player who sent them is online (`reportClaimed`, `reportClosed`),
 - announcements and restart warnings (`announce`, `restartWarning`),
 - rights taken away (`noclip`, `godmode`, `invisible` with `on: false`).
 
@@ -300,6 +324,7 @@ Everything a script passes in is checked like a request from the menu.
 | `title`, `text` | Up to 80 and 400 characters reach players; longer is cut. |
 | `hours` | Whole number, 0 to 8760. |
 | `x`, `y`, `z` | Numbers; up to 100,000,000 for `x` and `y`, 10,000,000 for `z` (game units). |
+| Report text | 5 to 300 characters; longer is cut. Each player can send 3 in 10 minutes. |
 | Account id | 32 characters, 0-9 and a-f. |
 | `by` label | 1 to 40 letters, digits, spaces, `_ . : -`; no space at either end. |
 | Guards | 64 at most; 1 second each. |
@@ -319,7 +344,7 @@ Actions are refused while LatchAdmin isn't running the resource: the server wasn
 Arcane MP has the full API. LatchAdmin also runs Kingdoms Connected and Mafia 2 Online servers, whose scripting APIs differ; there the resource looks for each feature and only offers what it finds.
 
 - Check `typeof Imports !== 'undefined'` (or `Exports`) before using the exports, and `la.caps()` before an action. An action the game doesn't support answers `{ ok: false, error: "This game doesn't support that." }`.
-- Events only fire for what happens: on a game without the admin menu (`caps().menu` false) there are no menu events, and without the connecting check (`caps().connecting`, Arcane MP only) no `rejected`.
+- Events only fire for what happens: on a game without the admin menu (`caps().menu` false) there are no menu events, and without the connecting check (`caps().connecting`, Arcane MP only) no `rejected`, no queue and no queue events. Reports need the game's `chatCommand` event and players with an account id.
 - A game without `Events.emit` gets no server events at all; Mafia 2 Online has no `Events`.
 - Noclip and the waypoint teleport need Arcane MP's client API. Client events need a client with `Events.emit`.
 
