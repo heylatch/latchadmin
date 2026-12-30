@@ -16,6 +16,10 @@ export const unreachable = (err) => Boolean(err) && (!(err instanceof ApiError) 
 let onUnauthorized = () => {}
 export const setUnauthorizedHandler = (fn) => (onUnauthorized = fn)
 
+// A refused request (403) usually means the user's permissions changed since the page loaded them.
+let onForbidden = () => {}
+export const setForbiddenHandler = (fn) => (onForbidden = fn)
+
 async function request(method, path, body, { raw = false } = {}) {
   const headers = { "X-LatchAdmin": "1" }
   let payload
@@ -33,6 +37,7 @@ async function request(method, path, body, { raw = false } = {}) {
   if (!res.ok) {
     const err = new ApiError(res.status, json?.error?.code ?? "failed", json?.error?.message ?? `Request failed (${res.status})`)
     if (res.status === 401 && err.code === "unauthorized") onUnauthorized()
+    if (res.status === 403) onForbidden()
     throw err
   }
   return json

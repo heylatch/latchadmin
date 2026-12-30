@@ -1,7 +1,8 @@
-import { useState } from "react"
+import { useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
-import { ChevronDownIcon, CopyIcon, GavelIcon, HandIcon, LogOutIcon, PlusIcon, ShieldCheckIcon, ShieldMinusIcon, Trash2Icon, TriangleAlertIcon } from "lucide-react"
+import { ChevronDownIcon, CopyIcon, GavelIcon, HandIcon, InfoIcon, LogOutIcon, PlusIcon, ShieldCheckIcon, ShieldMinusIcon, Trash2Icon, TriangleAlertIcon } from "lucide-react"
+import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -92,6 +93,19 @@ export function Covers({ ban }) {
   )
 }
 
+// AutoBadge marks a ban the server's warning rule made, so it doesn't read as the admin's own decision.
+export function AutoBadge() {
+  const { t } = useTranslation()
+  return (
+    <Badge variant="outline" className="font-normal" title={t("players.bans.autoHelp")}>
+      {t("players.bans.auto")}
+    </Badge>
+  )
+}
+
+// bannedBy says who banned and when. An automatic ban names the admin whose warning set it off.
+export const bannedBy = (t, ban) => t(ban.auto ? "players.bans.autoBy" : "players.detail.byAt", { by: ban.by || "?", when: formatDateTime(ban.at) })
+
 export function banEnd(t, ban) {
   if (isZeroTime(ban.until)) return t("players.bans.permanent")
   return t("players.bans.untilDate", { when: formatDateTime(ban.until) })
@@ -161,6 +175,11 @@ export function ActionDialog({ server, kind, player, presets, onClose, onDone })
   const [length, setLength] = useState(() => lengthOf(24))
   const [pending, setPending] = useState(false)
   const [error, setError] = useState(null)
+  // Where typing starts: the reason, or the account ID when banning someone who isn't in a list. Left to itself the
+  // dialog would start on its first button, a preset.
+  const first = useRef(null)
+  // The server's automatic ban rule, said before a warning is sent: this one may be the warning that bans.
+  const rule = kind === "warn" && server.autoBan?.warnings > 0 ? server.autoBan : null
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }))
   const accountId = free ? form.accountId.trim().toLowerCase() : player.accountId
   const name = free ? form.name.trim() : player.name
@@ -209,7 +228,12 @@ export function ActionDialog({ server, kind, player, presets, onClose, onDone })
 
   return (
     <Dialog open onOpenChange={(o) => !o && !pending && onClose()}>
-      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
+      <DialogContent
+        className="max-h-[90dvh] overflow-y-auto sm:max-w-lg"
+        onOpenAutoFocus={(e) => {
+          e.preventDefault()
+          first.current?.focus()
+        }}>
         <form onSubmit={submit} className="grid gap-5">
           <DialogHeader>
             <DialogTitle>{free ? t("players.dlg.banNew") : t(`players.dlg.${kind}Title`, { name: shown })}</DialogTitle>
@@ -220,7 +244,7 @@ export function ActionDialog({ server, kind, player, presets, onClose, onDone })
               <div className="grid gap-4 sm:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
                 <Field>
                   <FieldLabel htmlFor="pa-acc">{t("players.accountId")}</FieldLabel>
-                  <Input id="pa-acc" value={form.accountId} onChange={(e) => set("accountId", e.target.value)} className="font-mono" spellCheck={false} autoComplete="off" maxLength={32} required autoFocus aria-invalid={form.accountId !== "" && !ACCOUNT_RE.test(form.accountId.trim())} />
+                  <Input id="pa-acc" ref={first} value={form.accountId} onChange={(e) => set("accountId", e.target.value)} className="font-mono" spellCheck={false} autoComplete="off" maxLength={32} required aria-invalid={form.accountId !== "" && !ACCOUNT_RE.test(form.accountId.trim())} />
                 </Field>
                 <Field>
                   <FieldLabel htmlFor="pa-name">{t("players.name")}</FieldLabel>
@@ -244,9 +268,15 @@ export function ActionDialog({ server, kind, player, presets, onClose, onDone })
             )}
             <Field>
               <FieldLabel htmlFor="pa-reason">{t("players.dlg.reason")}</FieldLabel>
-              <Textarea id="pa-reason" value={form.reason} onChange={(e) => set("reason", e.target.value)} maxLength={MAX_REASON} rows={2} required autoFocus={!free} placeholder={t(`players.dlg.${kind}Placeholder`)} />
+              <Textarea id="pa-reason" ref={free ? undefined : first} value={form.reason} onChange={(e) => set("reason", e.target.value)} maxLength={MAX_REASON} rows={2} required placeholder={t(`players.dlg.${kind}Placeholder`)} />
               <FieldDescription>{t(`players.dlg.${kind}ReasonHelp`)}</FieldDescription>
             </Field>
+            {rule && (
+              <Alert>
+                <InfoIcon aria-hidden="true" />
+                <AlertDescription>{rule.days > 0 ? t("players.dlg.autoBanWithin", { warnings: rule.warnings, count: rule.days }) : t("players.dlg.autoBanEver", { warnings: rule.warnings })}</AlertDescription>
+              </Alert>
+            )}
             {kind === "ban" && <LengthField id="pa-dur" label={t("players.dlg.duration")} value={length} onChange={setLength} showUntil />}
             {kind === "ban" && known.length > 0 && (
               <Field>
@@ -409,6 +439,17 @@ export function matchedBy(entry) {
 
 const ID_LABEL = { steamId: "players.ids.steam", discordId: "players.ids.discord", hardwareId: "players.ids.hardware" }
 
+// The panel writes a ban's log detail as "<hours>h: <reason>", or "permanent: <reason>", with ", automatic" after the
+// length when the server's warning rule made the ban. banDetail reads that; null for anything else (another action,
+// or an entry in a shape this page doesn't know).
+const BAN_DETAIL = /^(?:(\d+)h|permanent)(, automatic)?: ([\s\S]*)$/
+
+export function banDetail(entry) {
+  if (entry.action !== "ban" || typeof entry.detail !== "string") return null
+  const m = BAN_DETAIL.exec(entry.detail)
+  return m && { hours: Number(m[1] ?? 0), auto: Boolean(m[2]), reason: m[3] }
+}
+
 // LogAction renders what a log entry did; an attempt by a banned player to get in with another account stands out.
 export function LogAction({ entry }) {
   const { t } = useTranslation()
@@ -426,15 +467,25 @@ export function LogAction({ entry }) {
     )
   }
   if (entry.action === "rejected" && REJECT_WHY.includes(entry.detail)) return <span>{t(`players.log.rejected.${entry.detail}`)}</span>
+  if (banDetail(entry)?.auto)
+    return (
+      <span className="inline-flex flex-wrap items-center gap-1.5">
+        {t("players.log.actions.ban")}
+        <AutoBadge />
+      </span>
+    )
   return <span>{t(`players.log.actions.${key}`, { defaultValue: entry.action })}</span>
 }
 
 const REJECT_WHY = ["whitelist", "adminsOnly", "ban", "starting"]
 
 // shownDetail is the detail worth a column of its own: not what LogAction already says, and not a report's bare id.
-export function shownDetail(entry) {
+// A ban's length is written out ("7 days: Cheating"); a detail it can't read is shown as it is.
+export function shownDetail(t, entry) {
   if (entry.action === "report" || entry.action.startsWith("report.")) return ""
   if (entry.action === "ban.evade" || (entry.action === "rejected" && REJECT_WHY.includes(entry.detail))) return ""
+  const ban = banDetail(entry)
+  if (ban) return t("players.log.banDetail", { length: lengthText(t, ban.hours), reason: ban.reason })
   return logDetail(entry.detail)
 }
 
@@ -462,13 +513,13 @@ function Stat({ label, children }) {
   )
 }
 
-// Notes are what staff wrote down about a player; players never see them.
-function Notes({ server, accountId, notes, onChanged }) {
+// Notes are what staff wrote down about a player; players never see them. The note being written (draft: null while
+// there is none) is kept by the sheet, which asks before closing would lose it.
+function Notes({ server, accountId, notes, draft, setDraft, draftRef, onChanged }) {
   const { t } = useTranslation()
   const can = useCan()
   const { user } = useSession()
-  const [writing, setWriting] = useState(false)
-  const [text, setText] = useState("")
+  const writing = draft !== null
   const [pending, setPending] = useState(false)
   const [error, setError] = useState(null)
   const [removing, setRemoving] = useState(null)
@@ -476,8 +527,7 @@ function Notes({ server, accountId, notes, onChanged }) {
   const canRemove = (n) => can("players.ban") || (canWrite && n.by === user.username)
 
   function stop() {
-    setWriting(false)
-    setText("")
+    setDraft(null)
     setError(null)
   }
 
@@ -486,7 +536,7 @@ function Notes({ server, accountId, notes, onChanged }) {
     setPending(true)
     setError(null)
     try {
-      await api.addNote(server.id, accountId, text.trim())
+      await api.addNote(server.id, accountId, draft.trim())
       toast.success(t("players.notes.saved"))
       stop()
       onChanged()
@@ -502,7 +552,7 @@ function Notes({ server, accountId, notes, onChanged }) {
       <div className="flex min-h-7 items-center justify-between gap-3">
         <h3 className="text-sm font-medium">{t("players.notes.title", { n: notes.length })}</h3>
         {canWrite && !writing && (
-          <Button size="xs" variant="outline" onClick={() => setWriting(true)}>
+          <Button size="xs" variant="outline" onClick={() => setDraft("")}>
             <PlusIcon aria-hidden="true" />
             {t("players.notes.add")}
           </Button>
@@ -510,7 +560,7 @@ function Notes({ server, accountId, notes, onChanged }) {
       </div>
       {writing && (
         <form onSubmit={save} className="space-y-2">
-          <Textarea value={text} onChange={(e) => setText(e.target.value)} maxLength={MAX_PLAYER_NOTE} rows={3} autoFocus aria-label={t("players.notes.label")} aria-describedby="note-help" />
+          <Textarea ref={draftRef} value={draft} onChange={(e) => setDraft(e.target.value)} maxLength={MAX_PLAYER_NOTE} rows={3} autoFocus aria-label={t("players.notes.label")} aria-describedby="note-help" />
           <ErrorNote error={error} />
           <div className="flex items-center justify-end gap-2">
             <p id="note-help" className="mr-auto text-xs text-muted-foreground">
@@ -519,7 +569,7 @@ function Notes({ server, accountId, notes, onChanged }) {
             <Button type="button" size="sm" variant="ghost" onClick={stop} disabled={pending}>
               {t("common.cancel")}
             </Button>
-            <Button type="submit" size="sm" disabled={pending || !text.trim()}>
+            <Button type="submit" size="sm" disabled={pending || !draft.trim()}>
               {pending && <Spinner />}
               {t("common.save")}
             </Button>
@@ -554,6 +604,7 @@ function Notes({ server, accountId, notes, onChanged }) {
         destructive
         onConfirm={async () => {
           await api.removeNote(server.id, accountId, removing.id)
+          toast.success(t("players.notes.removed"))
           onChanged()
         }}
       />
@@ -573,11 +624,24 @@ export function PlayerSheet({ server, player, caps, onClose, onAction, onChanged
   )
   const [unlisting, setUnlisting] = useState(false)
   const [lifting, setLifting] = useState(null)
+  // The note being written, and what the user did that would lose it: "note" (Escape, which gives up the note only)
+  // or "sheet" (the close button or a click outside, which close the sheet as well). Both ask first.
+  const [draft, setDraft] = useState(null)
+  const [leaving, setLeaving] = useState(null)
+  const draftRef = useRef(null)
+  const unsaved = Boolean(draft?.trim())
   const reload = () => (query.reload(), onChanged?.())
 
   return (
-    <Sheet open onOpenChange={(o) => !o && onClose()}>
-      <SheetContent className="w-full gap-0 overflow-y-auto sm:max-w-lg">
+    <Sheet open onOpenChange={(o) => !o && (unsaved ? setLeaving("sheet") : onClose())}>
+      {/* Full width on a phone; the sheet's own w-3/4 is written for its side, so plain w-full loses to it. */}
+      <SheetContent
+        className="gap-0 overflow-y-auto data-[side=right]:w-full"
+        onEscapeKeyDown={(e) => {
+          if (!unsaved) return
+          e.preventDefault()
+          setLeaving("note")
+        }}>
         <SheetHeader className="border-b">
           <SheetTitle className="pr-8 break-words">{query.data?.seen?.name || player.name || shortId(player.accountId)}</SheetTitle>
           <SheetDescription asChild>
@@ -645,7 +709,7 @@ export function PlayerSheet({ server, player, caps, onClose, onAction, onChanged
                   ) : (
                     <p className="text-sm text-muted-foreground">{t("players.detail.neverSeen")}</p>
                   )}
-                  <Notes server={server} accountId={player.accountId} notes={d.notes ?? []} onChanged={reload} />
+                  <Notes server={server} accountId={player.accountId} notes={d.notes ?? []} draft={draft} setDraft={setDraft} draftRef={draftRef} onChanged={reload} />
                   <section className="space-y-2">
                     <h3 className="text-sm font-medium">{t("players.detail.ids")}</h3>
                     <dl className="divide-y rounded-lg border text-sm">
@@ -709,8 +773,11 @@ export function PlayerSheet({ server, player, caps, onClose, onAction, onChanged
                                 </Badge>
                               )}
                             </div>
-                            <p className="text-xs text-muted-foreground">
-                              {t("players.detail.byAt", { by: b.by, when: formatDateTime(b.at) })} · {pastLine(t, b)}
+                            <p className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-muted-foreground">
+                              {b.auto && <AutoBadge />}
+                              <span>
+                                {bannedBy(t, b)} · {pastLine(t, b)}
+                              </span>
                             </p>
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <Covers ban={b} />
@@ -739,7 +806,11 @@ export function PlayerSheet({ server, player, caps, onClose, onAction, onChanged
                             <Actor entry={e} />
                             <LogAction entry={e} />
                             {e.target && e.target !== e.actor && <span className="text-muted-foreground">· {e.target}</span>}
-                            {shownDetail(e) && <span className="w-full truncate text-xs text-muted-foreground">{shownDetail(e)}</span>}
+                            {shownDetail(t, e) && (
+                              <span className="w-full truncate text-xs text-muted-foreground" title={shownDetail(t, e)}>
+                                {shownDetail(t, e)}
+                              </span>
+                            )}
                           </li>
                         ))}
                       </ul>
@@ -765,6 +836,25 @@ export function PlayerSheet({ server, player, caps, onClose, onAction, onChanged
           }}
         />
         <LiftDialog server={server} ban={lifting} onClose={() => setLifting(null)} onDone={reload} />
+        <ConfirmDialog
+          open={Boolean(leaving)}
+          onOpenChange={(o) => !o && setLeaving(null)}
+          title={t("players.notes.discardTitle")}
+          description={t("players.notes.discardText")}
+          confirmLabel={t("players.notes.discard")}
+          cancelLabel={t("players.notes.keep")}
+          destructive
+          onConfirm={() => {
+            setDraft(null)
+            if (leaving === "sheet") onClose()
+          }}
+          // "Keep writing" goes back into the note, wherever the focus was when the question came up.
+          onCloseAutoFocus={(e) => {
+            if (!draftRef.current) return
+            e.preventDefault()
+            draftRef.current.focus()
+          }}
+        />
       </SheetContent>
     </Sheet>
   )

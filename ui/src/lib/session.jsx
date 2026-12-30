@@ -1,5 +1,5 @@
-import { createContext, useCallback, useContext, useEffect, useState } from "react"
-import { api, setUnauthorizedHandler } from "@/lib/api"
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react"
+import { api, setForbiddenHandler, setUnauthorizedHandler } from "@/lib/api"
 
 const SessionContext = createContext(null)
 
@@ -15,9 +15,18 @@ export function SessionProvider({ children }) {
     }
   }, [])
 
+  // The session is loaded once, so permissions someone took away would keep their buttons. When the panel refuses a
+  // request, the session is read again and the buttons follow. Not more than once in a few seconds: a page that
+  // keeps asking for something it may not have would otherwise reload it every time.
+  const reloadedAt = useRef(0)
   useEffect(() => {
     refresh()
     setUnauthorizedHandler(() => setState((p) => ({ ...p, user: null })))
+    setForbiddenHandler(() => {
+      if (Date.now() - reloadedAt.current < 5000) return
+      reloadedAt.current = Date.now()
+      refresh()
+    })
   }, [refresh])
 
   return <SessionContext.Provider value={{ ...state, refresh, setUser: (user) => setState((p) => ({ ...p, user, setup: false })) }}>{children}</SessionContext.Provider>

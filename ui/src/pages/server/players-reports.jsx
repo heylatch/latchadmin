@@ -17,6 +17,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { EmptyState, ErrorNote, Query } from "@/components/common"
 import { shortId } from "@/components/player-ui"
 import { useApi } from "@/hooks/use-api"
+import { useSeeded } from "@/hooks/use-seeded"
 import { api } from "@/lib/api"
 import { formatDateTime, formatRelative } from "@/lib/format"
 import { useCan, useSession } from "@/lib/session"
@@ -27,12 +28,14 @@ const MAX_OUTCOME = 200
 const COMMAND_RE = /^[a-z0-9_-]{2,20}$/
 
 // ReportSettings turns reports on or off and names the chat command. The switch applies at once; a changed name has
-// its own Save, and goes along when the switch is turned on.
-function ReportSettings({ server, reload, onChanged }) {
+// its own Save, and goes along when the switch is turned on. It's a server setting, shown next to the reports and on
+// the server's Settings tab (elsewhere says so: the reports themselves aren't on that page).
+export function ReportSettings({ server, reload, onChanged, elsewhere }) {
   const { t } = useTranslation()
   const on = Boolean(server.ingame?.reports?.on)
   const saved = server.reportCommand || "report"
-  const [command, setCommand] = useState(saved)
+  // A name being typed stays when the switch is used or the page loads the server again.
+  const [{ command }, set] = useSeeded({ command: saved })
   const [pending, setPending] = useState(false)
   const name = command.trim().replace(/^\//, "").toLowerCase()
   const nameOk = COMMAND_RE.test(name) && name !== "latchadmin"
@@ -42,9 +45,10 @@ function ReportSettings({ server, reload, onChanged }) {
     try {
       await api.patchServer(server.id, patch)
       toast.success(done)
-      setCommand(patch.reportCommand ?? saved)
+      // The name as the panel stored it (no slash, lower case).
+      if (patch.reportCommand) set("command", patch.reportCommand)
       reload()
-      onChanged()
+      onChanged?.()
     } catch (err) {
       toast.error(err.message)
     } finally {
@@ -56,7 +60,7 @@ function ReportSettings({ server, reload, onChanged }) {
     <Card>
       <CardHeader>
         <CardTitle>{t("players.reports.settings")}</CardTitle>
-        <CardDescription>{t("players.reports.text")}</CardDescription>
+        <CardDescription>{t(elsewhere ? "players.reports.textElsewhere" : "players.reports.text")}</CardDescription>
       </CardHeader>
       <CardContent>
         <FieldGroup>
@@ -79,7 +83,7 @@ function ReportSettings({ server, reload, onChanged }) {
               }}>
               <InputGroup>
                 <InputGroupAddon className="font-mono">/</InputGroupAddon>
-                <InputGroupInput id="rp-cmd" value={command} onChange={(e) => setCommand(e.target.value)} maxLength={21} className="font-mono" spellCheck={false} autoComplete="off" aria-invalid={!nameOk} aria-describedby="rp-cmd-help" />
+                <InputGroupInput id="rp-cmd" value={command} onChange={(e) => set("command", e.target.value)} maxLength={21} className="font-mono" spellCheck={false} autoComplete="off" aria-invalid={!nameOk} aria-describedby="rp-cmd-help" />
               </InputGroup>
               <Button type="submit" variant="outline" disabled={pending || !nameOk || name === saved}>
                 {t("common.save")}

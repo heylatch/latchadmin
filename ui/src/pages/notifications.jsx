@@ -117,9 +117,12 @@ function WebhookDialog({ hook, groups, eventPerms, servers, onClose, onSaved }) 
                     {g.events.map((ev) => {
                       const need = eventPerms[ev]
                       const locked = Boolean(need) && !can(need)
+                      // An event the webhook already sends can be put back after unticking it by mistake: the panel
+                      // accepts it as long as the address and the servers stay the same.
+                      const kept = Boolean(hook?.events.includes(ev))
                       return (
                       <label key={ev} htmlFor={`ev-${ev}`} className="flex items-start gap-2.5">
-                        <Checkbox id={`ev-${ev}`} checked={form.events.includes(ev)} onCheckedChange={(v) => toggle(ev, v === true)} disabled={locked && !form.events.includes(ev)} className="mt-0.5" />
+                        <Checkbox id={`ev-${ev}`} checked={form.events.includes(ev)} onCheckedChange={(v) => toggle(ev, v === true)} disabled={locked && !kept && !form.events.includes(ev)} className="mt-0.5" />
                         <span className="min-w-0">
                           <span className="block text-sm leading-tight">{t(`notify.events.${ev}.label`)}</span>
                           <span className="block text-xs text-muted-foreground">{t(`notify.events.${ev}.help`)}</span>

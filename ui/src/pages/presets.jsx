@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
 import { ArrowDownIcon, ArrowUpIcon, EllipsisIcon, PencilIcon, PlusIcon, Trash2Icon } from "lucide-react"
@@ -94,7 +94,7 @@ function PresetDialog({ preset, onClose, onSave }) {
 }
 
 // PresetsCard edits the ready-made reasons offered when someone warns, kicks or bans a player. The panel keeps them as
-// one list, in the order they're offered, so every change saves the whole list.
+// one list for everyone, in the order they're offered, and a change saves the whole list.
 export function PresetsCard() {
   const { t } = useTranslation()
   const query = useApi(api.presets, [])
@@ -102,15 +102,41 @@ export function PresetsCard() {
   const [removing, setRemoving] = useState(null)
   const list = query.data ?? []
 
-  async function save(next) {
+  // Another admin may have changed the list while this window was in the background.
+  const { reload } = query
+  useEffect(() => {
+    window.addEventListener("focus", reload)
+    return () => window.removeEventListener("focus", reload)
+  }, [reload])
+
+  // change makes one edit to the list as the panel has it right now, not to the copy this page loaded: saving an old
+  // copy would silently undo what someone else did since. edit gets the current list and returns the new one, or null
+  // when the preset it is about is no longer there (the list on screen is brought up to date and the user is told).
+  async function change(edit) {
+    const current = await api.presets()
+    const next = edit(current)
+    if (!next) {
+      query.setData(current)
+      throw new Error(t("presets.gone"))
+    }
     query.setData(await api.savePresets(next))
   }
 
-  async function move(i, by) {
-    const next = [...list]
-    ;[next[i], next[i + by]] = [next[i + by], next[i]]
+  const has = (l, p) => l.some((x) => x.id === p.id)
+  const add = (p) => change((l) => [...l, p])
+  const replace = (old, p) => change((l) => has(l, old) && l.map((x) => (x.id === old.id ? p : x)))
+  const remove = (p) => change((l) => l.filter((x) => x.id !== p.id))
+
+  async function move(p, by) {
     try {
-      await save(next)
+      await change((l) => {
+        const i = l.findIndex((x) => x.id === p.id)
+        if (i < 0) return null
+        const next = [...l]
+        // At the edge of the current list there is nowhere to move to.
+        if (next[i + by]) [next[i], next[i + by]] = [next[i + by], next[i]]
+        return next
+      })
     } catch (err) {
       toast.error(err.message)
     }
@@ -156,11 +182,11 @@ export function PresetsCard() {
                           <PencilIcon aria-hidden="true" />
                           {t("presets.edit")}
                         </DropdownMenuItem>
-                        <DropdownMenuItem disabled={i === 0} onSelect={() => move(i, -1)}>
+                        <DropdownMenuItem disabled={i === 0} onSelect={() => move(p, -1)}>
                           <ArrowUpIcon aria-hidden="true" />
                           {t("presets.up")}
                         </DropdownMenuItem>
-                        <DropdownMenuItem disabled={i === list.length - 1} onSelect={() => move(i, 1)}>
+                        <DropdownMenuItem disabled={i === list.length - 1} onSelect={() => move(p, 1)}>
                           <ArrowDownIcon aria-hidden="true" />
                           {t("presets.down")}
                         </DropdownMenuItem>
@@ -184,7 +210,7 @@ export function PresetsCard() {
         <PresetDialog
           preset={editing.preset}
           onClose={() => setEditing(null)}
-          onSave={(p) => save(editing.preset ? list.map((x) => (x.id === editing.preset.id ? p : x)) : [...list, p])}
+          onSave={(p) => (editing.preset ? replace(editing.preset, p) : add(p))}
         />
       )}
       <ConfirmDialog
@@ -194,7 +220,7 @@ export function PresetsCard() {
         description={t("presets.removeText")}
         confirmLabel={t("presets.remove")}
         destructive
-        onConfirm={() => save(list.filter((x) => x.id !== removing.id))}
+        onConfirm={() => remove(removing)}
       />
     </Card>
   )

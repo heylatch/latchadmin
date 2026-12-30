@@ -150,8 +150,10 @@ export function StateBadge({ state, className }) {
   )
 }
 
-// ConfirmDialog asks before running a destructive or disruptive action. Controlled: open/onOpenChange.
-export function ConfirmDialog({ open, onOpenChange, title, description, confirmLabel, destructive, onConfirm, children }) {
+// ConfirmDialog asks before running a destructive or disruptive action. Controlled: open/onOpenChange. cancelLabel
+// replaces "Cancel" where that word would be unclear. onCloseAutoFocus can send the focus somewhere better than
+// where it was when the dialog opened (prevent the event's default after doing so).
+export function ConfirmDialog({ open, onOpenChange, title, description, confirmLabel, cancelLabel, destructive, onConfirm, onCloseAutoFocus, children }) {
   const { t } = useTranslation()
   const [pending, setPending] = useState(false)
   const [error, setError] = useState(null)
@@ -170,15 +172,16 @@ export function ConfirmDialog({ open, onOpenChange, title, description, confirmL
   }
   return (
     <AlertDialog open={open} onOpenChange={(o) => !pending && (setError(null), onOpenChange(o))}>
-      <AlertDialogContent>
+      <AlertDialogContent onCloseAutoFocus={onCloseAutoFocus}>
         <AlertDialogHeader>
           <AlertDialogTitle>{title}</AlertDialogTitle>
-          {description && <AlertDialogDescription>{description}</AlertDialogDescription>}
+          {/* A description can carry a folder path or a name with no spaces: it wraps instead of running out. */}
+          {description && <AlertDialogDescription className="wrap-anywhere">{description}</AlertDialogDescription>}
         </AlertDialogHeader>
         {children}
         <ErrorNote error={error} />
         <AlertDialogFooter>
-          <AlertDialogCancel disabled={pending}>{t("common.cancel")}</AlertDialogCancel>
+          <AlertDialogCancel disabled={pending}>{cancelLabel ?? t("common.cancel")}</AlertDialogCancel>
           <AlertDialogAction onClick={run} disabled={pending} variant={destructive ? "destructive" : "default"}>
             {pending && <Spinner />}
             {confirmLabel}

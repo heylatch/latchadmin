@@ -13,7 +13,7 @@ import { Spinner } from "@/components/ui/spinner"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { ConfirmDialog, EmptyState, ErrorNote, Query, Section } from "@/components/common"
-import { AccountId, Actor, Covers, LiftDialog, LogAction, banEnd, capable, pastLine, shortId, shownDetail } from "@/components/player-ui"
+import { AccountId, Actor, AutoBadge, Covers, LiftDialog, LogAction, banEnd, bannedBy, capable, pastLine, shortId, shownDetail } from "@/components/player-ui"
 import { useApi } from "@/hooks/use-api"
 import { api } from "@/lib/api"
 import { formatDateTime, formatRelative, formatSeconds } from "@/lib/format"
@@ -391,11 +391,18 @@ export function BansSection({ server, bump, onBan, onOpen }) {
                           <AccountId value={b.accountId} className="text-muted-foreground" />
                         </div>
                       </TableCell>
-                      <TableCell className="max-w-64 text-sm break-words whitespace-normal">{b.reason || "—"}</TableCell>
+                      <TableCell className="max-w-64 text-sm break-words whitespace-normal">
+                        {b.reason || "—"}
+                        {b.auto && (
+                          <div className="mt-1">
+                            <AutoBadge />
+                          </div>
+                        )}
+                      </TableCell>
                       <TableCell className="hidden lg:table-cell">
                         <Covers ban={b} />
                       </TableCell>
-                      <TableCell className="hidden text-muted-foreground md:table-cell">{t("players.detail.byAt", { by: b.by || "?", when: formatDateTime(b.at) })}</TableCell>
+                      <TableCell className="hidden text-muted-foreground md:table-cell">{bannedBy(t, b)}</TableCell>
                       <TableCell className="text-sm whitespace-normal">{show === "active" ? banEnd(t, b) : pastLine(t, b)}</TableCell>
                       {show === "active" && (
                         <TableCell>
@@ -588,8 +595,8 @@ export function LogSection({ server, bump }) {
                           <LogAction entry={e} />
                         </TableCell>
                         <TableCell>{e.target || <span className="text-muted-foreground">—</span>}</TableCell>
-                        <TableCell className="hidden max-w-sm truncate text-muted-foreground lg:table-cell" title={shownDetail(e) || undefined}>
-                          {shownDetail(e)}
+                        <TableCell className="hidden max-w-sm truncate text-muted-foreground lg:table-cell" title={shownDetail(t, e) || undefined}>
+                          {shownDetail(t, e)}
                         </TableCell>
                       </TableRow>
                     ))}

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react"
 import { Link, useSearchParams } from "react-router"
 import { useTranslation } from "react-i18next"
-import { CircleAlertIcon, EllipsisIcon, GavelIcon, HandIcon, InfoIcon, LogOutIcon, PlugZapIcon, PowerOffIcon, ShieldCheckIcon, SquareIcon, UsersIcon } from "lucide-react"
+import { CircleAlertIcon, EllipsisIcon, GavelIcon, HandIcon, InfoIcon, LockIcon, LogOutIcon, PlugZapIcon, PowerOffIcon, ShieldCheckIcon, SquareIcon, UsersIcon } from "lucide-react"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -244,6 +244,9 @@ export default function PlayersTab({ server, reload }) {
   const sections = SECTIONS.filter((s) => can(s.perm))
   const wanted = params.get("view")
   const section = sections.find((s) => viewsOf(s).includes(wanted)) ?? sections[0]
+  // A link to a view this user may not open lands on their first tab: say why, instead of showing another view as
+  // if it were the one asked for.
+  const denied = SECTIONS.find((s) => viewsOf(s).includes(wanted) && !can(s.perm))
   const view = section && (viewsOf(section).includes(wanted) ? wanted : viewsOf(section)[0])
   const players = useApi(() => api.players(server.id), [server.id], { poll: 5000, enabled: can("players.view") })
   const whitelist = useApi(() => api.whitelist(server.id), [server.id], { poll: 5000, enabled: can("players.whitelist") })
@@ -286,6 +289,12 @@ export default function PlayersTab({ server, reload }) {
       <Strip server={server} state={state} menuKey={menuKey} joinMode={joinMode} />
       <StaleNote query={players} />
       <CapsNote server={server} caps={caps} />
+      {denied && (
+        <Alert>
+          <LockIcon aria-hidden="true" />
+          <AlertDescription>{t("players.viewDenied", { view: t(`players.tabs.${wanted}`), permission: t(`perm.items.${denied.perm}.label`), shown: t(`players.tabs.${view}`) })}</AlertDescription>
+        </Alert>
+      )}
       <Tabs value={section.id} onValueChange={(id) => setView(viewsOf(sections.find((s) => s.id === id))[0])}>
         <div ref={bar} className="-mx-1 overflow-x-auto px-1 pb-1.5 [scrollbar-width:none]">
           <TabsList variant="line">

@@ -14,6 +14,7 @@ import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { ConfirmDialog, Query, Section } from "@/components/common"
 import { AccountId, capable, shortId } from "@/components/player-ui"
+import { useSeeded } from "@/hooks/use-seeded"
 import { api } from "@/lib/api"
 import { formatDateTime, formatDuration } from "@/lib/format"
 import { useCan } from "@/lib/session"
@@ -26,26 +27,42 @@ const DEFAULT_LINE = 300
 
 const whole = (v, min, max) => v !== "" && Number.isInteger(Number(v)) && Number(v) >= min && Number(v) <= max
 
-// QueueSettings: the switch applies at once, the two numbers have their own Save (server settings, so only for users
-// who may change those; others see the values).
-function QueueSettings({ server, queue: q, status, blocked, onSaved }) {
+// QueueSettings: the switch applies at once, the two numbers have their own Save. Changing either takes two
+// permissions, as the panel checks: the server's settings, and who can join (the queue decides who gets in first).
+// Others see the values and which permission they lack. waiting is how many players are in line right now.
+function QueueSettings({ server, queue: q, status, blocked, waiting, onSaved }) {
   const { t } = useTranslation()
   const can = useCan()
-  const editable = can("server.settings")
+  const missing = ["server.settings", "players.whitelist"].filter((p) => !can(p))
+  const editable = !missing.length
   const line = q.max || DEFAULT_LINE
-  const [form, setForm] = useState({ reserved: String(q.reserved ?? 0), max: String(line) })
+  const saved = { reserved: String(q.reserved ?? 0), max: String(line) }
+  const [form, set, dirty] = useSeeded(saved)
   const [pending, setPending] = useState(false)
+  const [confirmOff, setConfirmOff] = useState(false)
+  // What the panel had to say about the last save: reserved slots it couldn't check because it doesn't know the
+  // server's slots yet. Nothing left to say once it knows them.
+  const [notice, setNotice] = useState(null)
+  const shownNotice = notice && !(notice.code === "reservedUnchecked" && q.slots > 0) ? notice.message : null
   const reservedOk = whole(form.reserved, 0, MAX_RESERVED)
   const tooMany = reservedOk && q.slots > 0 && Number(form.reserved) >= q.slots
   const maxOk = whole(form.max, 1, MAX_LINE)
-  const dirty = form.reserved !== String(q.reserved ?? 0) || form.max !== String(line)
+  // The example uses this server's numbers once they're known, and the usual 64 and 4 until then.
+  const real = q.slots > 0 && reservedOk && !tooMany && Number(form.reserved) > 0
+  const example = real ? { slots: q.slots, reserved: Number(form.reserved) } : { slots: 64, reserved: 4 }
+
+  // Only what changed is sent; the panel keeps the rest, so nothing someone else saved meanwhile is put back.
+  async function send(patch, done) {
+    const res = await api.patchServer(server.id, { queue: patch })
+    toast.success(done)
+    setNotice(res?.notice ?? null)
+    onSaved()
+  }
 
   async function save(patch, done) {
     setPending(true)
     try {
-      await api.patchServer(server.id, { queue: { on: q.on, reserved: q.reserved ?? 0, max: q.max ?? 0, ...patch } })
-      toast.success(done)
-      onSaved()
+      await send(patch, done)
     } catch (err) {
       toast.error(err.message)
     } finally {
@@ -66,6 +83,7 @@ function QueueSettings({ server, queue: q, status, blocked, onSaved }) {
         <CardDescription className="space-y-2">
           <p>{t("players.queue.text")}</p>
           <p>{t("players.queue.reservedText")}</p>
+          <p>{t(real ? "players.queue.reservedNow" : "players.queue.reservedExample", { ...example, open: example.slots - example.reserved })}</p>
         </CardDescription>
       </CardHeader>
       <CardContent>
@@ -73,18 +91,24 @@ function QueueSettings({ server, queue: q, status, blocked, onSaved }) {
           <FieldGroup>
             <Field orientation="horizontal">
               <FieldLabel htmlFor="qu-on">{t("players.queue.enable")}</FieldLabel>
-              <Switch id="qu-on" checked={q.on} disabled={pending || (!q.on && blocked)} onCheckedChange={(v) => save({ on: v }, t(v ? "players.queue.turnedOn" : "players.queue.turnedOff"))} />
+              {/* Turning it off while people wait sends them all to the door at once: that asks first. */}
+              <Switch id="qu-on" checked={q.on} disabled={pending || (!q.on && blocked)} onCheckedChange={(v) => (!v && waiting > 0 ? setConfirmOff(true) : save({ on: v }, t(v ? "players.queue.turnedOn" : "players.queue.turnedOff")))} />
             </Field>
             <form
               onSubmit={(e) => {
                 e.preventDefault()
-                save({ reserved: Number(form.reserved), max: Number(form.max) }, t("players.queue.saved"))
+                const patch = {}
+                if (form.reserved !== saved.reserved) patch.reserved = Number(form.reserved)
+                if (form.max !== saved.max) patch.max = Number(form.max)
+                save(patch, t("players.queue.saved"))
               }}>
               <FieldGroup>
                 <Field>
                   <FieldLabel htmlFor="qu-reserved">{t("players.queue.reserved")}</FieldLabel>
-                  <Input id="qu-reserved" type="number" inputMode="numeric" min={0} max={MAX_RESERVED} step={1} value={form.reserved} onChange={(e) => setForm((f) => ({ ...f, reserved: e.target.value }))} className="w-24" aria-invalid={!reservedOk || tooMany} aria-describedby="qu-reserved-help" />
-                  {tooMany ? (
+                  <Input id="qu-reserved" type="number" inputMode="numeric" min={0} max={MAX_RESERVED} step={1} value={form.reserved} onChange={(e) => set("reserved", e.target.value)} className="w-24" aria-invalid={!reservedOk || tooMany} aria-describedby="qu-reserved-help" />
+                  {!reservedOk ? (
+                    <FieldError id="qu-reserved-help">{t("common.wholeNumber", { min: 0, max: MAX_RESERVED })}</FieldError>
+                  ) : tooMany ? (
                     <FieldError id="qu-reserved-help">{t("players.queue.reservedTooMany", { n: q.slots })}</FieldError>
                   ) : (
                     <FieldDescription id="qu-reserved-help">{q.slots > 0 ? t("players.queue.reservedOf", { max: MAX_RESERVED, n: q.slots }) : t("players.queue.range", { min: 0, max: MAX_RESERVED })}</FieldDescription>
@@ -92,9 +116,16 @@ function QueueSettings({ server, queue: q, status, blocked, onSaved }) {
                 </Field>
                 <Field>
                   <FieldLabel htmlFor="qu-max">{t("players.queue.max")}</FieldLabel>
-                  <Input id="qu-max" type="number" inputMode="numeric" min={1} max={MAX_LINE} step={1} value={form.max} onChange={(e) => setForm((f) => ({ ...f, max: e.target.value }))} className="w-24" aria-invalid={!maxOk} aria-describedby="qu-max-help" />
+                  <Input id="qu-max" type="number" inputMode="numeric" min={1} max={MAX_LINE} step={1} value={form.max} onChange={(e) => set("max", e.target.value)} className="w-24" aria-invalid={!maxOk} aria-describedby={maxOk ? "qu-max-help" : "qu-max-error qu-max-help"} />
+                  {!maxOk && <FieldError id="qu-max-error">{t("common.wholeNumber", { min: 1, max: MAX_LINE })}</FieldError>}
                   <FieldDescription id="qu-max-help">{t("players.queue.maxHelp", { max: MAX_LINE })}</FieldDescription>
                 </Field>
+                {shownNotice && (
+                  <Alert>
+                    <TriangleAlertIcon aria-hidden="true" />
+                    <AlertDescription>{shownNotice}</AlertDescription>
+                  </Alert>
+                )}
                 <div className="flex justify-end">
                   <Button type="submit" variant="outline" disabled={pending || !dirty || !reservedOk || tooMany || !maxOk}>
                     {pending && <Spinner />}
@@ -116,10 +147,19 @@ function QueueSettings({ server, queue: q, status, blocked, onSaved }) {
                 <dd className="tabular-nums">{line}</dd>
               </div>
             </dl>
-            <p className="text-sm text-muted-foreground">{t("players.queue.readOnly")}</p>
+            <p className="text-sm text-muted-foreground">{t("players.queue.readOnly", { permission: t(`perm.items.${missing[0]}.label`) })}</p>
           </div>
         )}
       </CardContent>
+      <ConfirmDialog
+        open={confirmOff}
+        onOpenChange={setConfirmOff}
+        title={t("players.queue.offTitle")}
+        description={t("players.queue.offText", { count: waiting })}
+        confirmLabel={t("players.queue.offConfirm")}
+        destructive
+        onConfirm={() => send({ on: false }, t("players.queue.turnedOff"))}
+      />
     </Card>
   )
 }
@@ -242,7 +282,7 @@ export function QueueSection({ server, reload, query, caps, onAdd, onOpen }) {
               )}
               <EntryList ns="players.prio" entries={priority} description={status === "on" ? t("players.prio.text") : priority.length ? t("players.prio.unused") : undefined} onAdd={onAdd} onOpen={onOpen} onRemove={setRemoving} />
             </div>
-            <QueueSettings server={server} queue={q} status={status} blocked={unsupported} onSaved={() => (query.reload(), reload())} />
+            <QueueSettings server={server} queue={q} status={status} blocked={unsupported} waiting={q.on ? total : 0} onSaved={() => (query.reload(), reload())} />
             <ConfirmDialog
               open={Boolean(removing)}
               onOpenChange={(o) => !o && setRemoving(null)}

@@ -33,14 +33,21 @@ export function NoticesCard({ server, reload }) {
   const [form, setForm] = useState({ enabled: n.enabled, warnings: (n.warnings ?? []).map(String), lang: n.lang || "en", menuKey })
   const [pending, setPending] = useState(false)
   const [announce, setAnnounce] = useState(false)
-  // Turning the resource off while there are bans or not everyone may join asks first: nothing else checks them.
+  // Turning the resource off while there are bans, not everyone may join or the queue is on asks first: nothing else
+  // checks the first two or runs the third.
   const [confirmOff, setConfirmOff] = useState(false)
-  const guarded = (server.ingame?.joinMode ?? "everyone") !== "everyone" || (server.ingame?.activeBans ?? 0) > 0
-  // Turning it off lifts the bans and opens the door, so it also takes the permissions for that (as the panel checks).
+  const doorGuarded = (server.ingame?.joinMode ?? "everyone") !== "everyone" || (server.ingame?.activeBans ?? 0) > 0
+  const queueOn = Boolean(server.queue?.on)
+  const guarded = doorGuarded || queueOn
+  // Turning it off lifts the bans, opens the door and stops the queue, so it also takes the permissions for those (as
+  // the panel checks). Ban, Join and Queue are what stands in the way for this user.
   const unread = Boolean(server.ingame?.error)
-  const needsBan = (unread || (server.ingame?.activeBans ?? 0) > 0) && !can("players.ban")
-  const needsJoin = (unread || (server.ingame?.joinMode ?? "everyone") !== "everyone") && !can("players.whitelist")
-  const locked = n.enabled && form.enabled && (needsBan || needsJoin)
+  const needs = [
+    (unread || (server.ingame?.activeBans ?? 0) > 0) && !can("players.ban") && "Ban",
+    (unread || (server.ingame?.joinMode ?? "everyone") !== "everyone") && !can("players.whitelist") && "Join",
+    queueOn && !can("players.whitelist") && "Queue",
+  ].filter(Boolean)
+  const locked = n.enabled && form.enabled && needs.length > 0
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }))
   const setEnabled = (v) => (!v && guarded && n.enabled ? setConfirmOff(true) : set("enabled", v))
   const running = server.status.state === "running"
@@ -101,7 +108,7 @@ export function NoticesCard({ server, reload }) {
             <FieldContent>
               <FieldLabel htmlFor="nt-on">{t("notices.enable")}</FieldLabel>
               <FieldDescription>{t("notices.enableHelp")}</FieldDescription>
-              {editable && locked && <FieldDescription id="nt-locked">{t(needsBan && needsJoin ? "notices.offNeedsBoth" : needsBan ? "notices.offNeedsBan" : "notices.offNeedsJoin")}</FieldDescription>}
+              {editable && locked && <FieldDescription id="nt-locked">{t(`notices.offNeeds${needs.join("")}`)}</FieldDescription>}
             </FieldContent>
             <Switch id="nt-on" checked={form.enabled} onCheckedChange={setEnabled} disabled={!editable || locked} aria-describedby={editable && locked ? "nt-locked" : undefined} />
           </Field>
@@ -169,7 +176,15 @@ export function NoticesCard({ server, reload }) {
         )}
       </form>
       {announce && <AnnounceDialog server={server} open={announce} onOpenChange={setAnnounce} />}
-      <ConfirmDialog open={confirmOff} onOpenChange={setConfirmOff} title={t("notices.offTitle")} description={t("notices.offText")} confirmLabel={t("notices.offConfirm")} destructive onConfirm={() => set("enabled", false)} />
+      <ConfirmDialog
+        open={confirmOff}
+        onOpenChange={setConfirmOff}
+        title={t("notices.offTitle")}
+        description={[doorGuarded && t("notices.offText"), queueOn && t("notices.offTextQueue")].filter(Boolean).join(" ")}
+        confirmLabel={t("notices.offConfirm")}
+        destructive
+        onConfirm={() => set("enabled", false)}
+      />
     </Card>
   )
 }
