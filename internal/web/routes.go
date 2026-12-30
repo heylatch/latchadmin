@@ -163,10 +163,6 @@ func userView(u store.User) map[string]any {
 var usernameRe = regexp.MustCompile(`^[A-Za-z0-9_.-]{3,32}$`)
 
 func (s *Server) setup(w http.ResponseWriter, r *http.Request, _ ctxUser) error {
-	var in struct{ PIN, Username, Password string }
-	if err := decode(r, &in); err != nil {
-		return err
-	}
 	if !s.App.NeedsSetup() {
 		return fail(409, "done", "Setup is already finished. Sign in.")
 	}
@@ -177,6 +173,10 @@ func (s *Server) setup(w http.ResponseWriter, r *http.Request, _ ctxUser) error 
 	}
 	if ok, _ := s.setups.Take(limitKey(ip)); !ok {
 		return fail(429, "rateLimited", "Too many tries. Wait a few minutes.")
+	}
+	var in struct{ PIN, Username, Password string }
+	if err := decode(r, &in); err != nil {
+		return err
 	}
 	ok, rotated := s.App.PIN.Check(in.PIN)
 	if !ok {
@@ -217,16 +217,17 @@ func (s *Server) setup(w http.ResponseWriter, r *http.Request, _ ctxUser) error 
 }
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request, _ ctxUser) error {
+	ip := clientIP(r)
+	// Every attempt is counted before the request is read or the password hashed; a successful one is refunded below.
+	ipKey := limitKey(ip)
+	if ok, wait := s.logins.Take(ipKey); !ok {
+		return fail(429, "rateLimited", fmt.Sprintf("Too many failed sign-ins. Try again in %d minutes.", int(wait.Minutes())+1))
+	}
 	var in struct{ Username, Password, Code string }
 	if err := decode(r, &in); err != nil {
 		return err
 	}
-	ip := clientIP(r)
-	// Every attempt is counted before the password is hashed; a successful one is refunded below.
-	ipKey, nameKey := limitKey(ip), strings.ToLower(strings.TrimSpace(in.Username))
-	if ok, wait := s.logins.Take(ipKey); !ok {
-		return fail(429, "rateLimited", fmt.Sprintf("Too many failed sign-ins. Try again in %d minutes.", int(wait.Minutes())+1))
-	}
+	nameKey := strings.ToLower(strings.TrimSpace(in.Username))
 	// Per account, but not on the machine itself: a stranger hammering a username can't lock its owner out of
 	// http://localhost:40120 (or an SSH tunnel).
 	if !isLocal(r) {
@@ -1622,6 +1623,7 @@ func (s *Server) uploadResource(w http.ResponseWriter, r *http.Request, u ctxUse
 	if err := s.App.Idle(sv.ID); err != nil {
 		return badRequest(err)
 	}
+	timeBody(w, r, 0) // up to 512 MB over any line
 	r.Body = http.MaxBytesReader(w, r.Body, 512<<20)
 	file, hdr, err := r.FormFile("file")
 	if err != nil {

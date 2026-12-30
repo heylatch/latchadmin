@@ -55,6 +55,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.TLS != nil {
 		h.Set("Strict-Transport-Security", "max-age=31536000")
 	}
+	timeBody(w, r, strangerBodyTime)
 	s.mux.ServeHTTP(w, r)
 }
 
@@ -96,6 +97,29 @@ func writeErr(w http.ResponseWriter, err error) {
 		return
 	}
 	writeJSON(w, 400, map[string]any{"error": map[string]string{"code": "failed", "message": err.Error()}})
+}
+
+// maxPublicBody is the most a request without a session may send: a sign-in or the setup form.
+const maxPublicBody = 8 << 10
+
+// How long a request body may take to arrive, before and after the sender's session is checked. Uploads have no limit.
+var (
+	strangerBodyTime = 15 * time.Second
+	bodyTime         = 2 * time.Minute
+)
+
+// timeBody gives a request's body until d from now to arrive, or as long as it takes when d is 0. A request without a
+// body is left alone: the server watches its connection to notice a client that leaves, and a deadline running out
+// there would end a live stream. Once a body has been read, the server lifts the deadline itself for the same reason.
+func timeBody(w http.ResponseWriter, r *http.Request, d time.Duration) {
+	if r.Body == nil || r.Body == http.NoBody {
+		return
+	}
+	var until time.Time
+	if d > 0 {
+		until = time.Now().Add(d)
+	}
+	_ = http.NewResponseController(w).SetReadDeadline(until)
 }
 
 func decode(r *http.Request, v any) error {
@@ -298,6 +322,9 @@ const (
 // api wraps a handler with the CSRF check and, unless public, a session holding perm.
 func (s *Server) api(perm string, h handler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if perm == public {
+			r.Body = http.MaxBytesReader(w, r.Body, maxPublicBody)
+		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead && !sameOrigin(r) {
 			writeErr(w, fail(403, "csrf", "Request blocked: it didn't come from the panel."))
 			return
@@ -318,6 +345,7 @@ func (s *Server) api(perm string, h handler) http.HandlerFunc {
 				writeErr(w, errNotFound)
 				return
 			}
+			timeBody(w, r, bodyTime)
 		}
 		if err := h(w, r, u); err != nil {
 			writeErr(w, err)
