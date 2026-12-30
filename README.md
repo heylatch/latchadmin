@@ -162,7 +162,7 @@ The first account has all permissions. Under **Users** you can add people with e
 | Configuration | see configuration, edit configuration |
 | Updates | game updates, Latch scripts |
 | Panel | manage users, panel settings, update the panel, Latch account, activity log |
-| Players | see players, whitelist and queue priority, kick and warn (and write notes), ban, player reports |
+| Players | see players, whitelist and the queue (its priority list, and with server settings its switch and slots), kick and warn (and write notes), ban, player reports |
 | In-game menu | tools for yourself, actions on players, weather and time |
 
 Each user also gets access to all servers or only chosen ones; other servers don't appear for them at all. Nobody can give a permission or a server they don't have themselves.
@@ -196,7 +196,18 @@ Both kinds of message use a Discord webhook (Discord: Server settings → Integr
 | `--trusted-proxy` | | Address or CIDR range of your reverse proxy, so sign-in limits and the audit log see visitors' real addresses |
 | `--version` | | Print the version and exit |
 
-Everything the panel keeps is in the data folder: `latchadmin.json` (settings and users, secrets encrypted), `secret.key` (protected with Windows DPAPI or `0600`), the activity log (`audit.jsonl` and `audit-busy.jsonl`), `metrics.json.gz` and the daily console logs. Back it up together with your server folders.
+Everything the panel keeps is in the data folder:
+
+| In the data folder | What it holds |
+| --- | --- |
+| `latchadmin.json` | Settings, servers, users, Discord webhooks, alert rules and presets, with secrets encrypted. `latchadmin.json.bak` is the copy from before the last change |
+| `secret.key` | The key those secrets are encrypted with (protected with Windows DPAPI or `0600`) |
+| `players/` | Per server: `<server>.json` with who can join, the whitelist and its requests, bans, warnings, player reports, staff notes, the queue's priority list and the players seen (with a `.bak` like above), and the player log `<server>-log.jsonl` |
+| `audit.jsonl`, `audit-busy.jsonl` | The activity log, in two files: sign-ins and changes in the first, console commands, failed sign-ins and the like in the second. Older parts are numbered (`audit.jsonl.1` …) |
+| `metrics.json.gz` | The performance history |
+| `servers/<server>/console/` | The daily console logs |
+
+Back up the whole folder, together with your server folders. `latchadmin.json`, `secret.key` and `players/` are what can't be made again: without `players/` the bans, the whitelist, warnings, reports and notes are gone, and without `secret.key` the encrypted values in `latchadmin.json` can't be read. On Windows that key opens only for the Windows account that runs the panel, so a copy restored under another account or on another machine can't read them. The rest is history: logs and charts.
 
 ## Troubleshooting
 
