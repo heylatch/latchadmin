@@ -2560,6 +2560,11 @@ func (s *Server) saveWebhook(w http.ResponseWriter, r *http.Request, u ctxUser) 
 	if err != nil {
 		return err
 	}
+	// Servers that don't exist are dropped from the list, and an empty list means every server: a list of only such
+	// servers would turn into one for all of them.
+	if len(in.Servers) > 0 && len(servers) == 0 {
+		return fail(400, "noServers", "None of the chosen servers exists anymore. Choose at least one, or all servers.")
+	}
 	var sealed string
 	if in.URL != "" || id == "" {
 		if !notify.ValidURL(in.URL) {

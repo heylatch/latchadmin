@@ -384,3 +384,24 @@ func TestWebhookKeepsItsModerationEvents(t *testing.T) {
 		t.Errorf("webhook = %+v", h)
 	}
 }
+
+// A webhook with no servers left covers every server, so a list of servers that don't exist isn't a way to one for
+// someone who can't access them all.
+func TestWebhookForUnknownServersOnly(t *testing.T) {
+	s := testPanel(t)
+	mod := as(t, s, "u2", "panel.settings") // on s1 only
+	hook := func(servers string) string {
+		return `{"Name":"Staff","URL":"https://discord.com/api/webhooks/12345670/` + strings.Repeat("a", 40) + `","Lang":"en","Events":["server.crash"],"Servers":[` + servers + `],"Enabled":true}`
+	}
+	run(t, []step{
+		{mod, "POST", "/api/webhooks", hook(``), 403, "cantGrant"},
+		{mod, "POST", "/api/webhooks", hook(`"gone"`), 400, "noServers"},
+		{mod, "POST", "/api/webhooks", hook(`"gone","s1"`), 200, `"servers":["s1"]`},
+	})
+	id := ""
+	s.App.Store.Read(func(st *store.State) { id = st.Webhooks[0].ID })
+	run(t, []step{
+		{mod, "PATCH", "/api/webhooks/" + id, hook(`"gone","also-gone"`), 400, "noServers"},
+		{mod, "GET", "/api/webhooks", "", 200, `"servers":["s1"]`},
+	})
+}
