@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -246,4 +247,43 @@ func TestUpdateSaveFailureUndoes(t *testing.T) {
 			t.Fatalf("memory has %q", st.Settings.PanelName)
 		}
 	})
+}
+
+func TestAuditIsBounded(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.auditLimit = 20000
+	long := strings.Repeat("é", 1<<20)
+	for i := 0; i < 60; i++ {
+		s.Audit("u"+strconv.Itoa(i), "test", "", nil)
+		if i%6 == 0 {
+			s.Audit(long, long, long, map[string]string{"a": long})
+		}
+	}
+	size := int64(0)
+	for _, f := range []string{"audit.jsonl", "audit.jsonl.1"} {
+		fi, err := os.Stat(filepath.Join(dir, f))
+		if err != nil {
+			t.Fatal(err)
+		}
+		size += fi.Size()
+	}
+	if size > 2*s.auditLimit {
+		t.Errorf("the log takes %d bytes", size)
+	}
+	// The newest entries come back in order, also those from before the new file started.
+	s.auditLimit = 1
+	s.Audit("last", "test", "", nil)
+	list := s.AuditTail(4)
+	if len(list) != 4 || list[0].User != "last" || list[1].User != "u59" || list[3].User != "u57" {
+		t.Fatalf("got %+v", list)
+	}
+	s.auditLimit = 20000
+	s.Audit(long, "test", "", map[string]string{"a": long})
+	if e := s.AuditTail(1)[0]; len(e.User) > maxAuditText+3 || len(e.Detail["a"]) > maxAuditDetail+3 || !strings.HasSuffix(e.User, "é…") {
+		t.Errorf("long texts kept: %d and %d bytes", len(e.User), len(e.Detail["a"]))
+	}
 }

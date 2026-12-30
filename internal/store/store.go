@@ -1,5 +1,5 @@
 // Package store keeps the panel's state in one JSON file (latchadmin.json in the data folder), written atomically.
-// Secrets inside it are sealed with package secret. The audit log is a separate append-only JSONL file.
+// Secrets inside it are sealed with package secret. The audit log is a separate JSONL file (audit.jsonl; the entries before it in .1).
 package store
 
 import (
@@ -12,10 +12,12 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/heylatch/latchadmin/internal/fsx"
+	"github.com/heylatch/latchadmin/internal/logfile"
 	"github.com/heylatch/latchadmin/internal/perms"
 )
 
@@ -335,12 +337,15 @@ type State struct {
 }
 
 type Store struct {
-	mu    sync.RWMutex
-	path  string
-	audit string
-	st    State
+	mu   sync.RWMutex
+	path string
+	st   State
 	// last is what latchadmin.json holds; the next save keeps it as latchadmin.json.bak.
 	last []byte
+
+	auditMu    sync.Mutex
+	audit      string
+	auditLimit int64
 }
 
 // parseState reads a state file. An empty file (or "null") is damaged too: it would start the panel with no users.
@@ -357,7 +362,7 @@ func parseState(b []byte) (State, error) {
 // written) is replaced by latchadmin.json.bak, the copy from before the last change, and kept as
 // latchadmin.json.damaged.
 func Open(dataDir string) (*Store, error) {
-	s := &Store{path: filepath.Join(dataDir, "latchadmin.json"), audit: filepath.Join(dataDir, "audit.jsonl")}
+	s := &Store{path: filepath.Join(dataDir, "latchadmin.json"), audit: filepath.Join(dataDir, "audit.jsonl"), auditLimit: logfile.DefaultLimit}
 	b, err := os.ReadFile(s.path)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
@@ -616,48 +621,47 @@ type AuditEntry struct {
 	Detail map[string]string `json:"detail,omitempty"`
 }
 
-// Audit appends to the audit log. Failures are ignored (the action already happened).
-func (s *Store) Audit(user, action, target string, detail map[string]string) {
-	b, _ := json.Marshal(AuditEntry{At: time.Now().UTC(), User: user, Action: action, Target: target, Detail: detail})
-	f, err := os.OpenFile(s.audit, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		return
+// The longest texts an entry keeps. Longer ones are cut, so nobody can fill the disk through the log.
+const (
+	maxAuditText   = 200
+	maxAuditDetail = 1000
+)
+
+func clip(s string, max int) string {
+	if len(s) <= max {
+		return s
 	}
-	defer f.Close()
-	_, _ = f.Write(append(b, '\n'))
+	return strings.ToValidUTF8(s[:max], "") + "…"
+}
+
+// Audit appends to the audit log, starting a new file past the size limit. Failures are ignored (the action already
+// happened).
+func (s *Store) Audit(user, action, target string, detail map[string]string) {
+	e := AuditEntry{At: time.Now().UTC(), User: clip(user, maxAuditText), Action: clip(action, maxAuditText), Target: clip(target, maxAuditText)}
+	if detail != nil {
+		e.Detail = make(map[string]string, len(detail))
+		for k, v := range detail {
+			e.Detail[k] = clip(v, maxAuditDetail)
+		}
+	}
+	b, _ := json.Marshal(e)
+	s.auditMu.Lock()
+	defer s.auditMu.Unlock()
+	_ = logfile.Append(s.audit, b, s.auditLimit)
 }
 
 // AuditTail returns up to n most recent entries, newest first.
 func (s *Store) AuditTail(n int) []AuditEntry {
-	b, err := os.ReadFile(s.audit)
-	if err != nil {
-		return nil
-	}
+	s.auditMu.Lock()
+	defer s.auditMu.Unlock()
 	var out []AuditEntry
-	lines := splitLines(b)
-	for i := len(lines) - 1; i >= 0 && len(out) < n; i-- {
+	logfile.Back(s.audit, func(line []byte) bool {
 		var e AuditEntry
-		if json.Unmarshal(lines[i], &e) == nil {
+		if json.Unmarshal(line, &e) == nil {
 			out = append(out, e)
 		}
-	}
-	return out
-}
-
-func splitLines(b []byte) [][]byte {
-	var out [][]byte
-	start := 0
-	for i, c := range b {
-		if c == '\n' {
-			if i > start {
-				out = append(out, b[start:i])
-			}
-			start = i + 1
-		}
-	}
-	if start < len(b) {
-		out = append(out, b[start:])
-	}
+		return len(out) < n
+	})
 	return out
 }
 
