@@ -24,10 +24,17 @@ import (
 	"github.com/heylatch/latchadmin/internal/supervisor"
 )
 
-// The in-game side of the latchadmin resource (bridge protocol v2): the resource long-polls for notices, commands
-// (kick, warn) and the sync (menu key, whitelist, bans, linked admins, texts), reports what happens in the game
-// (players joining and leaving, players turned away, admin actions) and calls the panel for admin actions from the
-// in-game menu. Players online and the resource's capabilities are kept in memory only.
+// The in-game side of the latchadmin resource (bridge protocol v2). The resource
+//   - long-polls for notices, commands (kick, warn, and tell: a chat line about a player's report) and the sync:
+//     the menu key, who can join and the whitelist, bans, linked admins, the queue (on or off, slots, reserved slots,
+//     how many may wait, the priority list), whether players can report and with which chat command, the presets and
+//     the texts players see;
+//   - reports what happens in the game: what it can do there, who is online, players joining and leaving, players
+//     turned away, who waits in the queue, warnings a player confirmed and what admins and scripts did;
+//   - calls the panel for what admins do in the in-game menu (moderation, the lists, reports, notes), for what server
+//     scripts ask through its exports, to link a game account, and for a player's own report.
+//
+// Players online, the queue and the resource's capabilities are kept in memory only.
 
 // Command is something the resource does in the game.
 type Command struct {
