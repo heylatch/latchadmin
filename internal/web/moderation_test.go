@@ -340,6 +340,7 @@ func TestWebhookModerationEvents(t *testing.T) {
 
 // The refusal names the permission that's missing. A webhook that already sends moderation messages its editor may
 // not see can still be renamed, turned off and given other events, as long as it keeps its channel and its servers.
+// Turning it back on takes the permissions.
 func TestWebhookKeepsItsModerationEvents(t *testing.T) {
 	s := testPanel(t)
 	owner := session(t, s, "u1")
@@ -360,9 +361,15 @@ func TestWebhookKeepsItsModerationEvents(t *testing.T) {
 	s.App.Store.Read(func(st *store.State) { id = st.Webhooks[0].ID })
 	at := "/api/webhooks/" + id
 	run(t, []step{
-		// Renamed and turned off, the URL left out or sent as it is.
-		{u, "PATCH", at, hook("Reports", "", "report.new,server.crash", "", false), 200, `"name":"Reports"`},
+		// Renamed, the URL left out or sent as it is.
+		{u, "PATCH", at, hook("Reports", "", "report.new,server.crash", "", true), 200, `"name":"Reports"`},
 		{u, "PATCH", at, hook("Reports", " "+url+" ", "server.crash,report.new", "", true), 200, `"enabled":true`},
+		// Turned off, and still renamed while it's off. On again only by someone who may see the reports.
+		{u, "PATCH", at, hook("Reports", "", "report.new,server.crash", "", false), 200, `"enabled":false`},
+		{u, "PATCH", at, hook("Off", "", "report.new,server.crash", "", false), 200, `"name":"Off"`},
+		{u, "PATCH", at, hook("Reports", "", "report.new,server.crash", "", true), 403, needsReports},
+		{u, "PATCH", at, hook("Reports", "", "server.crash", "", true), 200, `"events":["server.crash"]`},
+		{owner, "PATCH", at, hook("Reports", "", "report.new,server.crash", "", true), 200, `"enabled":true`},
 		// Other events come and go; a moderation event the user may see too.
 		{u, "PATCH", at, hook("Reports", "", "report.new,server.ready,player.ban", "", true), 200, `"events":["report.new","server.ready","player.ban"]`},
 		{none, "PATCH", at, hook("Reports", "", "report.new,player.ban", "", true), 200, ""},
@@ -383,6 +390,35 @@ func TestWebhookKeepsItsModerationEvents(t *testing.T) {
 	if h.Name != "Mods" || !slices.Equal(h.Events, []string{"report.new"}) || !slices.Equal(h.Servers, []string{"s1"}) {
 		t.Errorf("webhook = %+v", h)
 	}
+}
+
+// A webhook for one server is turned off when that server is removed, and its empty list then stands for every
+// server. Turning it on again would send every server's moderation messages, so that takes their permissions.
+func TestEmptiedWebhookStaysOffWithoutPermission(t *testing.T) {
+	s := testPanel(t)
+	owner := session(t, s, "u1")
+	u := as(t, s, "u4", "panel.settings", "players.view") // on every server
+	hook := func(name string, on bool) string {
+		raw, _ := json.Marshal(map[string]any{"Name": name, "URL": "", "Lang": "en", "Events": []string{"report.new"}, "Servers": []string{}, "Enabled": on})
+		return string(raw)
+	}
+	made := `{"Name":"Other","URL":"https://discord.com/api/webhooks/12345670/` + strings.Repeat("a", 40) + `","Lang":"en","Events":["report.new"],"Servers":["s2"],"Enabled":true}`
+	run(t, []step{{owner, "POST", "/api/webhooks", made, 200, `"servers":["s2"]`}})
+	if err := s.App.DeleteServer("s2"); err != nil {
+		t.Fatal(err)
+	}
+	var h store.Webhook
+	s.App.Store.Read(func(st *store.State) { h = st.Webhooks[0] })
+	if h.Enabled || len(h.Servers) != 0 {
+		t.Fatalf("after its server was removed: %+v", h)
+	}
+	at := "/api/webhooks/" + h.ID
+	run(t, []step{
+		{u, "PATCH", at, hook("Other", true), 403, "Handle reports permission"},
+		{u, "PATCH", at, hook("Old", false), 200, `"name":"Old"`},
+		{u, "PATCH", at, hook("Old", true), 403, "eventForbidden"},
+		{owner, "PATCH", at, hook("Old", true), 200, `"enabled":true`},
+	})
 }
 
 // A webhook with no servers left covers every server, so a list of servers that don't exist isn't a way to one for

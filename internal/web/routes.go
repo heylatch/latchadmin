@@ -2590,9 +2590,11 @@ func (s *Server) saveWebhook(w http.ResponseWriter, r *http.Request, u ctxUser) 
 				h := &st.Webhooks[i]
 				// Moderation messages the user may not see stay only while they keep going where they went: the
 				// same channel, about the same servers. So such a webhook can still be renamed or turned off, but
-				// not pointed somewhere else or widened.
+				// not pointed somewhere else or widened. Turning it on is sending them again, and always takes the
+				// permissions: a webhook whose servers were all removed is left off with an empty list, which
+				// stands for every server.
 				var kept []string
-				if (in.URL == "" || strings.TrimSpace(in.URL) == secret.MustOpen(h.URL)) && sameSet(h.Servers, servers) {
+				if (in.URL == "" || strings.TrimSpace(in.URL) == secret.MustOpen(h.URL)) && sameSet(h.Servers, servers) && (h.Enabled || !in.Enabled) {
 					kept = h.Events
 				}
 				if err := eventsAllowed(u, events, kept); err != nil {
