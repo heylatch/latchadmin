@@ -81,14 +81,9 @@ func TestPrivate(t *testing.T) {
 	// A junction leads out of the folder: what it points to isn't touched.
 	outside := write(t, filepath.Join(root, "game", "server.json"))
 	junction(t, filepath.Join(dir, "link"), filepath.Dir(outside))
-	// So does a second name of a file that is somewhere else.
-	shared := write(t, filepath.Join(root, "game", "shared.json"))
-	if err := os.Link(shared, filepath.Join(dir, "shared.json")); err != nil {
-		t.Fatal(err)
-	}
-	before, beforeDir, beforeShared := access(t, outside), access(t, filepath.Dir(outside)), access(t, shared)
+	before, beforeDir := access(t, outside), access(t, filepath.Dir(outside))
 	for range 2 { // the second start finds the rest done
-		if err := Private(dir); err == nil || !strings.HasPrefix(err.Error(), "entries in it that couldn't be protected: 2, the first is link: it is a link") {
+		if err := Private(dir); err == nil || !strings.HasPrefix(err.Error(), "entries in it that couldn't be protected: 1, the first is link: it is a link") {
 			t.Fatal(err)
 		}
 		later := write(t, filepath.Join(dir, "later.json"))
@@ -102,11 +97,72 @@ func TestPrivate(t *testing.T) {
 	if access(t, outside) != before || access(t, filepath.Dir(outside)) != beforeDir {
 		t.Error("a folder behind a link was changed")
 	}
-	if access(t, shared) != beforeShared {
-		t.Error("a file with another name was changed")
-	}
 	if raw, err := os.ReadFile(deep); err != nil || string(raw) != "x" {
 		t.Errorf("the panel can't read its own file: %v", err)
+	}
+}
+
+// A file that has another name outside the folder gets a copy of its own; the outside one stays as it was.
+func TestPrivateReplacesHardLinks(t *testing.T) {
+	root := t.TempDir()
+	open(t, root, false)
+	outside := write(t, filepath.Join(root, "outside.key"))
+	if err := os.WriteFile(outside, []byte("the content"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, "data")
+	leftover := write(t, filepath.Join(dir, "sub", copyPrefix+"1"))
+	inside := filepath.Join(dir, "sub", "secret.key")
+	if err := os.Link(outside, inside); err != nil {
+		t.Fatal(err)
+	}
+	before := access(t, outside)
+	for range 2 {
+		if err := Private(dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	onlyPrivate(t, inside)
+	if a := access(t, outside); a != before {
+		t.Errorf("outside: %s, was %s", a, before)
+	}
+	for _, p := range []string{inside, outside} {
+		if h, _, err := openEntry(p, windows.READ_CONTROL); err != nil { // refuses a file with several names
+			t.Errorf("%s: %v", p, err)
+		} else {
+			_ = windows.CloseHandle(h)
+		}
+	}
+	// Writing to one no longer reaches the other.
+	if err := os.WriteFile(outside, []byte("changed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := os.ReadFile(inside); err != nil || string(raw) != "the content" {
+		t.Errorf("inside: %q, %v", raw, err)
+	}
+	if _, err := os.Stat(leftover); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("leftover: %v", err)
+	}
+	// A copy that fails leaves the file and no temporary one behind, and is reported.
+	again := filepath.Join(dir, "again.key")
+	if err := os.Link(outside, again); err != nil {
+		t.Fatal(err)
+	}
+	name, _ := windows.UTF16PtrFromString(again)
+	held, err := windows.CreateFile(name, windows.GENERIC_READ, windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = Private(dir)
+	_ = windows.CloseHandle(held)
+	if err == nil || !strings.Contains(err.Error(), "couldn't be protected: 1, the first is again.key") {
+		t.Errorf("held file: %v", err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, copyPrefix+"*")); len(left) != 0 {
+		t.Errorf("left behind: %v", left)
+	}
+	if raw, _ := os.ReadFile(again); string(raw) != "changed" {
+		t.Errorf("held file now holds %q", raw)
 	}
 }
 
