@@ -163,20 +163,20 @@ func userView(u store.User) map[string]any {
 var usernameRe = regexp.MustCompile(`^[A-Za-z0-9_.-]{3,32}$`)
 
 func (s *Server) setup(w http.ResponseWriter, r *http.Request, _ ctxUser) error {
-	var in struct{ PIN, Username, Password string }
-	if err := decode(r, &in); err != nil {
-		return err
-	}
 	if !s.App.NeedsSetup() {
 		return fail(409, "done", "Setup is already finished. Sign in.")
 	}
 	ip := clientIP(r)
 	// The lock never applies on the machine itself, so a stranger can't keep the owner out of setup.
-	if s.setupFails.Load() >= maxSetupFails && !isLocal(ip) {
+	if s.setupFails.Load() >= maxSetupFails && !isLocal(r) {
 		return fail(423, "setupLocked", "Setup is locked after too many wrong PINs. Open the panel on this machine (localhost), or restart LatchAdmin.")
 	}
 	if ok, _ := s.setups.Take(limitKey(ip)); !ok {
 		return fail(429, "rateLimited", "Too many tries. Wait a few minutes.")
+	}
+	var in struct{ PIN, Username, Password string }
+	if err := decode(r, &in); err != nil {
+		return err
 	}
 	ok, rotated := s.App.PIN.Check(in.PIN)
 	if !ok {
@@ -217,19 +217,23 @@ func (s *Server) setup(w http.ResponseWriter, r *http.Request, _ ctxUser) error 
 }
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request, _ ctxUser) error {
+	ip := clientIP(r)
+	// Every attempt is counted before the request is read or the password hashed; a successful one is refunded below.
+	ipKey := limitKey(ip)
+	if ok, wait := s.logins.Take(ipKey); !ok {
+		return fail(429, "rateLimited", fmt.Sprintf("Too many failed sign-ins. Try again in %d minutes.", int(wait.Minutes())+1))
+	}
 	var in struct{ Username, Password, Code string }
 	if err := decode(r, &in); err != nil {
 		return err
 	}
-	ip := clientIP(r)
-	// Every attempt is counted before the password is hashed; a successful one is refunded below.
-	ipKey, nameKey := limitKey(ip), strings.ToLower(strings.TrimSpace(in.Username))
-	if ok, wait := s.logins.Take(ipKey); !ok {
-		return fail(429, "rateLimited", fmt.Sprintf("Too many failed sign-ins. Try again in %d minutes.", int(wait.Minutes())+1))
+	if !usernameRe.MatchString(in.Username) {
+		return fail(401, "badLogin", "Wrong username or password.") // nobody can have this name: nothing to count or log
 	}
+	nameKey := strings.ToLower(in.Username)
 	// Per account, but not on the machine itself: a stranger hammering a username can't lock its owner out of
 	// http://localhost:40120 (or an SSH tunnel).
-	if !isLocal(ip) {
+	if !isLocal(r) {
 		if ok, wait := s.names.Take(nameKey); !ok {
 			return fail(429, "rateLimited", fmt.Sprintf("Too many failed sign-ins for this account. Try again in %d minutes, or sign in on the machine itself.", int(wait.Minutes())+1))
 		}
@@ -281,7 +285,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request, _ ctxUser) error 
 		}
 	}
 	s.logins.Refund(ipKey)
-	if !isLocal(ip) {
+	if !isLocal(r) {
 		s.names.Refund(nameKey)
 	}
 	s.App.Store.Audit(u.Username, "login", "", map[string]string{"ip": ip})
@@ -309,14 +313,26 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request, u ctxUser) error
 	return nil
 }
 
+// takeCheck counts a try at a signed-in user's own password or code. The caller refunds it when it was right.
+func (s *Server) takeCheck(u ctxUser) error {
+	if ok, wait := s.checks.Take(u.ID); !ok {
+		return fail(429, "rateLimited", fmt.Sprintf("Too many wrong passwords. Try again in %d minutes.", int(wait.Minutes())+1))
+	}
+	return nil
+}
+
 func (s *Server) changePassword(w http.ResponseWriter, r *http.Request, u ctxUser) error {
 	var in struct{ Current, Next string }
 	if err := decode(r, &in); err != nil {
 		return err
 	}
+	if err := s.takeCheck(u); err != nil {
+		return err
+	}
 	if !auth.CheckPassword(u.PasswordHash, in.Current) {
 		return fail(400, "badPassword", "Your current password is wrong.")
 	}
+	s.checks.Refund(u.ID)
 	if err := auth.ValidPassword(in.Next); err != nil {
 		return fail(400, "badPassword", "New password: "+err.Error()+".")
 	}
@@ -339,14 +355,19 @@ func (s *Server) reauth(u ctxUser, password, code string) error {
 	if password == "" {
 		return fail(400, "passwordRequired", "Enter your password.")
 	}
+	if err := s.takeCheck(u); err != nil {
+		return err
+	}
 	if !auth.CheckPassword(u.PasswordHash, password) {
 		s.App.Store.Audit(u.Username, "reauth.failed", "", nil)
 		return fail(400, "badPassword", "Your password is wrong.")
 	}
 	if u.TOTPSecret == "" {
+		s.checks.Refund(u.ID)
 		return nil
 	}
 	if strings.TrimSpace(code) == "" {
+		s.checks.Refund(u.ID) // nothing was guessed
 		return fail(400, "codeRequired", "Enter the code from your authenticator app.")
 	}
 	sec, err := secret.Open(u.TOTPSecret)
@@ -357,6 +378,7 @@ func (s *Server) reauth(u ctxUser, password, code string) error {
 	if !ok {
 		return fail(400, "badCode", "That code is wrong, expired or already used.")
 	}
+	s.checks.Refund(u.ID)
 	return s.App.Store.Update(func(st *store.State) error {
 		for i := range st.Users {
 			if st.Users[i].ID == u.ID {
@@ -431,9 +453,13 @@ func (s *Server) totpDisable(w http.ResponseWriter, r *http.Request, u ctxUser) 
 	if err := decode(r, &in); err != nil {
 		return err
 	}
+	if err := s.takeCheck(u); err != nil {
+		return err
+	}
 	if !auth.CheckPassword(u.PasswordHash, in.Password) {
 		return fail(400, "badPassword", "Wrong password.")
 	}
+	s.checks.Refund(u.ID)
 	if err := s.setUser(u.ID, func(x *store.User) { x.TOTPSecret = "" }); err != nil {
 		return err
 	}
@@ -1171,6 +1197,11 @@ func (s *Server) patchServer(w http.ResponseWriter, r *http.Request, u ctxUser) 
 	if in.GameUpdate != nil && *in.GameUpdate != "manual" && *in.GameUpdate != "restart" && *in.GameUpdate != "empty" {
 		return badRequest(errors.New("unknown game update policy"))
 	}
+	if in.NoticesOff != nil && *in.NoticesOff && !sv.NoticesOff {
+		if err := s.mayOpenDoor(u, sv.ID); err != nil {
+			return err
+		}
+	}
 	// Fewer kept versions deletes backups, so it needs the game updates permission too, not only server settings.
 	if in.Keep != nil && !perms.Has(u.Permissions, "updates.game") {
 		return fail(403, "forbidden", "Changing how many versions are kept needs the Game updates permission.")
@@ -1330,6 +1361,23 @@ func orElse[T any](sent *T, current T) T {
 		return current
 	}
 	return *sent
+}
+
+// mayOpenDoor refuses to turn the latchadmin resource off for someone who couldn't lift the bans or let everyone join
+// themselves: nothing else checks either of them. When the player list can't be read, both permissions are needed.
+func (s *Server) mayOpenDoor(u ctxUser, id string) error {
+	bans, joins := true, true
+	_ = s.App.Players.Read(id, func(b *players.Book) {
+		bans = len(b.ActiveBans(time.Now())) > 0
+		joins = b.Whitelist.Mode() != players.JoinEveryone
+	})
+	if bans && !perms.Has(u.Permissions, "players.ban") {
+		return fail(403, "forbidden", "This server has active bans, and only the latchadmin resource checks them. Turning it off also needs the Ban players permission.")
+	}
+	if joins && !perms.Has(u.Permissions, "players.whitelist") {
+		return fail(403, "forbidden", "Not everyone may join this server, and only the latchadmin resource checks that. Turning it off also needs the Manage who can join permission.")
+	}
+	return nil
 }
 
 // cleanRestarts checks daily restart times: at most 12, "HH:MM", weekdays 0 (Sunday) to 6. A time given twice is
@@ -1562,10 +1610,14 @@ func (s *Server) command(w http.ResponseWriter, r *http.Request, u ctxUser) erro
 	if err != nil {
 		return err
 	}
-	if err := s.App.Proc(sv.ID).Send(in.Command); err != nil {
+	command, err := supervisor.CleanCommand(in.Command)
+	if err != nil {
 		return badRequest(err)
 	}
-	s.App.Store.Audit(u.Username, "console.command", sv.Name, map[string]string{"command": in.Command})
+	if err := s.App.Proc(sv.ID).Send(command); err != nil {
+		return badRequest(err)
+	}
+	s.App.Store.Audit(u.Username, "console.command", sv.Name, map[string]string{"command": command})
 	writeJSON(w, 200, map[string]bool{"ok": true})
 	return nil
 }
@@ -1680,6 +1732,9 @@ func (s *Server) listResources(w http.ResponseWriter, r *http.Request, _ ctxUser
 	if list == nil {
 		list = []resources.Resource{}
 	}
+	for i, x := range list {
+		list[i].Managed = app.ManagedResource(sv.Dir, x.Folder) || app.ManagedResource(sv.Dir, x.Name)
+	}
 	writeJSON(w, 200, list)
 	return nil
 }
@@ -1692,6 +1747,7 @@ func (s *Server) uploadResource(w http.ResponseWriter, r *http.Request, u ctxUse
 	if err := s.App.Idle(sv.ID); err != nil {
 		return badRequest(err)
 	}
+	timeBody(w, r, 0) // up to 512 MB over any line
 	r.Body = http.MaxBytesReader(w, r.Body, 512<<20)
 	file, hdr, err := r.FormFile("file")
 	if err != nil {
@@ -1728,9 +1784,15 @@ func (s *Server) resourceAction(w http.ResponseWriter, r *http.Request, u ctxUse
 	if err := s.App.Idle(sv.ID); err != nil {
 		return badRequest(err)
 	}
+	name, ok := resourceName(sv.Dir, folder)
+	if !ok {
+		return errNotFound
+	}
+	if (action == "stop" || action == "disable") && (app.ManagedResource(sv.Dir, folder) || app.ManagedResource(sv.Dir, name)) {
+		return badRequest(app.ErrManagedResource)
+	}
 	p := s.App.Proc(sv.ID)
 	running := p.Status().State == supervisor.Running
-	name := resourceName(sv.Dir, folder)
 	switch action {
 	case "enable":
 		if err := resources.SetEnabled(sv.Dir, folder, true); err != nil {
@@ -1759,16 +1821,16 @@ func (s *Server) resourceAction(w http.ResponseWriter, r *http.Request, u ctxUse
 	return nil
 }
 
-// resourceName is the name the server knows a resource by: its package.json name, else its folder.
-func resourceName(dir, folder string) string {
-	if list, err := resources.List(dir); err == nil {
-		for _, res := range list {
-			if res.Folder == folder && res.Name != "" {
-				return res.Name
-			}
+// resourceName is the name the server knows a resource by: its package.json name, else its folder. ok is false when the
+// server has no such resource.
+func resourceName(dir, folder string) (name string, ok bool) {
+	list, _ := resources.List(dir)
+	for _, res := range list {
+		if res.Folder == folder {
+			return cmp.Or(res.Name, folder), true
 		}
 	}
-	return folder
+	return "", false
 }
 
 func (s *Server) removeResource(w http.ResponseWriter, r *http.Request, u ctxUser) error {
@@ -1782,6 +1844,9 @@ func (s *Server) removeResource(w http.ResponseWriter, r *http.Request, u ctxUse
 	}
 	if err := s.App.Idle(sv.ID); err != nil {
 		return badRequest(err)
+	}
+	if _, ok := resourceName(sv.Dir, folder); !ok {
+		return errNotFound
 	}
 	dst, err := s.App.RemoveResource(sv.ID, sv.Dir, folder)
 	if err != nil {
@@ -1953,12 +2018,15 @@ func (s *Server) listData(w http.ResponseWriter, r *http.Request, _ ctxUser) err
 	return nil
 }
 
-func (s *Server) getData(w http.ResponseWriter, r *http.Request, _ ctxUser) error {
+func (s *Server) getData(w http.ResponseWriter, r *http.Request, u ctxUser) error {
 	sv, err := s.server(r)
 	if err != nil {
 		return err
 	}
-	raw, err := app.ReadDataFile(sv.Dir, r.PathValue("file"))
+	raw, err := app.ReadDataFile(sv.Dir, r.PathValue("file"), !perms.Has(u.Permissions, "config.edit"))
+	if errors.Is(err, app.ErrHiddenFile) {
+		return badRequest(err)
+	}
 	if err != nil {
 		return errNotFound
 	}
@@ -2117,7 +2185,10 @@ func (s *Server) scriptInstall(w http.ResponseWriter, r *http.Request, u ctxUser
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
 	defer cancel()
-	res, err := s.App.InstallScript(ctx, r.PathValue("id"), r.PathValue("script"), u.Username, in.Restart)
+	res, err := s.App.InstallScript(ctx, r.PathValue("id"), r.PathValue("script"), u.Username, in.Restart, perms.Has(u.Permissions, "resources.manage"))
+	if errors.Is(err, app.ErrNotOnServer) {
+		return fail(403, "forbidden", "This script isn't on the server yet. Installing a new one also needs the Manage resources permission.")
+	}
 	if err != nil {
 		return badRequest(err)
 	}
@@ -2248,6 +2319,7 @@ func (s *Server) announce(w http.ResponseWriter, r *http.Request, u ctxUser) err
 	if in.ShowName {
 		author = u.Username
 	}
+	in.Title, in.Text = app.CleanNotice(in.Title, in.Text) // the logs show what the players see
 	connected, err := s.App.Announce(sv.ID, in.Title, in.Text, author)
 	if err != nil {
 		return badRequest(err)

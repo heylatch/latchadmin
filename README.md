@@ -191,12 +191,12 @@ Both kinds of message use a Discord webhook (Discord: Server settings → Integr
 | --- | --- | --- |
 | `--port` | `40120` | Web panel port |
 | `--host` | `0.0.0.0` | `127.0.0.1` makes the panel reachable from this machine only |
-| `--data` | `latchadmin-data` next to the binary | Settings, users, logs, statistics |
+| `--data` | `latchadmin-data` next to the binary | Settings, users, logs, statistics. Give it a folder of its own: on Windows only the panel's account and administrators can open it |
 | `--tls-cert`, `--tls-key` | | Serve HTTPS with your certificate |
 | `--trusted-proxy` | | Address or CIDR range of your reverse proxy, so sign-in limits and the audit log see visitors' real addresses |
 | `--version` | | Print the version and exit |
 
-Everything the panel keeps is in the data folder: `latchadmin.json` (settings and users, secrets encrypted), `secret.key` (protected with Windows DPAPI or `0600`), `audit.jsonl`, `metrics.json.gz` and the daily console logs. Back it up together with your server folders.
+Everything the panel keeps is in the data folder: `latchadmin.json` (settings and users, secrets encrypted), `secret.key` (protected with Windows DPAPI or `0600`), the activity log (`audit.jsonl` and `audit-busy.jsonl`), `metrics.json.gz` and the daily console logs. Back it up together with your server folders.
 
 ## Troubleshooting
 

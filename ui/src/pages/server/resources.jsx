@@ -4,7 +4,7 @@ import { toast } from "sonner"
 import { BoxIcon, EllipsisIcon, LockIcon, PlayIcon, PowerIcon, PowerOffIcon, RotateCwIcon, SearchIcon, SquareIcon, Trash2Icon, UploadIcon } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
 import { Spinner } from "@/components/ui/spinner"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
@@ -145,7 +145,7 @@ export default function ResourcesTab({ server, reload }) {
                                     <PlayIcon aria-hidden="true" />
                                     {t("resources.ensure")}
                                   </DropdownMenuItem>
-                                  <DropdownMenuItem onSelect={() => act(r, "stop")}>
+                                  <DropdownMenuItem disabled={r.managed} onSelect={() => act(r, "stop")}>
                                     <SquareIcon aria-hidden="true" />
                                     {t("resources.stopNow")}
                                   </DropdownMenuItem>
@@ -153,7 +153,7 @@ export default function ResourcesTab({ server, reload }) {
                                 </>
                               )}
                               {r.enabled ? (
-                                <DropdownMenuItem onSelect={() => act(r, "disable")}>
+                                <DropdownMenuItem disabled={r.managed} onSelect={() => act(r, "disable")}>
                                   <PowerOffIcon aria-hidden="true" />
                                   {t("resources.disable")}
                                 </DropdownMenuItem>
@@ -164,10 +164,15 @@ export default function ResourcesTab({ server, reload }) {
                                 </DropdownMenuItem>
                               )}
                               <DropdownMenuSeparator />
-                              <DropdownMenuItem variant="destructive" onSelect={() => setRemoving(r)}>
+                              <DropdownMenuItem variant="destructive" disabled={r.managed} onSelect={() => setRemoving(r)}>
                                 <Trash2Icon aria-hidden="true" />
                                 {t("resources.remove")}
                               </DropdownMenuItem>
+                              {r.managed && (
+                                <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
+                                  {t("resources.managedHelp", { feature: t("notices.title"), tab: t("server.tabs.settings") })}
+                                </DropdownMenuLabel>
+                              )}
                             </DropdownMenuContent>
                           </DropdownMenu>
                         )}

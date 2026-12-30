@@ -294,6 +294,7 @@ export default {
     restart: "Şimdi yeniden başlat",
     ensure: "Durduysa başlat",
     stopNow: "Şimdi durdur",
+    managedHelp: "Banlar ve kimlerin girebileceği LatchAdmin'in kendi resource'una bağlı. “{{tab}}” sekmesindeki “{{feature}}” bölümünden kapat.",
     enable: "Aç",
     disable: "Kapat",
     remove: "Kaldır",
@@ -888,7 +889,7 @@ export default {
       },
       "updates.scripts": {
         label: "Latch script'leri",
-        help: "Latch script'lerini kur ve güncelle, nasıl güncelleneceğini seç.",
+        help: "Kurulu Latch script'lerini güncelle, nasıl güncelleneceğini seç. Sunucuda henüz olmayan bir script'i kurmak için “Resource'ları yönet” izni de gerekir.",
       },
       "panel.users": {
         label: "Kullanıcıları yönet",
@@ -1241,6 +1242,9 @@ export default {
     statusStopped: "Sunucu durdu",
     enable: "latchadmin resource'unu çalıştır",
     enableHelp: "Bildirimleri, oyun içi menüyü, whitelist'i, banları, oyuncu raporlarını ve sırayı birlikte açar ya da kapatır. Sunucunun bir sonraki açılışında geçerli olur.",
+    offNeedsBan: "Aktif ban varken kapatamazsın: bunun için “Ban” izni de gerekir.",
+    offNeedsJoin: "Herkes giremiyorken kapatamazsın: bunun için “Kimlerin girebileceğini yönet” izni de gerekir.",
+    offNeedsBoth: "Aktif ban varken ve herkes giremiyorken kapatamazsın: bunun için “Ban” ve “Kimlerin girebileceğini yönet” izinleri de gerekir.",
     offTitle: "latchadmin resource'u kapatılsın mı?",
     offText: "Banları ve kimlerin girebileceğini yalnızca bu resource kontrol ediyor. Sunucunun bir sonraki açılışından sonra banlı oyuncular yeniden girebilir ve herkes içeri alınır.",
     offConfirm: "Kapat",

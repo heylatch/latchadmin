@@ -294,6 +294,7 @@ export default {
     restart: "Jetzt neu starten",
     ensure: "Starten, falls gestoppt",
     stopNow: "Jetzt stoppen",
+    managedHelp: "Sperren und wer beitreten kann hängen von LatchAdmins eigener Ressource ab. Schalte sie im Tab „{{tab}}“ unter „{{feature}}“ aus.",
     enable: "Aktivieren",
     disable: "Deaktivieren",
     remove: "Entfernen",
@@ -888,7 +889,7 @@ export default {
       },
       "updates.scripts": {
         label: "Latch-Scripts",
-        help: "Latch-Scripts installieren und aktualisieren und festlegen, wie sie aktualisiert werden.",
+        help: "Installierte Latch-Scripts aktualisieren und festlegen, wie sie aktualisiert werden. Ein Script zu installieren, das noch nicht auf dem Server ist, braucht außerdem „Ressourcen verwalten“.",
       },
       "panel.users": {
         label: "Benutzer verwalten",
@@ -1241,6 +1242,9 @@ export default {
     statusStopped: "Server gestoppt",
     enable: "latchadmin-Ressource ausführen",
     enableHelp: "Schaltet Hinweise, das Menü im Spiel, die Whitelist, Sperren, Meldungen und die Warteschlange gemeinsam ein oder aus. Gilt ab dem nächsten Start des Servers.",
+    offNeedsBan: "Solange Sperren aktiv sind, kannst du sie nicht ausschalten: Dafür brauchst du auch die Berechtigung „Spieler sperren“.",
+    offNeedsJoin: "Solange nicht jeder beitreten darf, kannst du sie nicht ausschalten: Dafür brauchst du auch die Berechtigung „Verwalten, wer beitreten kann“.",
+    offNeedsBoth: "Solange Sperren aktiv sind und nicht jeder beitreten darf, kannst du sie nicht ausschalten: Dafür brauchst du auch die Berechtigungen „Spieler sperren“ und „Verwalten, wer beitreten kann“.",
     offTitle: "latchadmin-Ressource ausschalten?",
     offText: "Nur diese Ressource prüft Sperren und wer beitreten kann. Nach dem nächsten Start des Servers kommen gesperrte Spieler wieder rein und jeder kann beitreten.",
     offConfirm: "Ausschalten",

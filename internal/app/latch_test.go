@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -303,15 +304,35 @@ func TestRepackagedVersionWithManualUpdates(t *testing.T) {
 	if row := rowOf(t, a, sv); !row.Repackaged {
 		t.Fatalf("row %+v", row)
 	}
-	res, err := a.InstallScript(ctx, sv.ID, "s1", "owner", false)
+	res, err := a.InstallScript(ctx, sv.ID, "s1", "owner", false, false)
 	if err != nil || res.UpToDate || !res.Repackaged || f.count() != 1 || installedBuild(sv) != "aaaa1111bbbb2222" {
 		t.Fatalf("update: %+v, %v, %d downloads, build %q", res, err, f.count(), installedBuild(sv))
 	}
 	if row := rowOf(t, a, sv); row.Repackaged {
 		t.Fatalf("after the update: row %+v", row)
 	}
-	res, err = a.InstallScript(ctx, sv.ID, "s1", "owner", false)
+	res, err = a.InstallScript(ctx, sv.ID, "s1", "owner", false, false)
 	if err != nil || !res.UpToDate || f.count() != 1 {
 		t.Fatalf("second click: %+v, %v, %d downloads", res, err, f.count())
+	}
+}
+
+// Without the right to add scripts only one that is on the server is updated, whatever the linked account offers.
+func TestInstallScriptOnlyUpdatesWithoutAdd(t *testing.T) {
+	f := newFakeLatch(t)
+	a, sv := linkedApp(t, store.ScriptManual)
+	ctx := context.Background()
+	f.set("1.1.0", "", "")
+	if res, err := a.InstallScript(ctx, sv.ID, "s1", "mod", false, false); err != nil || res.Version != "1.1.0" {
+		t.Fatalf("update: %+v, %v", res, err)
+	}
+	if err := os.RemoveAll(filepath.Join(sv.Dir, "resources", "shop")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.InstallScript(ctx, sv.ID, "s1", "mod", false, false); !errors.Is(err, ErrNotOnServer) || f.count() != 1 {
+		t.Fatalf("a script that isn't there: %v, %d downloads", err, f.count())
+	}
+	if _, err := a.InstallScript(ctx, sv.ID, "s1", "owner", false, true); err != nil || latch.Installed(sv.Dir)["s1"].Folder != "shop" {
+		t.Fatalf("install: %v", err)
 	}
 }

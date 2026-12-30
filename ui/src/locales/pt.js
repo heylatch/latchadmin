@@ -294,6 +294,7 @@ export default {
     restart: "Reiniciar agora",
     ensure: "Iniciar se estiver parado",
     stopNow: "Parar agora",
+    managedHelp: "Os banimentos e quem pode entrar dependem do recurso do próprio LatchAdmin. Desligue-o em “{{feature}}”, na aba “{{tab}}”.",
     enable: "Ativar",
     disable: "Desativar",
     remove: "Remover",
@@ -888,7 +889,7 @@ export default {
       },
       "updates.scripts": {
         label: "Scripts Latch",
-        help: "Instalar e atualizar scripts Latch e escolher como eles se atualizam.",
+        help: "Atualizar os scripts Latch instalados e escolher como eles se atualizam. Instalar um script que ainda não está no servidor também exige “Gerenciar recursos”.",
       },
       "panel.users": {
         label: "Gerenciar usuários",
@@ -1241,6 +1242,9 @@ export default {
     statusStopped: "Servidor parado",
     enable: "Executar o recurso latchadmin",
     enableHelp: "Liga ou desliga juntos os avisos, o menu no jogo, a whitelist, os banimentos, as denúncias e a fila. Vale a partir do próximo início do servidor.",
+    offNeedsBan: "Você não pode desligá-lo enquanto houver banimentos ativos: isso também exige a permissão “Banir jogadores”.",
+    offNeedsJoin: "Você não pode desligá-lo enquanto nem todos puderem entrar: isso também exige a permissão “Gerenciar quem pode entrar”.",
+    offNeedsBoth: "Você não pode desligá-lo enquanto houver banimentos ativos e nem todos puderem entrar: isso também exige as permissões “Banir jogadores” e “Gerenciar quem pode entrar”.",
     offTitle: "Desativar o recurso latchadmin?",
     offText: "Só este recurso verifica os banimentos e quem pode entrar. Depois do próximo início do servidor, jogadores banidos poderão entrar de novo e qualquer um entra.",
     offConfirm: "Desativar",

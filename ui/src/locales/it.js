@@ -294,6 +294,7 @@ export default {
     restart: "Riavvia ora",
     ensure: "Avvia se ferma",
     stopNow: "Ferma ora",
+    managedHelp: "I ban e chi può entrare dipendono dalla risorsa di LatchAdmin. Disattivala in «{{feature}}», nella scheda «{{tab}}».",
     enable: "Attiva",
     disable: "Disattiva",
     remove: "Rimuovi",
@@ -888,7 +889,7 @@ export default {
       },
       "updates.scripts": {
         label: "Script Latch",
-        help: "Installare e aggiornare gli script Latch e scegliere come si aggiornano.",
+        help: "Aggiornare gli script Latch installati e scegliere come si aggiornano. Installare uno script che non è ancora sul server richiede anche «Gestire le risorse».",
       },
       "panel.users": {
         label: "Gestire gli utenti",
@@ -1241,6 +1242,9 @@ export default {
     statusStopped: "Server fermo",
     enable: "Esegui la risorsa latchadmin",
     enableHelp: "Attiva o disattiva insieme avvisi, menu in gioco, whitelist, ban, segnalazioni e coda. Vale dal prossimo avvio del server.",
+    offNeedsBan: "Non puoi disattivarla finché ci sono ban attivi: serve anche il permesso «Bannare i giocatori».",
+    offNeedsJoin: "Non puoi disattivarla finché non possono entrare tutti: serve anche il permesso «Gestire chi può entrare».",
+    offNeedsBoth: "Non puoi disattivarla finché ci sono ban attivi e non possono entrare tutti: servono anche i permessi «Bannare i giocatori» e «Gestire chi può entrare».",
     offTitle: "Disattivare la risorsa latchadmin?",
     offText: "Solo questa risorsa controlla i ban e chi può entrare. Dopo il prossimo avvio del server, i giocatori bannati potranno rientrare ed entrerà chiunque.",
     offConfirm: "Disattiva",

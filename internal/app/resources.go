@@ -1,6 +1,12 @@
 package app
 
 import (
+	"errors"
+	"slices"
+	"strings"
+	"unicode"
+
+	"github.com/heylatch/latchadmin/internal/bridge"
 	"github.com/heylatch/latchadmin/internal/resources"
 	"github.com/heylatch/latchadmin/internal/supervisor"
 )
@@ -12,6 +18,19 @@ func (a *App) Idle(id string) error {
 		return errBusy
 	}
 	return nil
+}
+
+// ErrManagedResource refuses to stop, disable or remove the latchadmin resource like any other: bans and who can join
+// depend on it, and turning it off is a setting with its own checks.
+var ErrManagedResource = errors.New("this is LatchAdmin's own resource, and bans and who can join depend on it. Turn it off under In-game features on the server's Settings tab")
+
+// ManagedResource reports whether a console command with this resource name would reach LatchAdmin's own resource. The
+// console trims a command and splits it at blanks, so the name counts when any word of it is "latchadmin".
+func ManagedResource(dir, name string) bool {
+	words := strings.FieldsFunc(name, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("._-", r)
+	})
+	return slices.ContainsFunc(words, func(w string) bool { return strings.EqualFold(w, bridge.Folder) }) && bridge.Installed(dir)
 }
 
 // DisableResource moves a resource to resources-disabled/, stopping it first on a running server.
@@ -37,6 +56,9 @@ func (a *App) withResourceStopped(id, dir, folder string, move func() error) err
 	p := a.Proc(id)
 	running := p.Status().State == supervisor.Running
 	name := resourceNameOf(dir, folder)
+	if ManagedResource(dir, folder) || ManagedResource(dir, name) {
+		return ErrManagedResource
+	}
 	if running {
 		_ = p.Send("stop " + name)
 	}

@@ -500,17 +500,8 @@ func Browse(path string) (DirListing, error) {
 
 // ---------- Config files ----------
 
-// The MafiaHub server token never goes to the browser: the editor shows this instead and saving it keeps the
-// stored token.
-const tokenMask = "********"
+// tokenKey holds the MafiaHub server token in server.json.
 const tokenKey = "server-token"
-
-// secretKey reports whether a server.json value is a secret ("server-token", "package-secret"): the editor shows
-// it masked, and saving the mask keeps the stored value.
-func secretKey(k string) bool {
-	k = strings.ToLower(k)
-	return strings.Contains(k, "token") || strings.Contains(k, "secret")
-}
 
 func readConfigMap(dir string) (map[string]any, error) {
 	raw, err := os.ReadFile(filepath.Join(dir, "server.json"))
@@ -521,7 +512,7 @@ func readConfigMap(dir string) (map[string]any, error) {
 		return nil, err
 	}
 	var m map[string]any
-	if err := json.Unmarshal(raw, &m); err != nil {
+	if err := decodeJSON(raw, &m); err != nil {
 		return nil, fmt.Errorf("server.json isn't valid JSON: %w", err)
 	}
 	if m == nil {
@@ -540,7 +531,7 @@ func TokenSet(dir string) bool {
 	return strings.TrimSpace(s) != ""
 }
 
-// ReadConfig returns server.json with the server token masked.
+// ReadConfig returns server.json with its secrets masked.
 func ReadConfig(dir string) (json.RawMessage, error) {
 	m, err := readConfigMap(dir)
 	if err != nil {
@@ -549,17 +540,12 @@ func ReadConfig(dir string) (json.RawMessage, error) {
 			return nil, err
 		}
 		// Broken JSON is shown as is so it can be fixed; a secret in it can't be masked reliably, so refuse.
-		if low := strings.ToLower(string(raw)); strings.Contains(low, "token") || strings.Contains(low, "secret") {
+		if IsSecretKey(string(raw)) {
 			return nil, err
 		}
 		return raw, nil
 	}
-	for k, v := range m {
-		if s, ok := v.(string); ok && s != "" && secretKey(k) {
-			m[k] = tokenMask
-		}
-	}
-	return json.MarshalIndent(m, "", "  ")
+	return json.MarshalIndent(masked(m, false), "", "  ")
 }
 
 // SetToken stores or clears the MafiaHub server token.
@@ -603,22 +589,21 @@ func SetConfigPort(dir string, port int) error {
 // WriteConfig validates and saves server.json, keeping the previous one as server.json.bak.
 func WriteConfig(dir string, raw []byte) error {
 	var v map[string]any
-	if err := json.Unmarshal(raw, &v); err != nil {
+	if err := decodeJSON(raw, &v); err != nil {
 		return fmt.Errorf("not valid JSON: %w", err)
 	}
-	// The editor shows secrets masked; saving the mask keeps the stored value.
 	old, _ := readConfigMap(dir)
-	for k, val := range v {
-		if s, _ := val.(string); s == tokenMask && secretKey(k) {
-			if t, ok := old[k]; ok {
-				v[k] = t
-			} else {
-				delete(v, k)
-			}
-		}
+	if _, ok := old[tokenKey]; !ok && v[tokenKey] == tokenMask {
+		delete(v, tokenKey) // the token was removed on its own card meanwhile
 	}
+	full, err := unmasked(v, old, false, "")
+	if err != nil {
+		return err
+	}
+	v, _ = full.(map[string]any)
 	if p, ok := v["port"]; ok {
-		if f, ok := p.(float64); !ok || f < 1 || f > 65535 || f != float64(int(f)) {
+		n, _ := p.(json.Number)
+		if f, err := n.Float64(); err != nil || f < 1 || f > 65535 || f != float64(int(f)) {
 			return errors.New("port must be a whole number between 1 and 65535")
 		}
 	}
@@ -668,22 +653,44 @@ func dataPath(dir, name string) (string, error) {
 	return filepath.Join(dir, "data", name), nil
 }
 
-func ReadDataFile(dir, name string) ([]byte, error) {
+// ErrHiddenFile is a damaged file that may hold secrets, for someone who may not see them.
+var ErrHiddenFile = errors.New("this file isn't valid JSON, so the secrets in it can't be hidden. Only users who can edit the configuration see it")
+
+// ReadDataFile returns a data/*.json file as it is, or with its secrets masked (for someone who can't edit it).
+func ReadDataFile(dir, name string, mask bool) ([]byte, error) {
 	p, err := dataPath(dir, name)
 	if err != nil {
 		return nil, err
 	}
-	return os.ReadFile(p)
+	raw, err := os.ReadFile(p)
+	if err != nil || !mask {
+		return raw, err
+	}
+	var v any
+	if err := decodeJSON(raw, &v); err != nil {
+		if IsSecretKey(string(raw)) {
+			return nil, ErrHiddenFile
+		}
+		return raw, nil
+	}
+	return json.MarshalIndent(masked(v, false), "", "  ")
 }
 
-// WriteDataFile saves a data/*.json file after checking it parses.
+// WriteDataFile saves a data/*.json file after checking it parses. Editors get the file as it is, so a mask in it comes
+// from a page opened without the right to edit; it must not replace the secret.
 func WriteDataFile(dir, name string, raw []byte) error {
 	p, err := dataPath(dir, name)
 	if err != nil {
 		return err
 	}
-	if !json.Valid(raw) {
-		return errors.New("not valid JSON")
+	var v, old any
+	if err := decodeJSON(raw, &v); err != nil {
+		return fmt.Errorf("not valid JSON: %w", err)
+	}
+	if hasMask(v, false) {
+		if cur, err := os.ReadFile(p); err != nil || decodeJSON(cur, &old) != nil || !hasMask(old, false) {
+			return errors.New("this text was opened with its secrets hidden (" + tokenMask + "). Reload the page and make the change again")
+		}
 	}
 	return saveWithBackup(p, raw)
 }

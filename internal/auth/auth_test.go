@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"strconv"
 	"testing"
 	"time"
 )
@@ -62,5 +63,17 @@ func TestLimiter(t *testing.T) {
 	l.Refund("ip")
 	if ok, _ := l.Take("ip"); !ok {
 		t.Fatal("refund didn't give the try back")
+	}
+}
+
+func TestLimiterForgetsOldKeys(t *testing.T) {
+	l := NewLimiter(2, 20*time.Millisecond)
+	for i := 0; i < 100; i++ {
+		l.Take(strconv.Itoa(i))
+	}
+	time.Sleep(50 * time.Millisecond)
+	l.Take("new")
+	if len(l.hits) != 1 {
+		t.Fatalf("%d keys kept", len(l.hits))
 	}
 }

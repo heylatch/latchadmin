@@ -77,19 +77,41 @@ func (p *Proc) Query(command string, match func(string) (bool, bool), quiet, tim
 	return append([]string(nil), c.lines...), nil
 }
 
-var playersRe = regexp.MustCompile(`Players:\s*(\d+)\s*/\s*(\d+)`)
+// The answer to "status", each line written by the server itself:
+//
+//	[11:04:06] [info] [Server] Server status:
+//	[11:04:06] [info] [Server]   Name: My server
+//	[11:04:06] [info] [Server]   Host: 0.0.0.0:27015
+//	[11:04:06] [info] [Server]   Players: 3/64
+//
+// Whole lines are matched, and the count only after the heading: chat, player names and script output end up in the
+// same stream, and nothing in them may pass for the player count.
+var (
+	statusHead = regexp.MustCompile(`^\[\d{2}:\d{2}:\d{2}\] \[info\] \[Server\] Server status:\s*$`)
+	statusLine = regexp.MustCompile(`^\[\d{2}:\d{2}:\d{2}\] \[info\] \[Server\] {2,}(?:Name|Host): `)
+	playersRe  = regexp.MustCompile(`^\[\d{2}:\d{2}:\d{2}\] \[info\] \[Server\] {2,}Players: (\d+)/(\d+)\s*$`)
+)
 
-// RefreshPlayers reads the player count with "status". ok is false when the server didn't answer with a count.
-func (p *Proc) RefreshPlayers() (n int, ok bool) {
-	lines, err := p.Query("status", func(l string) (bool, bool) {
+// statusMatcher picks the lines of one answer to "status" out of the server's output.
+func statusMatcher() func(l string) (take, done bool) {
+	started := false
+	return func(l string) (bool, bool) {
 		switch {
-		case strings.Contains(l, "] Server status:"), strings.Contains(l, "]   Name:"), strings.Contains(l, "]   Host:"):
+		case statusHead.MatchString(l):
+			started = true
 			return true, false
-		case playersRe.MatchString(l):
+		case started && statusLine.MatchString(l):
+			return true, false
+		case started && playersRe.MatchString(l):
 			return true, true
 		}
 		return false, false
-	}, 500*time.Millisecond, 3*time.Second)
+	}
+}
+
+// RefreshPlayers reads the player count with "status". ok is false when the server didn't answer with a count.
+func (p *Proc) RefreshPlayers() (n int, ok bool) {
+	lines, err := p.Query("status", statusMatcher(), 500*time.Millisecond, 3*time.Second)
 	if err != nil {
 		return 0, false
 	}

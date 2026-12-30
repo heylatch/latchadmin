@@ -294,6 +294,7 @@ export default {
     restart: "Restart now",
     ensure: "Start if stopped",
     stopNow: "Stop now",
+    managedHelp: "Bans and who can join depend on LatchAdmin's own resource. Turn it off under “{{feature}}” on the “{{tab}}” tab.",
     enable: "Enable",
     disable: "Disable",
     remove: "Remove",
@@ -888,7 +889,7 @@ export default {
       },
       "updates.scripts": {
         label: "Latch scripts",
-        help: "Install and update Latch scripts and choose how they update.",
+        help: "Update installed Latch scripts and choose how they update. Installing a script that isn't on the server yet also needs “Manage resources”.",
       },
       "panel.users": {
         label: "Manage users",
@@ -1241,6 +1242,9 @@ export default {
     statusStopped: "Server stopped",
     enable: "Run the latchadmin resource",
     enableHelp: "Turns notices, the in-game menu, the whitelist, bans, reports and the queue on or off together. Takes effect at the server's next start.",
+    offNeedsBan: "You can't turn it off while bans are active: that also needs the “Ban players” permission.",
+    offNeedsJoin: "You can't turn it off while not everyone may join: that also needs the “Manage who can join” permission.",
+    offNeedsBoth: "You can't turn it off while bans are active and not everyone may join: that also needs the “Ban players” and “Manage who can join” permissions.",
     offTitle: "Turn off the latchadmin resource?",
     offText: "Bans and who can join are only checked by this resource. After the server's next start, banned players can join again and anyone gets in.",
     offConfirm: "Turn off",

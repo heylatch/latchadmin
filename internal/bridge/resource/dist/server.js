@@ -2207,6 +2207,10 @@ function allowed(c, p) {
   turnedAway(p, { why });
   return false;
 }
+function inForce() {
+  const s2 = current;
+  return s2 ? s2.whitelistOn || s2.bans.length > 0 : !off;
+}
 function install() {
   if (!Events || typeof Events.on !== "function") return;
   try {
@@ -2215,6 +2219,7 @@ function install() {
         await check2(c);
       } catch (error) {
         log(`Access check failed: ${String(error)}`);
+        if (inForce() && pending(c)) reject(c, text("starting"));
       }
     });
   } catch {

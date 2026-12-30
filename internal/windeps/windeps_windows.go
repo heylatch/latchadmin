@@ -13,6 +13,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/heylatch/latchadmin/internal/fsx"
 )
 
 // Check looks for the Visual C++ runtime in Windows' own folder, where the Redistributable puts it.
@@ -62,7 +64,9 @@ func searchDirs() []string {
 // Install downloads the Redistributable into dir, checks that Microsoft signed it and runs it without a window.
 // Windows itself asks for permission when the panel doesn't run as administrator.
 func Install(ctx context.Context, dir string, progress func(stage string, done, total int64)) (reboot bool, err error) {
-	tmp, err := os.MkdirTemp(dir, "vc-redist-")
+	// Only the panel's user and administrators get into the folder: the installer runs with administrator rights, and
+	// would load a DLL somebody put next to it.
+	tmp, err := fsx.MkdirPrivate(dir, "vc-redist-")
 	if err != nil {
 		return false, err
 	}

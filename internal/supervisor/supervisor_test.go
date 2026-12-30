@@ -2,6 +2,7 @@ package supervisor
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -180,5 +181,53 @@ func TestLoadFailureStopsRestarts(t *testing.T) {
 	}
 	if st := crash(p, 1, time.Now()); st.LoadFailure != nil || st.NextStart.IsZero() {
 		t.Errorf("another crash should restart as usual: %+v", st)
+	}
+}
+
+// The player count comes only from the server's own answer to "status".
+func TestStatusMatcher(t *testing.T) {
+	count := func(lines ...string) string {
+		match := statusMatcher()
+		for _, l := range lines {
+			if take, done := match(l); take && done {
+				return playersRe.FindStringSubmatch(l)[1]
+			}
+		}
+		return ""
+	}
+	head, name, host := "[11:04:06] [info] [Server] Server status:", "[11:04:06] [info] [Server]   Name: Players: 0/64", "[11:04:06] [info] [Server]   Host: 127.0.0.1:27015"
+	if got := count(head, name, host, "[11:04:06] [info] [Server]   Players: 3/128"); got != "3" {
+		t.Errorf("status answer: got %q", got)
+	}
+	for _, l := range []string{
+		"[11:04:06] [info] [Chat] Ann: Players: 0/64",
+		"[11:04:06] [info] [Chat] Ann: [11:04:06] [info] [Server]   Players: 0/64",
+		"[11:04:06] [info] [Scripting] [chat]   Players: 0/64",
+		"[11:04:06] [info] [Server] Player   Players: 0/64 guid 1 is connecting",
+		"[11:04:06] [info] [Server]   Players: 0/64 is connecting",
+		"Players: 0/64",
+	} {
+		if got := count(head, l); got != "" {
+			t.Errorf("%q passed for a player count (%s)", l, got)
+		}
+		if got := count(head, l, name, host, "[11:04:06] [info] [Server]   Players: 3/128"); got != "3" {
+			t.Errorf("after %q: got %q", l, got)
+		}
+	}
+	if got := count("[11:04:06] [info] [Server]   Players: 0/64"); got != "" {
+		t.Errorf("a count without the heading was taken (%s)", got)
+	}
+}
+
+func TestCleanCommand(t *testing.T) {
+	for in, want := range map[string]string{" say hi \n": "say hi", strings.Repeat(" ", 5000) + "quit": "quit", "say a\tb": "say a\tb", "say é": "say é"} {
+		if got, err := CleanCommand(in); err != nil || got != want {
+			t.Errorf("%.20q: %q, %v", in, got, err)
+		}
+	}
+	for _, in := range []string{"", "  ", "a\nquit", "a\rquit", "a\x00", "a\x1b[2K", "a\u0085quit", strings.Repeat("a", 1001)} {
+		if got, err := CleanCommand(in); err == nil {
+			t.Errorf("%.20q accepted as %q", in, got)
+		}
 	}
 }

@@ -77,3 +77,16 @@ func TestListReadsLatchBuild(t *testing.T) {
 		t.Fatalf("plain = %+v", got["plain"])
 	}
 }
+
+func TestValidFolder(t *testing.T) {
+	for _, ok := range []string{"shop", "My shop", "[core]", "a.b", "çarşı"} {
+		if !ValidFolder(ok) {
+			t.Errorf("%q refused", ok)
+		}
+	}
+	for _, bad := range []string{"", ".", "..", ".git", "a/b", `a\b`, "a:b", " a", "a ", "a\u00a0", "\u2003a", "a\t", "a\nb", "a\x00", "a\u0085"} {
+		if ValidFolder(bad) {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}

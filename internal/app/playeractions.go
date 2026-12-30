@@ -836,11 +836,12 @@ func (a *App) runCall(sv store.Server, u store.User, by Actor, op string, args C
 	ok := CallResult{OK: true}
 	switch op {
 	case "announce":
-		if _, err := a.announce(id, args.Title, args.Text, u.Username, by.source()); err != nil {
+		title, text := CleanNotice(args.Title, args.Text)
+		if _, err := a.announce(id, title, text, u.Username, by.source()); err != nil {
 			return ok, inputf("%s", sentenceCase(err.Error()))
 		}
-		a.Players.Log(id, by.log(players.LogEntry{Action: "announce", Detail: strings.TrimSpace(clean(args.Title, 80) + " " + clean(args.Text, 400))}))
-		a.audit(by, "server.announce", sv.Name, map[string]string{"title": args.Title, "text": args.Text})
+		a.Players.Log(id, by.log(players.LogEntry{Action: "announce", Detail: strings.TrimSpace(title + " " + text)}))
+		a.audit(by, "server.announce", sv.Name, map[string]string{"title": title, "text": text})
 		return ok, nil
 	case "kick":
 		return ok, a.KickPlayer(id, by, args.AccountID, args.Reason)

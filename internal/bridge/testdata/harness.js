@@ -1142,6 +1142,33 @@ async function arcaneStartFails() {
   check("gate: a player who left isn't rejected", c.rejected === null);
 }
 
+async function gateFails() {
+  // A check that throws turns the player away while bans or a join mode are in force, and only then.
+  const lp = panel();
+  const ev = events();
+  const s = server({ fetch: lp.fetch, Events: ev, PlayerManager: { getAll: () => [] }, Player: ArcanePlayer }, { LATCHADMIN_BRIDGE_URL: "http://x/bridge", LATCHADMIN_BRIDGE_TOKEN: TOKEN });
+  await wait(50);
+  const join = async (over) => {
+    if (over) await lp.reply({ notices: [], commands: [], sync: baseSync(over) });
+    vm.runInContext("var realNow = Date.now; Date.now = () => { throw new Error('clock') }", s.ctx);
+    const c = conn(WL);
+    await ev.fire("playerConnecting", c);
+    vm.runInContext("Date.now = realNow", s.ctx);
+    return c.rejected;
+  };
+  const none = { whitelist: { on: false, ids: [] }, bans: [] };
+  const got = [
+    await join(),
+    await join({ rev: "000000000001" }),
+    await join({ rev: "000000000002", whitelist: { on: false, ids: [] } }),
+    await join({ rev: "000000000003", whitelist: { on: true, adminsOnly: true, ids: [] }, bans: [] }),
+    await join({ rev: "000000000004", ...none }),
+  ];
+  const waiting = "The server is starting. Try again in a moment.";
+  check("gate: a failing check turns players away while bans or a join mode are in force", got[0] === waiting && got[1] === "Starting." && got[2] === "Starting." && got[3] === "Starting.", got);
+  check("gate: a failing check lets players in when everyone may join", got[4] === null && s.logs.filter((l) => l.includes("Access check failed")).length === 5, [got[4], s.logs]);
+}
+
 async function reportQueue() {
   // Only the newest players snapshot is sent; a batch the panel finds too large (413) goes again in halves.
   const lp = panel();
@@ -1416,6 +1443,7 @@ async function clientTests() {
     await queueTests();
     await reportTests();
     await arcaneStartFails();
+    await gateFails();
     await reportQueue();
     await others();
     m2o();

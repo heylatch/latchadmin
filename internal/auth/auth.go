@@ -219,6 +219,7 @@ type Limiter struct {
 	max    int
 	window time.Duration
 	hits   map[string][]time.Time
+	swept  time.Time
 }
 
 func NewLimiter(max int, window time.Duration) *Limiter {
@@ -247,6 +248,12 @@ func (l *Limiter) Take(key string) (bool, time.Duration) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := time.Now()
+	if now.Sub(l.swept) > l.window { // forget keys nobody has come back with
+		for k := range l.hits {
+			l.prune(k, now)
+		}
+		l.swept = now
+	}
 	h := l.prune(key, now)
 	if len(h) >= l.max {
 		return false, l.window - now.Sub(h[0])

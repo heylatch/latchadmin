@@ -294,6 +294,7 @@ export default {
     restart: "Redémarrer maintenant",
     ensure: "Démarrer si arrêtée",
     stopNow: "Arrêter maintenant",
+    managedHelp: "Les bannissements et qui peut rejoindre dépendent de la ressource de LatchAdmin. Désactivez-la sous « {{feature}} », dans l'onglet « {{tab}} ».",
     enable: "Activer",
     disable: "Désactiver",
     remove: "Retirer",
@@ -888,7 +889,7 @@ export default {
       },
       "updates.scripts": {
         label: "Scripts Latch",
-        help: "Installer et mettre à jour les scripts Latch et choisir comment ils se mettent à jour.",
+        help: "Mettre à jour les scripts Latch installés et choisir comment ils se mettent à jour. Installer un script qui n'est pas encore sur le serveur demande aussi « Gérer les ressources ».",
       },
       "panel.users": {
         label: "Gérer les utilisateurs",
@@ -1241,6 +1242,9 @@ export default {
     statusStopped: "Serveur arrêté",
     enable: "Exécuter la ressource latchadmin",
     enableHelp: "Active ou désactive ensemble les notifications, le menu en jeu, la whitelist, les bannissements, les signalements et la file d'attente. Prend effet au prochain démarrage du serveur.",
+    offNeedsBan: "Vous ne pouvez pas la désactiver tant que des bannissements sont actifs : il faut aussi la permission « Bannir des joueurs ».",
+    offNeedsJoin: "Vous ne pouvez pas la désactiver tant que tout le monde ne peut pas rejoindre : il faut aussi la permission « Gérer qui peut rejoindre ».",
+    offNeedsBoth: "Vous ne pouvez pas la désactiver tant que des bannissements sont actifs et que tout le monde ne peut pas rejoindre : il faut aussi les permissions « Bannir des joueurs » et « Gérer qui peut rejoindre ».",
     offTitle: "Désactiver la ressource latchadmin ?",
     offText: "Seule cette ressource vérifie les bannissements et qui peut rejoindre. Après le prochain démarrage du serveur, les joueurs bannis pourront revenir et tout le monde pourra entrer.",
     offConfirm: "Désactiver",

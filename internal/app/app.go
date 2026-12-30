@@ -74,8 +74,13 @@ type App struct {
 }
 
 func New(dataDir string) (*App, error) {
+	_, err := os.Stat(dataDir)
+	fresh := errors.Is(err, os.ErrNotExist)
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return nil, err
+	}
+	if fresh {
+		protectData(dataDir, nil) // before anything is written into it
 	}
 	if err := secret.Init(dataDir); err != nil {
 		return nil, err
@@ -83,6 +88,9 @@ func New(dataDir string) (*App, error) {
 	st, err := store.Open(dataDir)
 	if err != nil {
 		return nil, err
+	}
+	if !fresh {
+		protectData(dataDir, st.Servers())
 	}
 	a := &App{Store: st, DataDir: dataDir, procs: map[string]*supervisor.Proc{}, Jobs: newJobs(), Logf: log.Printf, Metrics: metrics.Open(filepath.Join(dataDir, "metrics.json.gz")), notes: make(chan notify.Event, 200), started: time.Now(),
 		Players: players.Open(filepath.Join(dataDir, "players"))}

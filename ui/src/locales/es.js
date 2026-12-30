@@ -294,6 +294,7 @@ export default {
     restart: "Reiniciar ahora",
     ensure: "Iniciar si está detenido",
     stopNow: "Detener ahora",
+    managedHelp: "Los baneos y quién puede entrar dependen del recurso propio de LatchAdmin. Desactívalo en «{{feature}}», en la pestaña «{{tab}}».",
     enable: "Activar",
     disable: "Desactivar",
     remove: "Quitar",
@@ -888,7 +889,7 @@ export default {
       },
       "updates.scripts": {
         label: "Scripts de Latch",
-        help: "Instalar y actualizar scripts de Latch y elegir cómo se actualizan.",
+        help: "Actualizar los scripts de Latch instalados y elegir cómo se actualizan. Instalar un script que aún no está en el servidor requiere además «Gestionar recursos».",
       },
       "panel.users": {
         label: "Gestionar usuarios",
@@ -1241,6 +1242,9 @@ export default {
     statusStopped: "Servidor detenido",
     enable: "Ejecutar el recurso latchadmin",
     enableHelp: "Activa o desactiva a la vez los avisos, el menú en el juego, la whitelist, los baneos, los reportes y la cola. Se aplica en el próximo arranque del servidor.",
+    offNeedsBan: "No puedes desactivarlo mientras haya baneos activos: también necesitas el permiso «Banear jugadores».",
+    offNeedsJoin: "No puedes desactivarlo mientras no pueda entrar todo el mundo: también necesitas el permiso «Gestionar quién puede entrar».",
+    offNeedsBoth: "No puedes desactivarlo mientras haya baneos activos y no pueda entrar todo el mundo: también necesitas los permisos «Banear jugadores» y «Gestionar quién puede entrar».",
     offTitle: "¿Desactivar el recurso latchadmin?",
     offText: "Solo este recurso comprueba los baneos y quién puede entrar. Tras el próximo arranque del servidor, los jugadores baneados podrán volver a entrar y entrará cualquiera.",
     offConfirm: "Desactivar",
