@@ -22,7 +22,7 @@ import { ServerControls } from "@/pages/overview"
 import ConfigTab from "@/pages/server/config"
 import ConsoleTab from "@/pages/server/console"
 import PerformanceTab from "@/pages/server/performance"
-import PlayersTab, { PLAYER_PERMS } from "@/pages/server/players"
+import PlayersTab, { CountBadge, PLAYER_PERMS } from "@/pages/server/players"
 import ResourcesTab from "@/pages/server/resources"
 import ScriptsTab from "@/pages/server/scripts"
 import SettingsTab from "@/pages/server/settings"
@@ -226,7 +226,9 @@ export default function ServerPage() {
 
   return (
     <Query query={query}>
-      {(server) => (
+      {(server) => {
+        const openReports = server.ingame?.reports?.open ?? 0
+        return (
         <div className="space-y-6">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
             <div className="min-w-0 space-y-1">
@@ -266,14 +268,18 @@ export default function ServerPage() {
             <TabsList className="flex-wrap group-data-horizontal/tabs:h-auto">
               {tabs.map((x) => (
                 <TabsTrigger key={x.id} value={x.id} asChild>
-                  <Link to={x.id === tabs[0].id ? `/servers/${id}` : `/servers/${id}/${x.id}`}>{t(`server.tabs.${x.id}`)}</Link>
+                  <Link to={x.id === tabs[0].id ? `/servers/${id}` : `/servers/${id}/${x.id}`}>
+                    {t(`server.tabs.${x.id}`)}
+                    {x.id === "players" && <CountBadge n={openReports} label={t("players.reports.badge", { n: openReports })} />}
+                  </Link>
                 </TabsTrigger>
               ))}
             </TabsList>
           </Tabs>
           <current.el key={id} server={server} reload={reload} />
         </div>
-      )}
+        )
+      }}
     </Query>
   )
 }

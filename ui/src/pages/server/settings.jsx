@@ -17,6 +17,7 @@ import { ConfirmButton, ErrorNote } from "@/components/common"
 import { api } from "@/lib/api"
 import { formatRelative, formatSoon, isZeroTime, weekdays } from "@/lib/format"
 import { useCan } from "@/lib/session"
+import { AutoBanCard } from "@/pages/server/auto-ban"
 import { NoticesCard } from "@/pages/server/notices"
 
 const ALL_DAYS = ["0", "1", "2", "3", "4", "5", "6"]
@@ -342,6 +343,7 @@ export default function SettingsTab({ server, reload }) {
       </div>
       <div className="space-y-6">
         <NoticesCard server={server} reload={reload} />
+        <AutoBanCard server={server} reload={reload} />
         {can("server.remove") && (
           <Card>
             <CardHeader>

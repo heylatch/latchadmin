@@ -30,10 +30,10 @@ function useDebounced(value, ms = 300) {
   return v
 }
 
-const matches = (q, ...fields) => !q || fields.some((f) => String(f ?? "").toLowerCase().includes(q))
+export const matches = (q, ...fields) => !q || fields.some((f) => String(f ?? "").toLowerCase().includes(q))
 
 // PlayerName is the player's name, a button opening their details when the user may see them.
-function PlayerName({ entry, onOpen }) {
+export function PlayerName({ entry, onOpen }) {
   const name = entry.name || shortId(entry.accountId)
   if (!onOpen) return <span className="font-medium">{name}</span>
   return (
@@ -52,6 +52,74 @@ function SearchBox({ value, onChange, label, className }) {
   )
 }
 
+// EntryList is a list of players staff put together by hand (the whitelist, the queue's priority list): search, add,
+// remove. ns is where its texts are.
+export function EntryList({ ns, entries, description, onAdd, onOpen, onRemove }) {
+  const { t } = useTranslation()
+  const [filter, setFilter] = useState("")
+  const f = filter.trim().toLowerCase()
+  const rows = entries.filter((e) => matches(f, e.name, e.accountId, e.note))
+  return (
+    <Section
+      title={t(`${ns}.entries`, { n: entries.length })}
+      description={description}
+      action={
+        <Button size="sm" variant="outline" onClick={onAdd}>
+          <PlusIcon aria-hidden="true" />
+          {t("players.wl.addPlayer")}
+        </Button>
+      }>
+      {entries.length > 0 && <SearchBox value={filter} onChange={setFilter} label={t(`${ns}.search`)} />}
+      {!entries.length ? (
+        <EmptyState icon={ListChecksIcon} title={t(`${ns}.emptyTitle`)} description={t(`${ns}.emptyText`)} />
+      ) : !rows.length ? (
+        <EmptyState icon={SearchIcon} title={t("players.noMatch", { query: filter })}>
+          <Button variant="outline" size="sm" onClick={() => setFilter("")}>
+            {t("players.clearSearch")}
+          </Button>
+        </EmptyState>
+      ) : (
+        <div className="rounded-xl border">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>{t("players.name")}</TableHead>
+                <TableHead>{t("players.accountId")}</TableHead>
+                <TableHead className="hidden md:table-cell">{t("players.wl.note")}</TableHead>
+                <TableHead className="hidden lg:table-cell">{t("players.wl.addedCol")}</TableHead>
+                <TableHead className="w-10">
+                  <span className="sr-only">{t("common.actions")}</span>
+                </TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {rows.map((e) => (
+                <TableRow key={e.accountId}>
+                  <TableCell>
+                    <PlayerName entry={e} onOpen={onOpen} />
+                  </TableCell>
+                  <TableCell>
+                    <AccountId value={e.accountId} />
+                  </TableCell>
+                  <TableCell className="hidden max-w-64 truncate text-muted-foreground md:table-cell" title={e.note || undefined}>
+                    {e.note || "—"}
+                  </TableCell>
+                  <TableCell className="hidden text-muted-foreground lg:table-cell">{t("players.detail.byAt", { by: e.addedBy || "?", when: formatDateTime(e.addedAt) })}</TableCell>
+                  <TableCell>
+                    <Button variant="ghost" size="icon-sm" onClick={() => onRemove(e)} aria-label={t(`${ns}.removeFor`, { name: e.name || e.accountId })}>
+                      <XIcon aria-hidden="true" />
+                    </Button>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </div>
+      )}
+    </Section>
+  )
+}
+
 // ---------- Who can join ----------
 
 const JOIN_MODES = ["everyone", "admins", "whitelist"]
@@ -65,7 +133,6 @@ export function WhitelistSection({ server, query, caps, onAdd, onOpen }) {
   const [switching, setSwitching] = useState(null)
   const [removing, setRemoving] = useState(null)
   const [busy, setBusy] = useState(null)
-  const [filter, setFilter] = useState("")
 
   async function setMode(mode) {
     setSwitching(mode)
@@ -98,8 +165,6 @@ export function WhitelistSection({ server, query, caps, onAdd, onOpen }) {
         const requests = wl.requests ?? []
         const admins = wl.admins ?? []
         const limited = wl.mode !== "everyone"
-        const f = filter.trim().toLowerCase()
-        const rows = entries.filter((e) => matches(f, e.name, e.accountId, e.note))
         const resourceOff = server.notices?.enabled === false
         const requestsSection = (
           <Section title={t("players.wl.requests", { n: requests.length })} description={t("players.wl.requestsText")}>
@@ -217,63 +282,7 @@ export function WhitelistSection({ server, query, caps, onAdd, onOpen }) {
             </Card>
 
             {(wl.mode !== "whitelist" || !requests.length) && requestsSection}
-            <Section
-              title={t("players.wl.entries", { n: entries.length })}
-              description={wl.mode !== "whitelist" && entries.length ? t("players.wl.listUnused") : undefined}
-              action={
-                <Button size="sm" variant="outline" onClick={onAdd}>
-                  <PlusIcon aria-hidden="true" />
-                  {t("players.wl.addPlayer")}
-                </Button>
-              }>
-              {entries.length > 0 && <SearchBox value={filter} onChange={setFilter} label={t("players.wl.search")} />}
-              {!entries.length ? (
-                <EmptyState icon={ListChecksIcon} title={t("players.wl.emptyTitle")} description={t("players.wl.emptyText")} />
-              ) : !rows.length ? (
-                <EmptyState icon={SearchIcon} title={t("players.noMatch", { query: filter })}>
-                  <Button variant="outline" size="sm" onClick={() => setFilter("")}>
-                    {t("players.clearSearch")}
-                  </Button>
-                </EmptyState>
-              ) : (
-                <div className="rounded-xl border">
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>{t("players.name")}</TableHead>
-                        <TableHead>{t("players.accountId")}</TableHead>
-                        <TableHead className="hidden md:table-cell">{t("players.wl.note")}</TableHead>
-                        <TableHead className="hidden lg:table-cell">{t("players.wl.addedCol")}</TableHead>
-                        <TableHead className="w-10">
-                          <span className="sr-only">{t("common.actions")}</span>
-                        </TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {rows.map((e) => (
-                        <TableRow key={e.accountId}>
-                          <TableCell>
-                            <PlayerName entry={e} onOpen={onOpen} />
-                          </TableCell>
-                          <TableCell>
-                            <AccountId value={e.accountId} />
-                          </TableCell>
-                          <TableCell className="hidden max-w-64 truncate text-muted-foreground md:table-cell" title={e.note || undefined}>
-                            {e.note || "—"}
-                          </TableCell>
-                          <TableCell className="hidden text-muted-foreground lg:table-cell">{t("players.detail.byAt", { by: e.addedBy || "?", when: formatDateTime(e.addedAt) })}</TableCell>
-                          <TableCell>
-                            <Button variant="ghost" size="icon-sm" onClick={() => setRemoving(e)} aria-label={t("players.wl.removeFor", { name: e.name || e.accountId })}>
-                              <XIcon aria-hidden="true" />
-                            </Button>
-                          </TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                </div>
-              )}
-            </Section>
+            <EntryList ns="players.wl" entries={entries} description={wl.mode !== "whitelist" && entries.length ? t("players.wl.listUnused") : undefined} onAdd={onAdd} onOpen={onOpen} onRemove={setRemoving} />
 
             <ConfirmDialog
               open={asking === "admins"}
@@ -475,7 +484,12 @@ export function HistorySection({ server, bump, onOpen }) {
                               {t("players.flags.warnings", { count: p.warnings })}
                             </Badge>
                           )}
-                          {!p.whitelisted && !p.banned && !p.warnings && <span className="text-muted-foreground">—</span>}
+                          {p.notes > 0 && (
+                            <Badge variant="outline" className="font-normal">
+                              {t("players.flags.notes", { count: p.notes })}
+                            </Badge>
+                          )}
+                          {!p.whitelisted && !p.banned && !p.warnings && !p.notes && <span className="text-muted-foreground">—</span>}
                         </span>
                       </TableCell>
                     </TableRow>

@@ -63,6 +63,12 @@ export function formatSeconds(sec) {
   return unit(m, "minute")
 }
 
+// formatHours is a length given in hours, written out: whole days as days ("7 days", "36 hours").
+export function formatHours(hours) {
+  const [n, u] = hours % 24 === 0 ? [hours / 24, "day"] : [hours, "hour"]
+  return new Intl.NumberFormat(locale(), { style: "unit", unit: u, unitDisplay: "long" }).format(n)
+}
+
 export const isZeroTime = (v) => !v || String(v).startsWith("0001")
 
 // panelClock reads the wall-clock time a server-sent time carries in its own UTC offset, which is the panel
