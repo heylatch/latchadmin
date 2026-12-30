@@ -340,6 +340,10 @@ func TestAuditTexts(t *testing.T) {
 		{"a\tb\nc", "a b c"},
 		{"say \u202egnp\u200b\x1b[2K", `say \u{202e}gnp\u{200b}\u{1b}[2K`},
 		{"<ş> \"q\" \\ \U0001f468\u200d\U0001f469", "<ş> \"q\" \\ \U0001f468\u200d\U0001f469"},
+		{"\u2764\ufe0f\u200d\U0001f525 \u0646\u200c\u0647", "\u2764\ufe0f\u200d\U0001f525 \u0646\u200c\u0647"},
+		{"a\u3164\u2800b\u115f", `a\u{3164}\u{2800}b\u{115f}`},
+		{"a\ufe0f\ufe0fb \ufe0fc", "a\ufe0f" + `\u{fe0f}b \u{fe0f}c`},
+		{"a\u200d\u200db\u200d c\u200d", `a\u{200d}\u{200d}b\u{200d} c\u{200d}`},
 		{strings.Repeat("é", 1<<20), strings.Repeat("é", maxAuditDetail/2) + "…"},
 	} {
 		s.Audit("owner", "console.command", "Main", map[string]string{"command": c[0]})

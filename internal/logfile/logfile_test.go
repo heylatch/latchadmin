@@ -110,3 +110,62 @@ func TestAppendKeepsSeveralFiles(t *testing.T) {
 		t.Fatalf("read down to line %d", n)
 	}
 }
+
+// A step that fails again and again pushes nothing out: once it works, every line is still there.
+func TestRotateSurvivesFailingSteps(t *testing.T) {
+	defer func(f func(from, to string) error) { rename = f }(rename)
+	real := rename
+	lines := func(from, to int) (s string) {
+		for i := from; i <= to; i++ {
+			s += fmt.Sprintf("line %03d\n", i)
+		}
+		return s
+	}
+	for _, blocked := range []string{"x.jsonl", "x.jsonl.1", "x.jsonl.2"} {
+		p := filepath.Join(t.TempDir(), "x.jsonl")
+		for name, body := range map[string]string{p + ".3": lines(1, 10), p + ".2": lines(11, 20), p + ".1": lines(21, 30), p: lines(31, 130)} {
+			if err := os.WriteFile(name, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		fails := 0
+		rename = func(from, to string) error {
+			if filepath.Base(from) == blocked {
+				fails++
+				return os.ErrPermission
+			}
+			return real(from, to)
+		}
+		for i := 131; i <= 136; i++ {
+			if i == 136 {
+				rename = real
+			}
+			if err := Append(p, fmt.Appendf(nil, "line %03d", i), 900, 4); err != nil {
+				t.Fatal(err)
+			}
+		}
+		n := 136
+		Back(p, func(l []byte) bool {
+			if string(l) != fmt.Sprintf("line %03d", n) {
+				t.Fatalf("%s: got %q, want line %03d", blocked, l, n)
+			}
+			n--
+			return true
+		})
+		if fails != 5 || n != 0 {
+			t.Errorf("%s: %d failures, read down to line %d", blocked, fails, n+1)
+		}
+	}
+	// A file far over the limit stays as it is until its newest part has been saved.
+	p := filepath.Join(t.TempDir(), "x.jsonl")
+	if err := os.WriteFile(p, []byte(lines(1, 200)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rename = func(string, string) error { return os.ErrPermission }
+	if err := Append(p, []byte("line 201"), 900, 4); err == nil {
+		t.Error("a file that can't be cut grew further")
+	}
+	if raw, _ := os.ReadFile(p); string(raw) != lines(1, 200) {
+		t.Errorf("%d bytes left", len(raw))
+	}
+}

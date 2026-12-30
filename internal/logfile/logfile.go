@@ -25,12 +25,12 @@ const MaxKeep = 9
 func older(path string, i int) string { return fmt.Sprintf("%s.%d", path, i) }
 
 // Append adds a line to the log at path. When the line would take the file past limit, a new one starts first and the
-// newest keep older ones stay (1 to MaxKeep), so a log never takes more than (keep+1)*limit bytes. While an old file
-// can't be moved because another program holds it, the log may grow to twice the limit; then lines are refused.
+// newest keep older ones stay (1 to MaxKeep), so a log takes at most (keep+1)*limit bytes. While another program holds
+// a file and it can't be moved, the log may grow by another tenth; then lines are refused.
 func Append(path string, line []byte, limit int64, keep int) error {
 	line = append(line[:len(line):len(line)], '\n')
 	if fi, err := os.Stat(path); err == nil && fi.Size() > 0 && fi.Size()+int64(len(line)) > limit {
-		if err := rotate(path, fi.Size(), limit, keep); err != nil && fi.Size()+int64(len(line)) > 2*limit {
+		if err := rotate(path, fi.Size(), limit, keep); err != nil && fi.Size()+int64(len(line)) > slack(limit) {
 			return err
 		}
 	}
@@ -45,24 +45,47 @@ func Append(path string, line []byte, limit int64, keep int) error {
 	return err
 }
 
+func slack(limit int64) int64 { return limit + limit/10 }
+
+// rename is replaced in tests.
+var rename = fsx.Rename
+
+// rotate moves the log to .1 and the older files up by one, only as far as the first free place: when a step fails,
+// the next try goes on from there and no file is pushed out for nothing.
 func rotate(path string, size, limit int64, keep int) error {
-	for i := keep - 1; i > 0; i-- {
-		if err := fsx.Rename(older(path, i), older(path, i+1)); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if size > slack(limit) {
+		// Written before there was a limit: only its newest part stays.
+		if err := trim(path, limit); err != nil {
 			return err
 		}
 	}
-	if size <= limit {
-		return fsx.Rename(path, older(path, 1))
+	free := 1
+	for ; free < keep; free++ {
+		if _, err := os.Stat(older(path, free)); errors.Is(err, os.ErrNotExist) {
+			break
+		}
 	}
-	// Written before there was a limit (or with a higher one): only its newest part stays.
-	raw, err := tail(path, limit)
+	for i := free; i > 1; i-- {
+		if err := rename(older(path, i-1), older(path, i)); err != nil {
+			return err
+		}
+	}
+	return rename(path, older(path, 1))
+}
+
+func trim(path string, n int64) error {
+	raw, err := tail(path, n)
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(older(path, 1), raw, 0o600); err != nil {
-		return err
+	tmp := path + ".tmp"
+	if err = os.WriteFile(tmp, raw, 0o600); err == nil {
+		err = rename(tmp, path)
 	}
-	return os.Truncate(path, 0)
+	if err != nil {
+		_ = os.Remove(tmp)
+	}
+	return err
 }
 
 // tail is the last n bytes of a file, from the start of a line.

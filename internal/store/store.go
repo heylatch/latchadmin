@@ -628,7 +628,7 @@ type AuditEntry struct {
 // The activity log is two files, so that actions anyone can repeat quickly never push out the ones that show who
 // changed what: audit.jsonl holds sign-ins and changes, audit-busy.jsonl console commands, failed sign-ins and the
 // like. Together they take at most 70 MB: 5 files of 10 MB for the first (.1 to .4 are the older ones), 2 of 10 MB for
-// the second.
+// the second. (Up to 77 MB when another program keeps them from being moved.)
 const (
 	auditKeep     = 4
 	auditBusyKeep = 1
@@ -658,11 +658,21 @@ const (
 	maxAuditLine   = 12 << 10
 )
 
+// blank are characters that look like nothing although Unicode counts them as visible.
+const blank = "\u034f\u115f\u1160\u17b4\u17b5\u2800\u3164\uffa0"
+
+func visible(r rune) bool {
+	return unicode.IsGraphic(r) && !unicode.IsSpace(r) && !strings.ContainsRune(blank, r) && !unicode.Is(unicode.Variation_Selector, r)
+}
+
 // tidy makes a text safe to read in the log: nothing in it can hide the rest. Long runs of blanks become their count,
-// characters that show nothing or reorder the text are written out, and a text that is cut ends with "…".
+// characters that show nothing or reorder the text are written out, and a text that is cut ends with "…". The joiners
+// and variation selectors emoji and some scripts need stay where they belong: one at a time, after a visible
+// character, and a joiner also before one.
 func tidy(s string, max int) string {
 	s = strings.TrimSpace(s)
 	var b strings.Builder
+	afterVisible, afterSelector := false, false
 	for len(s) > 0 && b.Len() <= max {
 		rest := strings.TrimLeftFunc(s, unicode.IsSpace)
 		if rest != s {
@@ -672,17 +682,20 @@ func tidy(s string, max int) string {
 			} else {
 				b.WriteString(strings.Repeat(" ", n))
 			}
-			s = rest
+			s, afterVisible, afterSelector = rest, false, false
 			continue
 		}
 		r, n := utf8.DecodeRuneInString(s)
-		switch {
-		case unicode.IsGraphic(r) || r == '\u200c' || r == '\u200d': // the joiners belong to emoji and some scripts
+		s = s[n:]
+		next, _ := utf8.DecodeRuneInString(s)
+		selector := afterVisible && unicode.Is(unicode.Variation_Selector, r)
+		joiner := (r == '\u200c' || r == '\u200d') && (afterVisible || afterSelector) && s != "" && visible(next)
+		if visible(r) || selector || joiner {
 			b.WriteRune(r)
-		default:
+		} else {
 			fmt.Fprintf(&b, "\\u{%x}", r)
 		}
-		s = s[n:]
+		afterVisible, afterSelector = visible(r), selector
 	}
 	out := b.String()
 	if len(out) <= max {
