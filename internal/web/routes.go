@@ -1662,9 +1662,8 @@ func (s *Server) listResources(w http.ResponseWriter, r *http.Request, _ ctxUser
 	if list == nil {
 		list = []resources.Resource{}
 	}
-	own := bridge.Installed(sv.Dir)
 	for i, x := range list {
-		list[i].Managed = own && (strings.EqualFold(x.Folder, bridge.Folder) || strings.EqualFold(x.Name, bridge.Folder))
+		list[i].Managed = app.ManagedResource(sv.Dir, x.Folder) || app.ManagedResource(sv.Dir, x.Name)
 	}
 	writeJSON(w, 200, list)
 	return nil
@@ -1715,12 +1714,15 @@ func (s *Server) resourceAction(w http.ResponseWriter, r *http.Request, u ctxUse
 	if err := s.App.Idle(sv.ID); err != nil {
 		return badRequest(err)
 	}
-	if (action == "stop" || action == "disable") && app.ManagedResource(sv.Dir, folder) {
+	name, ok := resourceName(sv.Dir, folder)
+	if !ok {
+		return errNotFound
+	}
+	if (action == "stop" || action == "disable") && (app.ManagedResource(sv.Dir, folder) || app.ManagedResource(sv.Dir, name)) {
 		return badRequest(app.ErrManagedResource)
 	}
 	p := s.App.Proc(sv.ID)
 	running := p.Status().State == supervisor.Running
-	name := resourceName(sv.Dir, folder)
 	switch action {
 	case "enable":
 		if err := resources.SetEnabled(sv.Dir, folder, true); err != nil {
@@ -1749,16 +1751,16 @@ func (s *Server) resourceAction(w http.ResponseWriter, r *http.Request, u ctxUse
 	return nil
 }
 
-// resourceName is the name the server knows a resource by: its package.json name, else its folder.
-func resourceName(dir, folder string) string {
-	if list, err := resources.List(dir); err == nil {
-		for _, res := range list {
-			if res.Folder == folder && res.Name != "" {
-				return res.Name
-			}
+// resourceName is the name the server knows a resource by: its package.json name, else its folder. ok is false when the
+// server has no such resource.
+func resourceName(dir, folder string) (name string, ok bool) {
+	list, _ := resources.List(dir)
+	for _, res := range list {
+		if res.Folder == folder {
+			return cmp.Or(res.Name, folder), true
 		}
 	}
-	return folder
+	return "", false
 }
 
 func (s *Server) removeResource(w http.ResponseWriter, r *http.Request, u ctxUser) error {
@@ -1773,8 +1775,8 @@ func (s *Server) removeResource(w http.ResponseWriter, r *http.Request, u ctxUse
 	if err := s.App.Idle(sv.ID); err != nil {
 		return badRequest(err)
 	}
-	if app.ManagedResource(sv.Dir, folder) {
-		return badRequest(app.ErrManagedResource)
+	if _, ok := resourceName(sv.Dir, folder); !ok {
+		return errNotFound
 	}
 	dst, err := s.App.RemoveResource(sv.ID, sv.Dir, folder)
 	if err != nil {

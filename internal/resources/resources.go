@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/heylatch/latchadmin/internal/archive"
 	"github.com/heylatch/latchadmin/internal/fsx"
@@ -48,9 +49,9 @@ type Resource struct {
 	Latch   *Latch `json:"latch,omitempty"`
 }
 
-// ValidFolder rejects names that could point outside resources/.
+// ValidFolder rejects names that could point outside resources/, and names that read differently from what they are.
 func ValidFolder(name string) bool {
-	return name != "" && name != "." && name != ".." && !strings.HasPrefix(name, ".") && !strings.ContainsAny(name, `/\:*?"<>|`+"\x00") && len(name) <= 100
+	return name == strings.TrimSpace(name) && !strings.ContainsFunc(name, unicode.IsControl) && name != "" && name != "." && name != ".." && !strings.HasPrefix(name, ".") && !strings.ContainsAny(name, `/\:*?"<>|`+"\x00") && len(name) <= 100
 }
 
 // List returns enabled and disabled resources, sorted by folder name.

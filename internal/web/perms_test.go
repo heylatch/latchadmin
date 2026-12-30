@@ -1,6 +1,7 @@
 package web
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -92,13 +93,24 @@ func TestManagedResourceStays(t *testing.T) {
 	}
 	add("shop", "shop")
 	add("copy", "LatchAdmin")
+	for i, name := range []string{"latchadmin ", "\u00a0latchadmin", "latchadmin x", `\"latchadmin\"`, "latchadmin\\t", "latchadmin;x"} {
+		add(fmt.Sprintf("odd%d", i), name)
+	}
 	refused := func(method, path string) bool {
 		w := asUser(t, s, "u1", method, "/api/servers/s1/resources/"+path, "{}")
 		return w.Code == 400 && strings.Contains(w.Body.String(), "In-game features")
 	}
-	for _, folder := range []string{"latchadmin", "LATCHADMIN", "copy"} {
+	for _, folder := range []string{"latchadmin", "copy", "odd0", "odd1", "odd2", "odd3", "odd4", "odd5"} {
 		if !refused("POST", folder+"/stop") || !refused("POST", folder+"/disable") || !refused("DELETE", folder) {
 			t.Errorf("%s: not refused", folder)
+		}
+	}
+	// Spellings that aren't a resource of the server don't exist, whatever Windows or the console would make of them.
+	for _, folder := range []string{"LATCHADMIN", "latchadmin%20", "%20latchadmin", "latchadmin%C2%A0", "latchadmin%09", "latchadmin%0A", "latchadmin%00", "latchadmin.", "LATCHA~1", "nothing"} {
+		for _, c := range [][2]string{{"POST", "/stop"}, {"POST", "/disable"}, {"POST", "/restart"}, {"DELETE", ""}} {
+			if w := asUser(t, s, "u1", c[0], "/api/servers/s1/resources/"+folder+c[1], "{}"); w.Code != 404 {
+				t.Errorf("%s %s%s: %d %s", c[0], folder, c[1], w.Code, w.Body)
+			}
 		}
 	}
 	if refused("POST", "latchadmin/restart") || refused("POST", "shop/stop") {
@@ -107,7 +119,7 @@ func TestManagedResourceStays(t *testing.T) {
 	if !bridge.Installed(sv.Dir) {
 		t.Fatal("the resource is gone")
 	}
-	if w := asUser(t, s, "u1", "GET", "/api/servers/s1/resources", ""); strings.Count(w.Body.String(), `"managed":true`) != 2 {
+	if w := asUser(t, s, "u1", "GET", "/api/servers/s1/resources", ""); strings.Count(w.Body.String(), `"managed":true`) != 8 {
 		t.Errorf("list: %s", w.Body)
 	}
 	if w := asUser(t, s, "u1", "DELETE", "/api/servers/s1/resources/shop", ""); w.Code != 200 {
