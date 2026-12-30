@@ -178,3 +178,19 @@ func TestLongRequestsOutliveBodyDeadline(t *testing.T) {
 	}
 	t.Fatalf("the live console ended: %v", sc.Err())
 }
+
+// A name nobody can have is refused like any wrong one, but not written down anywhere.
+func TestImpossibleUsername(t *testing.T) {
+	s := testPanel(t)
+	for _, name := range []string{"", "ab", " owner", strings.Repeat("a", 33), strings.Repeat("<", 4000)} {
+		if w := signIn(s, "203.0.113.9:1", nil, strings.NewReader(`{"Username":"`+name+`","Password":"x"}`)); w.Code != 401 || !strings.Contains(w.Body.String(), "badLogin") {
+			t.Fatalf("%.20q: %d %s", name, w.Code, w.Body)
+		}
+	}
+	if list := s.App.Store.AuditTail(10); len(list) != 0 {
+		t.Fatalf("logged: %.200v", list)
+	}
+	if w := signIn(s, "203.0.113.9:1", nil, strings.NewReader(`{"Username":"nobody","Password":"x"}`)); w.Code != 401 || len(s.App.Store.AuditTail(10)) != 1 {
+		t.Fatalf("an ordinary failed sign-in: %d, %d logged", w.Code, len(s.App.Store.AuditTail(10)))
+	}
+}

@@ -227,7 +227,10 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request, _ ctxUser) error 
 	if err := decode(r, &in); err != nil {
 		return err
 	}
-	nameKey := strings.ToLower(strings.TrimSpace(in.Username))
+	if !usernameRe.MatchString(in.Username) {
+		return fail(401, "badLogin", "Wrong username or password.") // nobody can have this name: nothing to count or log
+	}
+	nameKey := strings.ToLower(in.Username)
 	// Per account, but not on the machine itself: a stranger hammering a username can't lock its owner out of
 	// http://localhost:40120 (or an SSH tunnel).
 	if !isLocal(r) {
