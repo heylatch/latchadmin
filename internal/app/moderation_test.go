@@ -29,12 +29,18 @@ func setServer(t *testing.T, a *App, fn func(sv *store.Server)) {
 	}
 }
 
-// events takes the Discord events queued so far.
+// events takes the Discord events queued so far: the ones that go out first, then the moderation ones.
 func events(a *App) []notify.Event {
 	var out []notify.Event
 	for {
 		select {
 		case e := <-a.notes:
+			out = append(out, e)
+			continue
+		default:
+		}
+		select {
+		case e := <-a.modNotes:
 			out = append(out, e)
 		default:
 			return out

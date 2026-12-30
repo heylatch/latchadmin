@@ -109,8 +109,9 @@ func (b *modBudget) forget(id string) {
 	delete(b.servers, id)
 }
 
-// Notify queues an event for the Discord webhooks that asked for it. It never blocks: if the queue is full
-// (Discord down for a long time), the event is dropped. Moderation events past their server's budget aren't queued.
+// Notify queues an event for the Discord webhooks that asked for it. It never blocks: if its line is full (Discord
+// down for a long time), the event is dropped. Moderation events have a line of their own, so they can't fill the one
+// a crash waits in, and past their server's budget they aren't queued at all.
 func (a *App) Notify(e notify.Event) { a.notifyAt(e, time.Now()) }
 
 func (a *App) notifyAt(e notify.Event, now time.Time) {
@@ -133,10 +134,18 @@ func (a *App) notifyAt(e notify.Event, now time.Time) {
 	}
 }
 
-// queue puts an event in line for delivery, unless the line is full.
+// lowPriority reports whether an event waits behind the others: the moderation events and their summary. There can
+// be many of them, and none is as urgent as a crash.
+func lowPriority(e notify.Event) bool { return notify.Moderation(e.Kind) || e.Kind == notify.More }
+
+// queue puts an event in line for delivery, unless its line is full.
 func (a *App) queue(e notify.Event) bool {
+	line := a.notes
+	if lowPriority(e) {
+		line = a.modNotes
+	}
 	select {
-	case a.notes <- e:
+	case line <- e:
 		return true
 	default:
 		return false
@@ -146,19 +155,35 @@ func (a *App) queue(e notify.Event) bool {
 // tidyEvery is how often the delivery loop looks for moderation windows that ended.
 const tidyEvery = 5 * time.Second
 
+// hookPause is the wait after each message, to stay well under Discord's per-webhook limit.
+const hookPause = 500 * time.Millisecond
+
 // deliverLoop sends queued events one by one, so Discord sees them in order and its rate limit is respected.
+// Moderation events go out only when nothing else waits.
 func (a *App) deliverLoop(ctx context.Context) {
 	tick := time.NewTicker(tidyEvery)
 	defer tick.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case e := <-a.notes:
-			a.deliver(ctx, e)
-		case now := <-tick.C:
-			a.tidyNotes(now)
-		}
+	for ctx.Err() == nil {
+		a.deliverNext(ctx, tick.C)
+	}
+}
+
+// deliverNext handles one thing: an event from the first line if there is one, else whatever comes first.
+func (a *App) deliverNext(ctx context.Context, tick <-chan time.Time) {
+	select {
+	case e := <-a.notes:
+		a.deliver(ctx, e)
+		return
+	default:
+	}
+	select {
+	case <-ctx.Done():
+	case e := <-a.notes:
+		a.deliver(ctx, e)
+	case e := <-a.modNotes:
+		a.deliver(ctx, e)
+	case now := <-tick:
+		a.tidyNotes(now)
 	}
 }
 
@@ -185,8 +210,44 @@ func (a *App) deliver(ctx context.Context, e notify.Event) {
 		}
 	})
 	for _, p := range posts {
+		if lowPriority(e) {
+			// A crash that came meanwhile doesn't wait for the rest of this message's webhooks.
+			a.deliverWaiting(ctx)
+		}
+		if ctx.Err() != nil {
+			return
+		}
 		a.SendWebhook(ctx, p.w, p.e, panel)
-		time.Sleep(500 * time.Millisecond) // stay well under Discord's per-webhook limit
+		a.pause(ctx)
+	}
+}
+
+// deliverWaiting sends the events of the first line that wait right now.
+func (a *App) deliverWaiting(ctx context.Context) {
+	for ctx.Err() == nil {
+		select {
+		case e := <-a.notes:
+			a.deliver(ctx, e)
+		default:
+			return
+		}
+	}
+}
+
+// pause waits hookPause (or what a test set), less when the panel stops.
+func (a *App) pause(ctx context.Context) {
+	d := hookPause
+	if a.hookPause != nil {
+		d = *a.hookPause
+	}
+	if d <= 0 {
+		return
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+	case <-t.C:
 	}
 }
 
@@ -231,7 +292,11 @@ func (a *App) SendWebhook(ctx context.Context, w store.Webhook, e notify.Event, 
 	defer cancel()
 	var public string
 	a.Store.Read(func(st *store.State) { public = st.Settings.PublicURL })
-	err := notify.Send(ctx, secret.MustOpen(w.URL), notify.Message(e, w.Lang, panel, public))
+	post := notify.Send
+	if a.PostWebhook != nil {
+		post = a.PostWebhook
+	}
+	err := post(ctx, secret.MustOpen(w.URL), notify.Message(e, w.Lang, panel, public))
 	_ = a.Store.Update(func(st *store.State) error {
 		for i := range st.Webhooks {
 			if st.Webhooks[i].ID == w.ID {

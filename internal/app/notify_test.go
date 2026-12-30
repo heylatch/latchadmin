@@ -1,11 +1,16 @@
 package app
 
 import (
+	"context"
 	"fmt"
+	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/heylatch/latchadmin/internal/notify"
+	"github.com/heylatch/latchadmin/internal/secret"
 	"github.com/heylatch/latchadmin/internal/store"
 )
 
@@ -144,20 +149,149 @@ func TestModerationBudget(t *testing.T) {
 	if len(next) != 2 || next[0].Kind != notify.More || next[0].Skipped["player.ban"] != 2 || next[1].Kind != "player.unban" {
 		t.Fatalf("after the second minute: %+v", next)
 	}
-	// An event that fit the budget but not the queue is counted too.
-	for range cap(a.notes) {
-		a.notifyAt(notify.Event{Kind: "server.ready", ServerID: "s2"}, t1)
+	// An event that fit the budget but not the moderation line is counted too, and a full moderation line keeps no
+	// other event out.
+	for range cap(a.modNotes) {
+		a.modNotes <- notify.Event{Kind: "player.warn", ServerID: "s9"}
 	}
 	mod("player.kick", "s2", t1)
-	_ = events(a)
+	a.notifyAt(notify.Event{Kind: "server.crash", ServerID: "s2"}, t1)
+	if got := kinds(events(a)); got["s2 server.crash"] != 1 || got["s2 player.kick"] != 0 {
+		t.Fatalf("with a full moderation line: %v", got)
+	}
 	a.tidyNotes(t1.Add(modWindow))
 	if full := events(a); len(full) != 1 || full[0].ServerID != "s2" || full[0].Skipped["player.kick"] != 1 {
-		t.Fatalf("after a full queue: %+v", full)
+		t.Fatalf("after a full line: %+v", full)
 	}
 	// A removed server leaves nothing behind.
 	mod("player.kick", "s2", t1.Add(2*modWindow))
 	a.budget.forget("s2")
 	if len(a.budget.servers) != 1 {
 		t.Errorf("windows = %v", a.budget.servers)
+	}
+}
+
+// hookApp is a panel with Discord webhooks that each get these events, and a record of what was posted to them
+// ("<webhook> <heading>") in place of Discord. onPost, when set, runs before each post is recorded.
+func hookApp(t *testing.T, events []string, names ...string) (a *App, posted func() []string, onPost *func(string)) {
+	t.Helper()
+	a = gameApp(t)
+	none := time.Duration(0)
+	a.hookPause = &none
+	byURL := map[string]string{}
+	err := a.Store.Update(func(st *store.State) error {
+		for i, name := range names {
+			url := fmt.Sprintf("https://discord.com/api/webhooks/1234567%d/%040d", i, i)
+			sealed, err := secret.Seal(url)
+			if err != nil {
+				return err
+			}
+			byURL[url] = name
+			st.Webhooks = append(st.Webhooks, store.Webhook{ID: name, Name: name, URL: sealed, Lang: "en", Events: events, Enabled: true})
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var log []string
+	onPost = new(func(string))
+	a.PostWebhook = func(_ context.Context, url string, msg map[string]any) error {
+		head := msg["components"].([]map[string]any)[0]["components"].([]map[string]any)[0]["content"].(string)
+		line := byURL[url] + " " + head
+		if *onPost != nil {
+			(*onPost)(line)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		log = append(log, line)
+		return nil
+	}
+	return a, func() []string { mu.Lock(); defer mu.Unlock(); return slices.Clone(log) }, onPost
+}
+
+// kindsOf shortens posted lines to "<webhook> <crash|warn>".
+func kindsOf(lines []string) []string {
+	var out []string
+	for _, l := range lines {
+		hook, head, _ := strings.Cut(l, " ")
+		switch {
+		case strings.Contains(head, "crashed"):
+			out = append(out, hook+" crash")
+		case strings.Contains(head, "was warned"):
+			out = append(out, hook+" warn")
+		default:
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// A crash goes out ahead of the moderation messages that were queued before it, and one that comes while a
+// moderation message is on its way to several webhooks goes to all of them before that message reaches the next.
+func TestCrashIsDeliveredAheadOfModeration(t *testing.T) {
+	a, posted, _ := hookApp(t, []string{"server.crash", "player.warn"}, "one", "two")
+	warn := notify.Event{Kind: "player.warn", ServerID: "s1", Server: "Main", Vars: map[string]string{"player": "x"}}
+	crash := notify.Event{Kind: "server.crash", ServerID: "s1", Server: "Main", Vars: map[string]string{"restart": "@noRestart"}}
+	for range 3 {
+		a.Notify(warn)
+	}
+	a.Notify(crash)
+	ctx := context.Background()
+	never := make(chan time.Time)
+	for range 4 {
+		a.deliverNext(ctx, never)
+	}
+	want := []string{"one crash", "two crash", "one warn", "two warn", "one warn", "two warn", "one warn", "two warn"}
+	if got := kindsOf(posted()); !slices.Equal(got, want) {
+		t.Fatalf("posted %v, want %v", got, want)
+	}
+	// The crash happens while the first webhook is getting a warning.
+	a, posted, onPost := hookApp(t, []string{"server.crash", "player.warn"}, "one", "two")
+	fired := false
+	*onPost = func(line string) {
+		if !fired && strings.Contains(line, "was warned") {
+			fired = true
+			a.Notify(crash)
+		}
+	}
+	a.Notify(warn)
+	a.deliverNext(ctx, never)
+	want = []string{"one warn", "one crash", "two crash", "two warn"}
+	if got := kindsOf(posted()); !slices.Equal(got, want) {
+		t.Fatalf("posted %v, want %v", got, want)
+	}
+	if left := events(a); len(left) != 0 {
+		t.Fatalf("left in line: %+v", left)
+	}
+}
+
+// The loop itself: everything queued is delivered, the summary of a moderation window included, and it stops with
+// its context.
+func TestDeliverLoop(t *testing.T) {
+	a, posted, _ := hookApp(t, []string{"server.crash", "player.warn"}, "one")
+	t0 := time.Now().Add(-2 * modWindow)
+	for range modPerWindow + 3 {
+		a.notifyAt(notify.Event{Kind: "player.warn", ServerID: "s1", Server: "Main", Vars: map[string]string{"player": "x"}}, t0)
+	}
+	a.Notify(notify.Event{Kind: "server.crash", ServerID: "s1", Server: "Main", Vars: map[string]string{"restart": "@noRestart"}})
+	a.tidyNotes(time.Now())
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { a.deliverLoop(ctx); close(done) }()
+	deadline := time.Now().Add(5 * time.Second)
+	for len(posted()) < modPerWindow+2 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the loop didn't stop")
+	}
+	got := posted()
+	if len(got) != modPerWindow+2 || !strings.Contains(got[0], "crashed") || !strings.Contains(got[len(got)-1], "more moderation messages than are posted") {
+		t.Fatalf("posted %d: first %q, last %q", len(got), got[0], got[len(got)-1])
 	}
 }

@@ -54,9 +54,12 @@ type App struct {
 	// lastRefresh is when each server was last asked for its player count and resource table.
 	refreshMu   sync.Mutex
 	lastRefresh map[string]time.Time
+	// notes are the Discord events waiting to be sent; modNotes the moderation ones, sent when notes is empty.
 	notes       chan notify.Event
-	budget      modBudget  // how many moderation events each server may still post
-	boardMu     sync.Mutex // one status board update at a time, so a board never gets two messages
+	modNotes    chan notify.Event
+	budget      modBudget      // how many moderation events each server may still post
+	hookPause   *time.Duration // tests shorten the wait between Discord messages
+	boardMu     sync.Mutex     // one status board update at a time, so a board never gets two messages
 	resmon      resmonStore
 	notices     noticeHub
 	game        gameHub // players online, the resource's capabilities, commands and link codes
@@ -72,6 +75,8 @@ type App struct {
 	Restart func(exe string)
 	// PanelPort is the port the web panel listens on (a game server can't use it). Set by main.
 	PanelPort int
+	// PostWebhook sends a message to a Discord webhook URL; notify.Send when nil. Tests replace it.
+	PostWebhook func(ctx context.Context, webhook string, msg map[string]any) error
 }
 
 func New(dataDir string) (*App, error) {
@@ -93,7 +98,7 @@ func New(dataDir string) (*App, error) {
 	if !fresh {
 		protectData(dataDir, st.Servers())
 	}
-	a := &App{Store: st, DataDir: dataDir, procs: map[string]*supervisor.Proc{}, Jobs: newJobs(), Logf: log.Printf, Metrics: metrics.Open(filepath.Join(dataDir, "metrics.json.gz")), notes: make(chan notify.Event, 200), started: time.Now(),
+	a := &App{Store: st, DataDir: dataDir, procs: map[string]*supervisor.Proc{}, Jobs: newJobs(), Logf: log.Printf, Metrics: metrics.Open(filepath.Join(dataDir, "metrics.json.gz")), notes: make(chan notify.Event, 200), modNotes: make(chan notify.Event, 200), started: time.Now(),
 		Players: players.Open(filepath.Join(dataDir, "players"))}
 	// A removed server's player files stay removed, whatever its resource still reports.
 	a.Players.Known = st.HasServer
