@@ -121,3 +121,28 @@ func TestManagedResourceStays(t *testing.T) {
 		t.Errorf("remove someone else's latchadmin: %d %s", w.Code, w.Body)
 	}
 }
+
+// Seeing the configuration doesn't show the secrets in it; editing data files does.
+func TestConfigViewHidesSecrets(t *testing.T) {
+	s := testPanel(t)
+	sv, _ := s.App.Store.Server("s1")
+	if err := os.MkdirAll(filepath.Join(sv.Dir, "data"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for f, body := range map[string]string{"server.json": `{"web":{"secret":"hidden-1"}}`, "data/db.json": `{"password":"hidden-2"}`} {
+		if err := os.WriteFile(filepath.Join(sv.Dir, f), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	addUser(t, s, "view", "config.view")
+	addUser(t, s, "edit", "config.edit")
+	for _, c := range []struct {
+		user, path string
+		shown      bool
+	}{{"view", "config", false}, {"view", "data/db.json", false}, {"edit", "config", false}, {"edit", "data/db.json", true}} {
+		w := asUser(t, s, c.user, "GET", "/api/servers/s1/"+c.path, "")
+		if w.Code != 200 || strings.Contains(w.Body.String(), "hidden-") != c.shown {
+			t.Errorf("%s %s: %d %s", c.user, c.path, w.Code, w.Body)
+		}
+	}
+}

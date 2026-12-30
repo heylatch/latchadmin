@@ -561,10 +561,8 @@ func (a *App) newRedactor(servers []store.Server) *redactor {
 		}
 		r.addSecret(secret.MustOpen(sv.BridgeKey))
 		if m, err := readConfigMap(sv.Dir); err == nil {
-			for k, v := range m {
-				if s, ok := v.(string); ok && secretKey(k) {
-					r.addSecret(s)
-				}
+			for _, s := range secretTexts(m, false) {
+				r.addSecret(s)
 			}
 		}
 	}

@@ -1946,12 +1946,15 @@ func (s *Server) listData(w http.ResponseWriter, r *http.Request, _ ctxUser) err
 	return nil
 }
 
-func (s *Server) getData(w http.ResponseWriter, r *http.Request, _ ctxUser) error {
+func (s *Server) getData(w http.ResponseWriter, r *http.Request, u ctxUser) error {
 	sv, err := s.server(r)
 	if err != nil {
 		return err
 	}
-	raw, err := app.ReadDataFile(sv.Dir, r.PathValue("file"))
+	raw, err := app.ReadDataFile(sv.Dir, r.PathValue("file"), !perms.Has(u.Permissions, "config.edit"))
+	if errors.Is(err, app.ErrHiddenFile) {
+		return badRequest(err)
+	}
 	if err != nil {
 		return errNotFound
 	}
