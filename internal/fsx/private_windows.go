@@ -3,6 +3,7 @@ package fsx
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -46,8 +47,9 @@ func aclFor(list string) (*windows.SECURITY_DESCRIPTOR, error) {
 // Until now other accounts may have been able to write in the folder, so nothing in it is trusted. The folder itself
 // comes first, and every folder inside before its entries: once a folder is restricted nobody else can swap an entry
 // for a link, which is why the entries can be opened by path. Each is then checked and changed through one handle that
-// doesn't follow links. Links, files with several names (hard links) and anything the panel's user can't change stay as
-// they are and are counted in the error; a folder that couldn't be restricted isn't walked into. Windows' own way of passing a change on to everything inside (SetNamedSecurityInfo) works by
+// doesn't follow links. A file with several names (hard links) is replaced by a copy of its own, so another name outside
+// the folder doesn't lead to it any more. Links and anything the panel's user can't change stay as they are and are
+// counted in the error; a folder that couldn't be restricted isn't walked into. Windows' own way of passing a change on to everything inside (SetNamedSecurityInfo) works by
 // path and isn't used.
 func Private(dir string) error {
 	dir, err := realDir(dir)
@@ -81,12 +83,18 @@ func Private(dir string) error {
 		if p == dir {
 			return err
 		}
-		if err == nil {
-			list := fileACL
-			if d.IsDir() {
-				list = dirACL
+		switch {
+		case err != nil:
+		case d.IsDir():
+			err = restrict(p, dirACL)
+		case strings.HasPrefix(d.Name(), copyPrefix):
+			err = os.Remove(p) // left by a start that was cut off
+		default:
+			if err = restrict(p, fileACL); errors.Is(err, errNames) {
+				if err = ownCopy(p); err == nil {
+					err = restrict(p, fileACL)
+				}
 			}
-			err = restrict(p, list)
 		}
 		if err == nil || errors.Is(err, fs.ErrNotExist) {
 			return nil
@@ -104,6 +112,48 @@ func Private(dir string) error {
 		return fmt.Errorf("entries in it that couldn't be protected: %d, the first is %w", count, first)
 	}
 	return nil
+}
+
+const copyPrefix = ".latchadmin-copy-"
+
+// ownCopy puts a copy of a file in its place. The copy is new and inherits the access list of its folder, which is
+// already restricted; the file's other names keep the old one.
+func ownCopy(path string) (err error) {
+	h, err := openRaw(path, windows.GENERIC_READ)
+	if err != nil {
+		return err
+	}
+	src := os.NewFile(uintptr(h), path)
+	defer src.Close()
+	if dir, err := checkEntry(h); dir || !errors.Is(err, errNames) {
+		return errors.New("it changed meanwhile")
+	}
+	info, err := src.Stat()
+	if err != nil {
+		return err
+	}
+	dst, err := os.CreateTemp(filepath.Dir(path), copyPrefix)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			_ = os.Remove(dst.Name())
+		}
+	}()
+	_, err = io.Copy(dst, src)
+	if err == nil {
+		err = dst.Sync()
+	}
+	if cerr := dst.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	_ = os.Chtimes(dst.Name(), info.ModTime(), info.ModTime())
+	_ = src.Close()
+	return os.Rename(dst.Name(), path)
 }
 
 // realDir follows links to the folder dir stands for.
@@ -168,13 +218,7 @@ var (
 // openEntry opens a file or folder itself, never what a link in its place points to: a link gives errLink, a file with
 // several names errNames. Other reparse points, like files a cloud drive keeps online, are opened like any file.
 func openEntry(path string, access uint32) (h windows.Handle, dir bool, err error) {
-	name, err := windows.UTF16PtrFromString(path)
-	if err != nil {
-		return 0, false, err
-	}
-	h, err = windows.CreateFile(name, access|windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING,
-		windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
-	if err != nil {
+	if h, err = openRaw(path, access); err != nil {
 		return 0, false, err
 	}
 	if dir, err = checkEntry(h); err != nil {
@@ -182,6 +226,15 @@ func openEntry(path string, access uint32) (h windows.Handle, dir bool, err erro
 		return 0, false, err
 	}
 	return h, dir, nil
+}
+
+func openRaw(path string, access uint32) (windows.Handle, error) {
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return 0, err
+	}
+	return windows.CreateFile(name, access|windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING,
+		windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
 }
 
 func checkEntry(h windows.Handle) (dir bool, err error) {
