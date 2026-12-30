@@ -139,6 +139,18 @@ function joined(p: GamePlayer) {
   pushSoon()
 }
 
+// clientUp sends a player's client everything it needs: admin or not, waiting warnings, and tools or a freeze switched
+// on before it could listen.
+function clientUp(p: GamePlayer) {
+  if (!p) return
+  const { entry } = track(p)
+  entry.ready = true
+  sendMe(entry, true)
+  deliverWarns(entry)
+  const s = selfOf(entry.key)
+  if (s.noclip || s.godmode || s.invisible || frozen.has(entry.key)) sendSelf(entry)
+}
+
 function left(p: GamePlayer) {
   if (!p) return
   const entry = untrack(p)
@@ -289,6 +301,9 @@ function start() {
   // Arcane MP raises both the new and the deprecated names; track() and untrack() make the second one a no-op.
   for (const e of ['playerConnected', 'playerConnect']) on(e, (p) => joined(p as GamePlayer))
   for (const e of ['playerDisconnected', 'playerDisconnect']) on(e, (p) => left(p as GamePlayer))
+  // On Arcane MP the client script starts before the connection is up, so its hello can be lost. worldReady comes later,
+  // on every world load. Hello still covers a resource restart, when no player's world loads.
+  on('worldReady', (p) => clientUp(p as GamePlayer))
   on('chatCommand', (p, message, command, args) => chatCommand(p as GamePlayer, message, command, args))
   on('resourceStop', (name) => {
     if (!name || name === RESOURCE) cleanup()
@@ -297,13 +312,7 @@ function start() {
 
   onClient(NET.hello, (p) => {
     if (!allow(`${playerKey(p)}:hello`, 3, 0.5)) return
-    const { entry } = track(p)
-    entry.ready = true
-    sendMe(entry, true)
-    deliverWarns(entry)
-    // a tool or a freeze switched on before the client script was up
-    const s = selfOf(entry.key)
-    if (s.noclip || s.godmode || s.invisible || frozen.has(entry.key)) sendSelf(entry)
+    clientUp(p)
   })
   onClient(NET.act, (p, payload) => handle(p, payload))
   onClient(NET.warnSeen, (p, payload) => {
