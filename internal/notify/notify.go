@@ -33,6 +33,12 @@ var Groups = []struct {
 	{ID: "latch", Events: []string{"latch.lost"}},
 }
 
+// EventPerms are the events about players: whoever sends one to a webhook must be allowed to see the same in the panel.
+var EventPerms = map[string]string{
+	"player.kick": "players.view", "player.warn": "players.view", "player.ban": "players.view",
+	"player.unban": "players.view", "player.evade": "players.view", "report.new": "players.reports",
+}
+
 // ValidEvent reports whether e is a known event.
 func ValidEvent(e string) bool {
 	for _, g := range Groups {

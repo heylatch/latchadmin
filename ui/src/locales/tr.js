@@ -6,6 +6,7 @@ export default {
     retry: "Tekrar dene",
     save: "Kaydet",
     loading: "Yükleniyor",
+    needsPermission: "{{permission}} izni gerekir.",
   },
   nav: {
     servers: "Sunucular",

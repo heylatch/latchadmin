@@ -27,7 +27,8 @@ import { cn } from "@/lib/utils"
 // Sensible first choice: the events that need attention.
 const DEFAULT_EVENTS = ["server.crash", "alert", "server.crashLoop", "game.available", "game.failed", "panel.available", "latch.lost"]
 
-function WebhookDialog({ hook, groups, servers, onClose, onSaved }) {
+function WebhookDialog({ hook, groups, eventPerms, servers, onClose, onSaved }) {
+  const can = useCan()
   const { t, i18n } = useTranslation()
   const editing = Boolean(hook)
   const [form, setForm] = useState({
@@ -113,15 +114,20 @@ function WebhookDialog({ hook, groups, servers, onClose, onSaved }) {
                   <legend className="sr-only">{t(`notify.groups.${g.id}`)}</legend>
                   <p className="border-b bg-muted/40 px-3 py-2 text-sm font-medium">{t(`notify.groups.${g.id}`)}</p>
                   <div className="space-y-2.5 p-3">
-                    {g.events.map((ev) => (
+                    {g.events.map((ev) => {
+                      const need = eventPerms[ev]
+                      const locked = Boolean(need) && !can(need)
+                      return (
                       <label key={ev} htmlFor={`ev-${ev}`} className="flex items-start gap-2.5">
-                        <Checkbox id={`ev-${ev}`} checked={form.events.includes(ev)} onCheckedChange={(v) => toggle(ev, v === true)} className="mt-0.5" />
+                        <Checkbox id={`ev-${ev}`} checked={form.events.includes(ev)} onCheckedChange={(v) => toggle(ev, v === true)} disabled={locked && !form.events.includes(ev)} className="mt-0.5" />
                         <span className="min-w-0">
                           <span className="block text-sm leading-tight">{t(`notify.events.${ev}.label`)}</span>
                           <span className="block text-xs text-muted-foreground">{t(`notify.events.${ev}.help`)}</span>
+                          {locked && <span className="block text-xs text-muted-foreground">{t("common.needsPermission", { permission: t(`perm.items.${need}.label`) })}</span>}
                         </span>
                       </label>
-                    ))}
+                      )
+                    })}
                   </div>
                 </fieldset>
               ))}
@@ -311,7 +317,7 @@ export default function NotificationsPage() {
       <AlertRules servers={servers.data ?? []} webhooks={query.data?.webhooks ?? []} />
       <StatusBoards servers={servers.data ?? []} />
       <p className="text-xs text-muted-foreground">{t("notify.privacy")}</p>
-      {dialog && query.data && <WebhookDialog hook={dialog.hook} groups={query.data.groups} servers={servers.data ?? []} onClose={() => setDialog(null)} onSaved={query.reload} />}
+      {dialog && query.data && <WebhookDialog hook={dialog.hook} groups={query.data.groups} eventPerms={query.data.eventPerms ?? {}} servers={servers.data ?? []} onClose={() => setDialog(null)} onSaved={query.reload} />}
       <ConfirmDialog
         open={Boolean(removing)}
         onOpenChange={(o) => !o && setRemoving(null)}

@@ -50,7 +50,8 @@ func as(t *testing.T, s *Server, id string, set ...string) func(string, string, 
 func TestModerationSettings(t *testing.T) {
 	s := testPanel(t)
 	owner := session(t, s, "u1")
-	mod := as(t, s, "u2", "server.settings")
+	mod := as(t, s, "u2", "server.settings", "players.ban")
+	noBan := as(t, s, "u2", "server.settings", "players.kick")
 	sv, _ := s.App.Store.Server("s1")
 	run(t, []step{
 		{owner, "GET", "/api/servers/s1", "", 200, `"reports":false,"reportCommand":"report","queue":{"on":false,"reserved":0,"max":300},"autoBan":{"warnings":0,"days":0,"hours":0}`},
@@ -66,6 +67,7 @@ func TestModerationSettings(t *testing.T) {
 		{mod, "PATCH", "/api/servers/s1", `{"queue":{"reserved":-1}}`, 400, "badReserved"},
 		{mod, "PATCH", "/api/servers/s1", `{"queue":{"max":1001}}`, 400, "badQueueMax"},
 		{mod, "PATCH", "/api/servers/s1", `{"queue":{"size":1}}`, 400, "unknown field"},
+		{noBan, "PATCH", "/api/servers/s1", `{"autoBan":{"warnings":3}}`, 403, "forbidden"},
 		{mod, "PATCH", "/api/servers/s1", `{"autoBan":{"warnings":1}}`, 400, "badAutoBan"},
 		{mod, "PATCH", "/api/servers/s1", `{"autoBan":{"warnings":11}}`, 400, "badAutoBan"},
 		{mod, "PATCH", "/api/servers/s1", `{"autoBan":{"warnings":3,"days":366}}`, 400, "badAutoBan"},
@@ -244,4 +246,24 @@ func TestScriptsStayOut(t *testing.T) {
 			t.Errorf("%s: %+v", op, got)
 		}
 	}
+}
+
+// A webhook can't carry messages about players its editor may not see in the panel, and one that already does can't be
+// pointed elsewhere by them.
+func TestWebhookModerationEvents(t *testing.T) {
+	s := testPanel(t)
+	owner := session(t, s, "u1")
+	u := as(t, s, "u4", "panel.settings", "players.view")
+	hook := func(n, events string) string {
+		return `{"Name":"Staff","URL":"https://discord.com/api/webhooks/1234567` + n + `/` + strings.Repeat("a", 40) + `","Lang":"en","Events":[` + events + `],"Servers":[],"Enabled":true}`
+	}
+	run(t, []step{
+		{u, "POST", "/api/webhooks", hook("1", `"player.ban"`), 200, "player.ban"},
+		{u, "POST", "/api/webhooks", hook("2", `"server.crash","report.new"`), 403, "eventForbidden"},
+		{owner, "POST", "/api/webhooks", hook("3", `"report.new"`), 200, "report.new"},
+		{owner, "GET", "/api/webhooks", "", 200, `"report.new":"players.reports"`},
+	})
+	id := ""
+	s.App.Store.Read(func(st *store.State) { id = st.Webhooks[len(st.Webhooks)-1].ID })
+	run(t, []step{{u, "PATCH", "/api/webhooks/" + id, hook("4", `"report.new"`), 403, "eventForbidden"}})
 }

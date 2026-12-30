@@ -1175,6 +1175,10 @@ func (s *Server) patchServer(w http.ResponseWriter, r *http.Request, u ctxUser) 
 	if in.Keep != nil && !perms.Has(u.Permissions, "updates.game") {
 		return fail(403, "forbidden", "Changing how many versions are kept needs the Game updates permission.")
 	}
+	// The rule bans players on its own, so setting it takes the right to ban.
+	if in.AutoBan != nil && !perms.Has(u.Permissions, "players.ban") {
+		return fail(403, "forbidden", "Changing automatic bans needs the Ban players permission.")
+	}
 	if in.Keep != nil && (*in.Keep < release.MinKeep || *in.Keep > release.MaxKeep) {
 		return fail(400, "badKeep", fmt.Sprintf("Keep %d to %d versions.", release.MinKeep, release.MaxKeep))
 	}
@@ -2369,7 +2373,7 @@ func (s *Server) listWebhooks(w http.ResponseWriter, r *http.Request, u ctxUser)
 			}
 		}
 	})
-	writeJSON(w, 200, map[string]any{"webhooks": out, "groups": notify.Groups})
+	writeJSON(w, 200, map[string]any{"webhooks": out, "groups": notify.Groups, "eventPerms": notify.EventPerms})
 	return nil
 }
 
@@ -2402,6 +2406,12 @@ func (s *Server) saveWebhook(w http.ResponseWriter, r *http.Request, u ctxUser) 
 	}
 	if len(events) == 0 {
 		return fail(400, "noEvents", "Choose at least one event.")
+	}
+	// Checked on every save, so a webhook that already sends these can't be pointed somewhere else either.
+	for _, e := range events {
+		if p := notify.EventPerms[e]; p != "" && !perms.Has(u.Permissions, p) {
+			return fail(403, "eventForbidden", "A webhook can only send moderation messages you may see in the panel yourself.")
+		}
 	}
 	// Same rule as granting server access: "all servers" needs all-server access, and only servers you can see.
 	servers, err := s.grantableServers(u, len(in.Servers) == 0, in.Servers)

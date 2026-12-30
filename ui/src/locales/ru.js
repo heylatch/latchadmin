@@ -6,6 +6,7 @@ export default {
     retry: "Повторить",
     save: "Сохранить",
     loading: "Загрузка",
+    needsPermission: "Нужно право «{{permission}}».",
   },
   nav: {
     servers: "Серверы",

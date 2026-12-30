@@ -6,6 +6,7 @@ export default {
     retry: "Erneut versuchen",
     save: "Speichern",
     loading: "Wird geladen",
+    needsPermission: "Braucht die Berechtigung {{permission}}.",
   },
   nav: {
     servers: "Server",

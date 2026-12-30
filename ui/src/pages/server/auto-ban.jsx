@@ -9,6 +9,7 @@ import { Spinner } from "@/components/ui/spinner"
 import { Switch } from "@/components/ui/switch"
 import { LengthField, lengthHours, lengthOf } from "@/components/player-ui"
 import { api } from "@/lib/api"
+import { useCan } from "@/lib/session"
 
 const MIN_WARNINGS = 2
 const MAX_WARNINGS = 10
@@ -17,6 +18,8 @@ const MAX_DAYS = 365
 // AutoBanCard: ban a player by themselves after a number of warnings. Off means 0 warnings, as the panel stores it.
 export function AutoBanCard({ server, reload }) {
   const { t } = useTranslation()
+  // The rule bans on its own, so setting it takes the right to ban.
+  const allowed = useCan()("players.ban")
   const rule = server.autoBan ?? { warnings: 0, days: 0, hours: 0 }
   const wasOn = rule.warnings > 0
   const [on, setOn] = useState(wasOn)
@@ -56,11 +59,12 @@ export function AutoBanCard({ server, reload }) {
               <FieldContent>
                 <FieldLabel htmlFor="ab-on">{t("autoBan.enable")}</FieldLabel>
                 <FieldDescription>{t("autoBan.enableHelp")}</FieldDescription>
+                {!allowed && <FieldDescription>{t("common.needsPermission", { permission: t("perm.items.players.ban.label") })}</FieldDescription>}
               </FieldContent>
-              <Switch id="ab-on" checked={on} onCheckedChange={setOn} />
+              <Switch id="ab-on" checked={on} onCheckedChange={setOn} disabled={!allowed} />
             </Field>
             {on && (
-              <>
+              <fieldset disabled={!allowed} className="contents">
                 <div className="space-y-3">
                   <div className="grid grid-cols-2 gap-4 sm:max-w-xs">
                     <Field>
@@ -75,12 +79,12 @@ export function AutoBanCard({ server, reload }) {
                   <FieldDescription id="ab-help">{t("autoBan.countHelp")}</FieldDescription>
                 </div>
                 <LengthField id="ab-len" label={t("autoBan.length")} value={length} onChange={setLength} />
-              </>
+              </fieldset>
             )}
           </FieldGroup>
         </CardContent>
         <CardFooter className="justify-end border-t">
-          <Button type="submit" disabled={pending || !dirty || !valid}>
+          <Button type="submit" disabled={pending || !dirty || !valid || !allowed}>
             {pending && <Spinner />}
             {t("common.save")}
           </Button>
