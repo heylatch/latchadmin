@@ -29,6 +29,7 @@ declare namespace LatchAdmin {
     | 'players.whitelist'
     | 'players.kick'
     | 'players.ban'
+    | 'players.reports'
     | 'ingame.self'
     | 'ingame.players'
     | 'ingame.world'
@@ -74,7 +75,14 @@ declare namespace LatchAdmin {
   type WarnEvent = PlayerEvent & { reason: string; warnId: string }
   type WarnAcknowledgedEvent = PlayerEvent & { warnId: string }
   /** hours 0 = permanent; until is an ISO time, '' when permanent. */
-  type BanEvent = PlayerEvent & { reason: string; hours: number; until: string; banId: string }
+  type BanEvent = PlayerEvent & {
+    reason: string
+    hours: number
+    until: string
+    banId: string
+    /** true when the server's rule for repeated warnings banned them (it follows the warn event). */
+    automatic?: boolean
+  }
   type UnbanEvent = Base & Partial<PlayerRef> & { banId: string }
   type WeatherEvent = Base & { weather: string; label: string }
   type TimeEvent = Base & { hour: number; minute: number }
@@ -84,12 +92,19 @@ declare namespace LatchAdmin {
   type RestartWarningEvent = Base & { seconds: number; title: string; text: string }
   type AdminJoinedEvent = PlayerEvent & { user: string; perms: Permission[] }
   type RejectedEvent = PlayerEvent & {
-    why: 'whitelist' | 'adminsOnly' | 'ban' | 'starting'
+    why: 'whitelist' | 'adminsOnly' | 'ban' | 'starting' | 'queueFull'
     discordName: string
     banId?: string
     matchedBy?: 'accountId' | 'steamId' | 'discordId' | 'hardwareId'
   }
   type LinkedEvent = PlayerEvent & { user: string }
+  /** The player is the one who wrote the report. */
+  type ReportedEvent = PlayerEvent & { reportId: string; text: string }
+  /** The player is the one who wrote the report; the fields are missing when that isn't known. */
+  type ReportEvent = Base & Partial<PlayerRef> & { reportId: string }
+  /** player is null: they're still at the door. position 1 is next. */
+  type QueuedEvent = PlayerEvent & { position: number; total: number; priority: boolean }
+  type QueueAdmittedEvent = PlayerEvent & { waitedSeconds: number }
 
   /** Payload of each action, by name (latchadmin:<name>). */
   interface Actions {
@@ -121,6 +136,11 @@ declare namespace LatchAdmin {
     whitelistRemoved: PlayerEvent
     requestApproved: PlayerEvent
     linked: LinkedEvent
+    reported: ReportedEvent
+    reportClaimed: ReportEvent
+    reportClosed: ReportEvent
+    queued: QueuedEvent
+    queueAdmitted: QueueAdmittedEvent
   }
   type ActionName = keyof Actions
 
@@ -149,6 +169,22 @@ declare namespace LatchAdmin {
     ok: boolean
     /** Why it didn't happen, in a sentence you can show. */
     error?: string
+  }
+  interface WarnResult extends Result {
+    /** true when the server's rule for repeated warnings banned the player with this one. */
+    banned?: boolean
+    /** When that ban ends (ISO time), '' when permanent. */
+    until?: string
+  }
+  interface QueueState {
+    /** Whether players wait in line when the server is full: turned on, supported, and the slots are known. */
+    on: boolean
+    /** Player slots, 0 when unknown. */
+    slots: number
+    /** Slots kept for linked admins and the priority list. */
+    reserved: number
+    /** How many players are waiting now. */
+    waiting: number
   }
   interface ChangeResult extends Result {
     /** false when the player already was that way (no event then) */
@@ -203,7 +239,7 @@ declare namespace LatchAdmin {
 
   interface Exports {
     // --- queries (answer at once) ---
-    /** The resource's version, e.g. "2.2.0". */
+    /** The resource's version, e.g. "2.3.0". */
     version(): string
     /** A linked admin with at least one in-game power (ingame.self, ingame.players or ingame.world). */
     isAdmin(player: PlayerArg): boolean
@@ -224,6 +260,9 @@ declare namespace LatchAdmin {
     weathers(): Array<{ id: string; label: string }>
     seasons(): Array<{ id: number; label: string }>
     guardable(): GuardAction[]
+    queue(): QueueState
+    /** Place in line by account id: 1 is next, 0 when they aren't waiting. */
+    queuePosition(accountId: string): number
 
     // --- game-side actions (by: your label in logs and events, 1-40 of A-Z a-z 0-9 space _ . : -) ---
     setNoclip(player: PlayerArg, on: boolean, by?: string): Promise<ChangeResult>
@@ -245,7 +284,7 @@ declare namespace LatchAdmin {
     // --- through LatchAdmin (logged and checked there; a script ranks below every panel user) ---
     kick(player: PlayerArg, reason: string, by?: string): Promise<Result>
     /** player: online player or account id. */
-    warn(player: PlayerArg, reason: string, by?: string): Promise<Result>
+    warn(player: PlayerArg, reason: string, by?: string): Promise<WarnResult>
     /** player: online player or account id. hours: 0 permanent, 1 to 8760. */
     ban(player: PlayerArg, options: { reason: string; hours: number; by?: string }): Promise<Result>
     unban(banId: string, by?: string): Promise<Result>

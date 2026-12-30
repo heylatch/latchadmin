@@ -25,6 +25,7 @@ import {
 import { check as checkGuards, fire, offlineRef, ref, type Origin, type PlayerRef } from './events'
 import { World, areaOf, byAccount, caps, emit, has, log, playerKey, position, worldState, type GamePlayer, type Loose } from './game'
 import * as panel from './panel'
+import { newClaim, remember, reporterOf } from './reports'
 import { HOLD_OWNER, frozen, menuOpen, online, playerRows, scriptTools, selfOf, type Online, type Tool } from './state'
 import * as sync from './sync'
 
@@ -461,6 +462,13 @@ export async function kick(origin: Origin, t: Online, reason: string) {
 export async function warn(origin: Origin, target: PlayerRef, reason: string) {
   const d = await viaPanel(origin, 'warn', { accountId: target.accountId, reason }, 'warn', target, { reason })
   fire('warn', origin, target, { reason, warnId: clip(d.warnId, 64) })
+  if (d.banned !== true) return { banned: false, until: '' }
+  // the server's rule for repeated warnings: LatchAdmin banned them with this one
+  const until = clip(d.until, 64)
+  const left = Date.parse(until) - Date.now()
+  const hours = Number.isFinite(left) ? Math.min(BAN_HOURS_MAX, Math.max(1, Math.round(left / 3600000))) : 0
+  fire('ban', origin, target, { reason: clip(d.banReason, 300) || reason, hours, until, banId: clip(d.banId, 64), automatic: true })
+  return { banned: true, until }
 }
 
 export async function ban(origin: Origin, target: PlayerRef, reason: string, hours: number, idents: Array<{ kind: string; value: string }>) {
@@ -496,6 +504,16 @@ export async function whitelistRemove(origin: Origin, accountId: string) {
   fire('whitelistRemoved', origin, target)
 }
 
+// aboutReport raises a report's event for the player who sent it: named by LatchAdmin's answer, or known from the
+// list the menu loaded.
+function aboutReport(event: string, origin: Origin, reportId: string, d: Loose) {
+  const r = d.report && typeof d.report === 'object' ? (d.report as Loose) : d
+  remember(reportId, r.accountId, r.name)
+  if (event === 'reportClaimed' && !newClaim(reportId, r.claimedAt)) return
+  const by = reporterOf(reportId)
+  fire(event, origin, by ? refFor(by.accountId, by.name) : null, { reportId })
+}
+
 // --- Operations ---
 
 type Op = (ctx: Ctx) => Promise<Partial<ActResult>> | Partial<ActResult>
@@ -504,6 +522,12 @@ function reasonArg(ctx: Ctx): string {
   const reason = clip(ctx.args.reason, LIMITS.reason)
   if (!reason) refuse('Write a reason.')
   return reason
+}
+
+function reportArg(ctx: Ctx): string {
+  const id = clip(ctx.args.reportId, 64)
+  if (!id) refuse('Pick a report.')
+  return id
 }
 
 const ops: Record<string, Op> = {
@@ -623,7 +647,8 @@ const ops: Record<string, Op> = {
   },
   warn: async (ctx) => {
     const t = onlineTarget(ctx)
-    await warn(ctx.origin, ref(t), reasonArg(ctx))
+    const r = await warn(ctx.origin, ref(t), reasonArg(ctx))
+    if (r.banned) return { message: `${t.name} warned, and banned by this server's rule for repeated warnings.`, data: r }
     return { message: `${t.name} warned.` }
   },
   ban: async (ctx) => {
@@ -665,6 +690,43 @@ const ops: Record<string, Op> = {
   'request.deny': async (ctx) => {
     await viaPanel(ctx.origin, 'request.deny', { accountId: accountArg(ctx) }, null, null, {})
     return { message: 'Request denied.' }
+  },
+  reports: async (ctx) => {
+    const status = ctx.args.status === 'open' || ctx.args.status === 'closed' ? ctx.args.status : 'all'
+    const d = await viaPanel(ctx.origin, 'reports', { status }, null, null, {})
+    const rows = Array.isArray(d) ? d : Array.isArray(d.reports) ? d.reports : []
+    for (const r of rows as Loose[]) {
+      if (!r || typeof r !== 'object') continue
+      remember(r.id, r.accountId, r.name)
+      if (typeof r.id === 'string') newClaim(r.id, r.claimedAt)
+    }
+    return { data: d }
+  },
+  'report.claim': async (ctx) => {
+    const reportId = reportArg(ctx)
+    aboutReport('reportClaimed', ctx.origin, reportId, await viaPanel(ctx.origin, 'report.claim', { reportId }, null, null, {}))
+    return { message: 'The report is yours.' }
+  },
+  'report.close': async (ctx) => {
+    const reportId = reportArg(ctx)
+    const outcome = clip(ctx.args.outcome, LIMITS.outcome)
+    aboutReport('reportClosed', ctx.origin, reportId, await viaPanel(ctx.origin, 'report.close', { reportId, outcome }, null, null, {}))
+    return { message: 'Report closed.' }
+  },
+  'report.reopen': async (ctx) => {
+    await viaPanel(ctx.origin, 'report.reopen', { reportId: reportArg(ctx) }, null, null, {})
+    return { message: 'Report opened again.' }
+  },
+  'note.add': async (ctx) => {
+    const text = clip(ctx.args.text, LIMITS.note)
+    if (!text) refuse('Write a note.')
+    return { message: 'Note added.', data: await viaPanel(ctx.origin, 'note.add', { accountId: accountArg(ctx), text }, null, null, {}) }
+  },
+  'note.remove': async (ctx) => {
+    const noteId = clip(ctx.args.noteId, 64)
+    if (!noteId) refuse('Pick a note.')
+    await viaPanel(ctx.origin, 'note.remove', { noteId }, null, null, {})
+    return { message: 'Note deleted.' }
   },
   lists: async (ctx) => ({ data: await viaPanel(ctx.origin, 'lists', {}, null, null, {}) }),
   history: async (ctx) => ({ data: await viaPanel(ctx.origin, 'history', { accountId: accountArg(ctx) }, null, null, {}) }),

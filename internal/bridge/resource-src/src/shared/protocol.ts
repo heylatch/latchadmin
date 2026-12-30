@@ -11,6 +11,7 @@ export const NET = {
   data: 'latchadmin:data', // MenuData (partial): players, self, world
   result: 'latchadmin:result', // ActResult for an act request
   warn: 'latchadmin:warn', // WarnCard
+  alert: 'latchadmin:alert', // Alert: something an admin should see now, menu open or not
   self: 'latchadmin:self', // SelfState (noclip, godmode, invisible, speed)
   // client -> server
   hello: 'latchadmin:hello', // the client script is up: { caps: ClientCaps }
@@ -23,6 +24,7 @@ export const PAGE = {
   state: 'latchadmin:state', // PageState
   notice: 'latchadmin:notice',
   warn: 'latchadmin:warn',
+  alert: 'latchadmin:alert',
   result: 'latchadmin:result',
   toast: 'latchadmin:toast',
   action: 'latchadmin:page', // page -> client: { action, payload }
@@ -33,6 +35,7 @@ export const PERMS = [
   'players.whitelist',
   'players.kick',
   'players.ban',
+  'players.reports',
   'ingame.self',
   'ingame.players',
   'ingame.world',
@@ -69,6 +72,30 @@ export interface MePayload {
   perms?: Perm[]
   menuKey?: string
   caps?: Caps
+  reports?: ReportsInfo // only with players.reports
+  presets?: Preset[] // only the ones whose action this admin may do
+}
+
+export interface ReportsInfo {
+  on: boolean
+  command: string
+}
+
+// A reason the panel keeps ready: picking one fills the form, the admin still presses the button.
+export type PresetAction = 'warn' | 'kick' | 'ban'
+export interface Preset {
+  id: string
+  label: string
+  reason: string
+  action: PresetAction
+  hours: number // bans: 0 = permanent
+}
+
+export interface Alert {
+  kind: 'report' | string
+  id: string
+  title: string
+  text: string
 }
 
 export interface OnlinePlayer {
@@ -171,6 +198,8 @@ export interface PageState {
   players: OnlinePlayer[]
   self: SelfState
   world: WorldState | null
+  reports: ReportsInfo
+  presets: Preset[]
   me: string // the local player's accountId (to mark "you" in the list)
 }
 
@@ -201,8 +230,9 @@ export const WEATHERS: Array<{ id: string; label: string }> = [
 
 // Which permission each in-game operation needs. The server checks this again for every request; the page only uses
 // it to decide what to show. "self" variants (heal/revive without a target) need ingame.self. history needs
-// players.view, or players.ban for the identifiers alone (the ban form).
-export type Need = Perm | 'players.any' | 'players.history' | null
+// players.view, or players.ban for the identifiers alone (the ban form). A note goes with players.kick (your own) or
+// players.ban (anyone's); LatchAdmin knows whose it is.
+export type Need = Perm | 'players.any' | 'players.history' | 'players.moderate' | null
 export const OP_PERM: Record<string, Need> = {
   open: null,
   close: null,
@@ -232,16 +262,24 @@ export const OP_PERM: Record<string, Need> = {
   'request.deny': 'players.whitelist',
   lists: 'players.any',
   history: 'players.history',
+  reports: 'players.reports',
+  'report.claim': 'players.reports',
+  'report.close': 'players.reports',
+  'report.reopen': 'players.reports',
+  'note.add': 'players.kick',
+  'note.remove': 'players.moderate',
 }
 
 export const ACCOUNT_RE = /^[0-9a-f]{32}$/
 export const BAN_HOURS_MAX = 8760
-export const LIMITS = { reason: 200, name: 64, title: 100, text: 500 }
+export const LIMITS = { reason: 200, name: 64, title: 100, text: 500, note: 500, outcome: 200, reportMin: 5, reportMax: 300 }
+export const PRESETS_MAX = 50
 
 export function hasPerm(perms: readonly string[], need: Need): boolean {
   if (need === null) return perms.length > 0
   if (need === 'players.any') return perms.some((p) => p.startsWith('players.'))
   if (need === 'players.history') return perms.includes('players.view') || perms.includes('players.ban')
+  if (need === 'players.moderate') return perms.includes('players.kick') || perms.includes('players.ban')
   if (perms.includes(need)) return true
   // ingame.players implies ingame.self (the panel already expands this; kept here so an older panel still works)
   return need === 'ingame.self' && perms.includes('ingame.players')
@@ -252,11 +290,15 @@ export function clip(value: unknown, max: number): string {
   return typeof value === 'string' ? value.trim().slice(0, max) : ''
 }
 
-export function parse<T>(raw: unknown): T | undefined {
+// What a client may send is small; what the server sends its own client (a long whitelist, a full player list) isn't.
+export const FROM_CLIENT_MAX = 16384
+export const FROM_SERVER_MAX = 8 << 20
+
+export function parse<T>(raw: unknown, max = FROM_CLIENT_MAX): T | undefined {
   try {
     if (typeof raw === 'string') {
       // a hostile client can send anything; nothing we expect is this big
-      if (raw.length > 16384) return undefined
+      if (raw.length > max) return undefined
       return JSON.parse(raw) as T
     }
     return raw === null || raw === undefined ? undefined : (raw as T)

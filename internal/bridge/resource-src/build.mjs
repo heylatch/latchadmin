@@ -68,6 +68,8 @@ const exportNames = [
   'weathers',
   'seasons',
   'guardable',
+  'queue',
+  'queuePosition',
   'setNoclip',
   'setGodmode',
   'setInvisible',

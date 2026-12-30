@@ -195,7 +195,7 @@ async function arcane() {
   check("arcane: token removed from the environment", s.env.LATCHADMIN_BRIDGE_TOKEN === undefined && s.env.LATCHADMIN_BRIDGE_URL);
   await wait(400);
   const hello = lp.events("hello")[0];
-  check("arcane: hello with caps", hello && hello.game === "arcane-mp" && hello.version === "2.2.0" && hello.caps.connecting && hello.caps.menu && hello.caps.freeze && hello.caps.noclip && hello.caps.season, hello);
+  check("arcane: hello with caps", hello && hello.game === "arcane-mp" && hello.version === "2.3.0" && hello.caps.connecting && hello.caps.menu && hello.caps.freeze && hello.caps.noclip && hello.caps.season, hello);
   const snap = lp.events("players")[0];
   check("arcane: players snapshot, idents, no ip", snap && snap.players.length === 2 && snap.players[1].steamId === "765" && snap.players[1].discordName === "bramh" && !JSON.stringify(snap).includes("10.0.0.9"), snap);
   check("arcane: poll v2 with key", lp.polls[0] && lp.polls[0].url.includes("v=2&rev=") && lp.polls[0].auth === "Bearer " + TOKEN);
@@ -449,7 +449,7 @@ async function arcane() {
 const EXPORTS = [
   "version", "isAdmin", "isNoclip", "isGodmode", "isInvisible", "isFrozen", "hasPermission", "adminOf", "admins", "permissions", "menuKey", "caps",
   "weathers", "seasons", "guardable", "setNoclip", "setGodmode", "setInvisible", "freeze", "heal", "revive", "teleport", "bring", "setWeather", "setTime",
-  "setSeason", "kick", "warn", "ban", "unban", "announce", "whitelistAdd", "whitelistRemove", "addGuard", "removeGuard",
+  "setSeason", "kick", "warn", "ban", "unban", "announce", "whitelistAdd", "whitelistRemove", "addGuard", "removeGuard", "queue", "queuePosition",
 ];
 
 async function scripting() {
@@ -519,7 +519,7 @@ async function scripting() {
   check("event: unfreeze", r && r.ok && last("freeze").on === false && other.holds.length === 0 && other.last("latchadmin:self").frozen === false, last("freeze"));
 
   // Queries.
-  check("exports: queries", ex.isAdmin(admin) && !ex.isAdmin(other) && ex.isGodmode(admin) && !ex.isGodmode(other) && ex.isGodmode(1) && ex.isGodmode(ADMIN) && !ex.isFrozen(other) && ex.version() === "2.2.0");
+  check("exports: queries", ex.isAdmin(admin) && !ex.isAdmin(other) && ex.isGodmode(admin) && !ex.isGodmode(other) && ex.isGodmode(1) && ex.isGodmode(ADMIN) && !ex.isFrozen(other) && ex.version() === "2.3.0");
   check("exports: hasPermission", ex.hasPermission(admin, "players.ban") && !ex.hasPermission(admin, "nonsense") && !ex.hasPermission(other, "ingame.self"));
   const ad = ex.adminOf(admin);
   check("exports: adminOf", ad && ad.user === "deniz" && ad.perms.length === all.length && ex.adminOf(other) === null, ad);
@@ -527,7 +527,7 @@ async function scripting() {
   check("exports: adminOf hands out a copy", ex.adminOf(admin).perms.length === all.length);
   const admins = ex.admins();
   check("exports: admins", admins.length === 1 && admins[0].player === admin && admins[0].user === "deniz", admins);
-  check("exports: lists", ex.permissions().length === 8 && ex.menuKey() === "F9" && ex.caps().godmode === true && ex.weathers().some((w) => w.id === "Rainy") && ex.seasons().length === 4 && ex.guardable().includes("noclip"));
+  check("exports: lists", ex.permissions().length === 9 && ex.menuKey() === "F9" && ex.caps().godmode === true && ex.weathers().some((w) => w.id === "Rainy") && ex.seasons().length === 4 && ex.guardable().includes("noclip"));
 
   // Game-side actions from a script.
   const reportsBefore = lp.reports.length;
@@ -688,11 +688,11 @@ async function scripting() {
       { id: "c2", type: "warn", accountId: NOBODY, warnId: "w9", reason: "old", by: "owner" },
       { id: "c3", type: "kick", accountId: NOBODY, reason: "Kicked: afk", why: "afk", by: "owner", source: "panel" },
       { id: "c4", type: "kick", accountId: NOBODY, reason: "Kicked: x", why: "x", by: "deniz", source: "game" },
-      { id: "c5", type: "kick", accountId: NOBODY, reason: "Banned: cheats", by: "owner", source: "panel", ban: { id: "b5", reason: "cheats", hours: 0, until: "" } },
+      { id: "c5", type: "kick", accountId: NOBODY, reason: "Banned: cheats", by: "owner", source: "panel", ban: { id: "b5", reason: "cheats", hours: 0, until: "", auto: true } },
     ],
   });
   check("panel: one kick event", count("kick") === k0 + 1 && last("kick").source === "panel" && last("kick").user === "owner" && last("kick").reason === "afk" && last("kick").by === null && last("kick").player === other, last("kick"));
-  check("panel: ban-kick raises ban", count("ban") === b0 + 1 && last("ban").banId === "b5" && last("ban").hours === 0 && last("ban").source === "panel", last("ban"));
+  check("panel: ban-kick raises ban", count("ban") === b0 + 1 && last("ban").banId === "b5" && last("ban").hours === 0 && last("ban").source === "panel" && last("ban").automatic === true, last("ban"));
   check("panel: only the panel's new warning", count("warn") === w0 + 1 && last("warn").warnId === "w8" && last("warn").source === "panel", last("warn"));
   check("panel: restart warning", count("restartWarning") === 1 && last("restartWarning").seconds === 300 && last("restartWarning").source === "panel");
   check("panel: only the panel's announcement", ev.got("latchadmin:announce").filter((x) => x.source === "panel").length === 1 && last("announce").title === "Panel says" && last("announce").user === "owner");
@@ -729,6 +729,404 @@ async function scripting() {
   check("off: script actions refused", !res.ok && /turned off/.test(res.error) && !ex.isAdmin(admin), res);
   await ev.fire("resourceStop", "latchadmin");
   check("stop: script tools dropped too", other.invulnerable === false);
+}
+
+// The connection queue, on a clock the test moves: t.queue.setClock and t.queue.tick stand in for the 1 s timer.
+async function queueTests() {
+  const lp = panel();
+  const ev = events();
+  const list = [];
+  const ex = {};
+  const s = server(
+    { fetch: lp.fetch, Events: ev, PlayerManager: { getAll: () => list }, Exports: { register: (n, f) => (ex[n] = f) }, Player: ArcanePlayer },
+    { LATCHADMIN_BRIDGE_URL: "http://127.0.0.1:1/bridge", LATCHADMIN_BRIDGE_TOKEN: TOKEN },
+  );
+  const q = s.t.queue;
+  let now = 1_800_000_000_000;
+  q.setClock(() => now);
+  const pass = async (ms, step = 1000) => {
+    for (let left = ms; left > 0; left -= step) {
+      now += Math.min(step, left);
+      q.tick();
+    }
+    await wait(0);
+  };
+  const VIP = acc(0x71);
+  let rev = 0;
+  const sync = (queue, over) => lp.reply({ notices: [], commands: [], sync: baseSync(Object.assign({ rev: "q" + ++rev, whitelist: { on: false, ids: [] }, queue: Object.assign({ on: true, slots: 3, reserved: 1, max: 3, priority: [VIP] }, queue) }, over)) });
+  const all = [];
+  const knock = async (account, extra) => {
+    const k = { c: conn(account, Object.assign({ nickname: "P" + parseInt(account, 16) }, extra)), settled: false };
+    all.push(k);
+    k.p = ev.fire("playerConnecting", k.c).then(() => (k.settled = true));
+    await wait(0);
+    return k;
+  };
+  const waiting = (k) => !k.settled && k.c.rejected === null;
+  const inside = (k) => k.settled && k.c.rejected === null;
+  // the game lets in who settled: they become a player
+  const join = async (k) => {
+    k.c.pending = false;
+    const p = new ArcanePlayer(100 + list.length + Math.floor(now % 1000), k.c.accountId, k.c.nickname);
+    p.id = join.id = (join.id || 100) + 1;
+    list.push(p);
+    await ev.fire("playerConnected", p);
+    return p;
+  };
+  const leave = async (p) => {
+    list.splice(list.indexOf(p), 1);
+    await ev.fire("playerDisconnected", p);
+  };
+  const last = (n) => ev.got("latchadmin:" + n).slice(-1)[0];
+  const count = (n) => ev.got("latchadmin:" + n).length;
+
+  await wait(300);
+  await sync({});
+  check("queue: state before anyone comes", JSON.stringify(ex.queue()) === JSON.stringify({ on: true, slots: 3, reserved: 1, waiting: 0 }) && ex.queuePosition(acc(1)) === 0, ex.queue());
+
+  // 3 slots, 1 reserved: two may come in at once, and count as taken before they're online.
+  const a = await knock(acc(1));
+  const b = await knock(acc(2));
+  const c = await knock(acc(3));
+  check("queue: room lets them in at once, admitted ones count", inside(a) && inside(b) && waiting(c) && count("queued") === 1 && count("queueAdmitted") === 0 && a.c.updates.length === 0, [a.settled, b.settled, c.settled]);
+  check("queue: waiting text and event", c.c.updates[0] === "You're 1 of 1 in line. Keep this window open." && last("queued").accountId === acc(3) && last("queued").position === 1 && last("queued").player === null && last("queued").source === "game", [c.c.updates, last("queued")]);
+  const pa = await join(a);
+  const pb = await join(b);
+  const d = await knock(acc(4));
+  await pass(1000);
+  check("queue: online ones count, the reserved slot stays free", waiting(c) && waiting(d) && ex.queue().waiting === 2 && ex.queuePosition(acc(4)) === 2, ex.queue());
+
+  // Privileged: the reserved slot at once, then the front of the line.
+  const vip = await knock(VIP);
+  check("queue: the priority list uses the reserved slot at once", inside(vip) && count("queued") === 2);
+  const pv = await join(vip);
+  const admin = await knock(ADMIN);
+  check("queue: a linked admin goes ahead of the others", waiting(admin) && ex.queuePosition(ADMIN) === 1 && ex.queuePosition(acc(3)) === 2 && last("queued").priority === true, last("queued"));
+  const fake = await knock(acc(5), { nickname: "P1", steamId: "1", discordId: VIP, hardwareId: ADMIN });
+  check("queue: reported identifiers give no priority", waiting(fake) && ex.queuePosition(acc(5)) === 4);
+
+  // Full: three normal players wait (max 3), the next one is refused; privileged ones aren't.
+  const late = await knock(acc(6));
+  check("queue: full", late.settled && late.c.rejected === "The server and its queue are full. Try again in a few minutes." && last("rejected").why === "queueFull", late.c.rejected);
+
+  // Status line about every 4 s, and it follows the line.
+  const updates = c.c.updates.length;
+  await pass(12000);
+  const more = c.c.updates.slice(updates);
+  check("queue: a status line every 4 s", more.length === 3 && more[2] === "You're 2 of 4 in line. Keep this window open.", more);
+
+  // A slot opens: the admin first (they may use every slot), then first come, first served.
+  await leave(pa);
+  await pass(1000);
+  check("queue: the admin takes the first free slot", inside(admin) && waiting(c) && count("queueAdmitted") === 1 && last("queueAdmitted").accountId === ADMIN && last("queueAdmitted").waitedSeconds === 13, last("queueAdmitted"));
+  const pAdmin = await join(admin);
+  await leave(pb);
+  await pass(1000);
+  check("queue: the reserved slot isn't given to others", waiting(c) && list.length === 2);
+  await leave(pAdmin);
+  await pass(1000);
+  check("queue: then first come, first served, one slot one player", inside(c) && waiting(d) && waiting(fake) && last("queueAdmitted").accountId === acc(3));
+
+  // Admitted but never online: the slot is held 60 s, and the same account walks straight in meanwhile.
+  await pass(30000);
+  check("queue: an admitted player's slot is held", waiting(d));
+  c.c.pending = false;
+  const c2 = await knock(acc(3));
+  check("queue: connecting again within the hold goes straight in", inside(c2) && waiting(d));
+  await pass(59000);
+  check("queue: held 60 s from then", waiting(d));
+  await pass(1000);
+  check("queue: then the next one gets it", inside(d) && waiting(fake));
+  await join(d);
+
+  // Dropped connections keep their place for 90 s.
+  const e = await knock(acc(7));
+  const f = await knock(acc(8));
+  fake.c.pending = false;
+  await pass(1000);
+  check("queue: who left is dropped and their promise settles", fake.settled && ex.queue().waiting === 2 && ex.queuePosition(acc(7)) === 1);
+  await pass(80000);
+  const queuedBefore = count("queued");
+  const back = await knock(acc(5));
+  check("queue: back within 90 s, back in the same place", waiting(back) && ex.queuePosition(acc(5)) === 1 && ex.queuePosition(acc(7)) === 2 && count("queued") === queuedBefore, [ex.queuePosition(acc(5)), ex.queuePosition(acc(7))]);
+  back.c.pending = false;
+  await pass(92000);
+  const tooLate = await knock(acc(5));
+  check("queue: after 90 s, the end of the line", waiting(tooLate) && ex.queuePosition(acc(5)) === 3);
+  const twin = await knock(acc(7));
+  check("queue: a second connection replaces the first, in its place", e.settled && e.c.pending === false && waiting(twin) && ex.queuePosition(acc(7)) === 1 && ex.queue().waiting === 3, [e.settled, ex.queue()]);
+
+  // What LatchAdmin hears: the line when it changed, at most every 5 s.
+  await wait(300);
+  const rep = lp.events("queue").slice(-1);
+  check("queue: reported to the panel", rep.length === 1 && rep[0].total === 3 && rep[0].waiting[0].accountId === acc(7) && rep[0].waiting[0].position === 1 && rep[0].waiting[0].priority === false && !Number.isNaN(Date.parse(rep[0].waiting[0].since)) && Object.keys(rep[0].waiting[0]).sort().join() === "accountId,name,position,priority,since", rep);
+  // the first player online changes what the game can say about itself: a hello, which makes LatchAdmin forget the line
+  lp.reports.length = 0;
+  s.t.queue.again();
+  await wait(300);
+  check("queue: told again after a hello", lp.events("queue").length === 1 && lp.events("queue")[0].total === 3, lp.reports);
+  lp.reports.length = 0;
+  await pass(20000);
+  await wait(300);
+  check("queue: an unchanged line isn't reported again", lp.events("queue").length === 0, lp.events("queue"));
+  f.c.pending = false;
+  await pass(1000);
+  await wait(300);
+  const first = lp.events("queue").length;
+  const f2 = await knock(acc(8));
+  await pass(3000);
+  await wait(300);
+  const soon = lp.events("queue").length;
+  await pass(3000);
+  await wait(300);
+  check("queue: at most one report every 5 s", first === 1 && soon === 1 && lp.events("queue").length === 2 && lp.events("queue")[1].total === 3, [first, soon, lp.events("queue").length]);
+
+  // A sync while waiting: someone banned meanwhile is turned away at once, a new priority entry moves up.
+  await sync({ priority: [VIP, acc(5)] }, { bans: [{ id: "b9", accountId: acc(8), reason: "cheating", until: "" }] });
+  check("queue: a ban reaches the ones waiting", f2.settled && f2.c.rejected === "Banned: cheating" && ex.queuePosition(acc(8)) === 0, f2.c.rejected);
+  check("queue: put on the priority list while waiting", inside(tooLate) || ex.queuePosition(acc(5)) === 1, ex.queuePosition(acc(5)));
+
+  // At most 2 h, and a game call that throws harms nobody.
+  await join(tooLate);
+  while (list.length < 3) list.push(new ArcanePlayer(900 + list.length, acc(0x900 + list.length), "Filler"));
+  const patient = await knock(acc(9), { update() { throw new Error("gone"); } });
+  patient.c.update = () => { throw new Error("gone"); };
+  await pass(7100000, 4000);
+  check("queue: still waiting before 2 h", waiting(patient));
+  await pass(120000, 4000);
+  check("queue: 2 h at most", patient.settled && twin.settled && patient.c.rejected !== null && ex.queue().waiting === 0, [patient.settled, twin.settled]);
+  const broken = await knock(acc(0xa));
+  broken.c.isPending = () => { throw new Error("gone"); };
+  await pass(1000);
+  check("queue: a dead handle is let go", broken.settled && ex.queue().waiting === 0);
+
+  // Turned off, slots unknown, resource off: everyone goes to the game's own check.
+  for (const [i, [name, off]] of [["turned off", { on: false }], ["slots unknown", { slots: 0 }]].entries()) {
+    const x = await knock(acc(0x20 + i));
+    const y = await knock(acc(0x30 + i));
+    const held = waiting(x) && waiting(y);
+    await sync(off);
+    await wait(0);
+    const after = await knock(acc(0x40 + i));
+    check(`queue: ${name} lets the waiting ones through`, held && inside(x) && inside(y) && inside(after) && !ex.queue().on, [held, x.settled, y.settled, after.settled]);
+    await sync({});
+  }
+  // A reservation as big as the server would lock everyone out: one slot stays open.
+  await sync({ reserved: 64 });
+  check("queue: never every slot reserved", ex.queue().reserved === 2);
+  await sync({}, { whitelist: { on: true, ids: [] } });
+  const outsider = await knock(acc(0x50));
+  check("queue: who may not join never gets in line", outsider.c.rejected === "Not on the list." && ex.queue().waiting === 0);
+  await sync({});
+
+  // On the real timer: a free slot is taken within a second or so, without anyone calling tick.
+  q.setClock(() => Date.now());
+  const real = await knock(acc(0x51));
+  const held = waiting(real);
+  list.length = 0;
+  await wait(1200);
+  check("queue: runs on its own timer", held && inside(real));
+  while (list.length < 3) list.push(new ArcanePlayer(950 + list.length, acc(0x950 + list.length), "Filler"));
+  const x = await knock(acc(0x52));
+  const heldOff = waiting(x);
+  await lp.reply({}, 410);
+  const afterOff = await knock(acc(0x53));
+  check("queue: the resource turned off empties it", heldOff && inside(x) && inside(afterOff) && !ex.queue().on);
+  check("queue: no promise left unsettled", all.every((k) => k.settled), all.filter((k) => !k.settled).map((k) => k.c.accountId));
+  check("queue: nothing failed", !s.logs.some((l) => /failed/.test(l)), s.logs);
+
+  // Stopping the resource settles them too.
+  const lp2 = panel();
+  const ev2 = events();
+  const full = [new ArcanePlayer(1, acc(1), "One")];
+  server({ fetch: lp2.fetch, Events: ev2, PlayerManager: { getAll: () => full }, Player: ArcanePlayer }, { LATCHADMIN_BRIDGE_URL: "http://x/bridge", LATCHADMIN_BRIDGE_TOKEN: TOKEN });
+  await wait(300);
+  await lp2.reply({ notices: [], commands: [], sync: baseSync({ whitelist: { on: false, ids: [] }, queue: { on: true, slots: 1, reserved: 0, max: 10, priority: [] } }) });
+  let done = false;
+  const w = conn(acc(2));
+  ev2.fire("playerConnecting", w).then(() => (done = true));
+  await wait(20);
+  const heldStop = !done;
+  await ev2.fire("resourceStop", "latchadmin");
+  await wait(20);
+  check("queue: stopping the resource lets them through", heldStop && done && w.rejected === null);
+}
+
+// Player reports, alerts, tell, notes, presets and warnings that end in a ban.
+async function reportTests() {
+  const lp = panel();
+  const ev = events();
+  const ex = {};
+  const admin = new ArcanePlayer(1, ADMIN, "Ada");
+  const mod = new ArcanePlayer(2, acc(0x88), "Moe");
+  const bram = new ArcanePlayer(3, NOBODY, "Bram");
+  const at = (id, account, name, x, extra) => Object.assign(new ArcanePlayer(id, account, name), { position: { x, y: 0, z: 0 } }, extra);
+  bram.position = { x: 0, y: 0, z: 0 };
+  admin.position = { x: 1e6, y: 0, z: 0 };
+  mod.position = { x: 1e6, y: 0, z: 0 };
+  const list = [
+    admin, mod, bram,
+    at(10, acc(0xc1), "Far", 5100), at(11, acc(0xc2), "Second", 900), at(12, acc(0xc3), "First", 300),
+    at(13, acc(0xc4), "OtherWorld", 100, { virtualWorld: 5 }), at(14, acc(0xc5), "OtherArea", 100, { location: () => ({ areaId: "Dungeon" }) }),
+    at(15, acc(0xc6), "Edge", 5000), at(16, acc(0xc7), "Fourth", 2000), at(17, acc(0xc8), "Third", 1500), at(18, acc(0xc9), "Sixth", 4999),
+  ];
+  const s = server(
+    { fetch: lp.fetch, Events: ev, PlayerManager: { getAll: () => list }, Exports: { register: (n, f) => (ex[n] = f) }, Player: ArcanePlayer },
+    { LATCHADMIN_BRIDGE_URL: "http://127.0.0.1:1/bridge", LATCHADMIN_BRIDGE_TOKEN: TOKEN },
+  );
+  const last = (n) => ev.got("latchadmin:" + n).slice(-1)[0];
+  const count = (n) => ev.got("latchadmin:" + n).length;
+  const calls = (op) => lp.calls.filter((c) => c.op === op);
+  const say = async (p, line) => {
+    const words = line.replace(/^\//, "").split(" ");
+    await ev.fire("chatCommand", p, line, words[0], words.slice(1));
+    await wait(5);
+    return p.chat[p.chat.length - 1];
+  };
+  const presets = [
+    { id: "p1", label: "Insults", reason: "Insulting others", action: "warn", hours: 0 },
+    { id: "p2", label: "Cheating", reason: "Cheating", action: "ban", hours: 48 },
+    { id: "p3", label: "Broken", reason: "x", action: "explode", hours: 1 },
+    { id: "p4", label: "", reason: "no label", action: "kick", hours: 0 },
+  ];
+  const admins = [
+    { accountId: ADMIN, user: "deniz", perms: ["players.view", "players.kick", "players.reports", "ingame.self", "ingame.players"], protected: [] },
+    { accountId: acc(0x88), user: "moe", perms: ["players.ban"], protected: [] },
+  ];
+  await wait(300);
+  await lp.reply({ notices: [], commands: [], sync: baseSync({ rev: "r1", admins, presets, reports: { on: false, command: "report" } }) });
+  await say(bram, "/report someone blocks the bridge");
+  check("report: off, the command is left alone", lp.calls.length === 0 && bram.chat.length === 0, bram.chat);
+  await lp.reply({ notices: [], commands: [], sync: baseSync({ rev: "r2", admins, presets, reports: { on: true, command: "yardim" } }) });
+  await say(bram, "/report someone blocks the bridge");
+  check("report: only the configured command", lp.calls.length === 0 && bram.chat.length === 0);
+  lp.answer = (b) => (b.op === "report" ? { ok: true, data: { reportId: "r100" } } : { ok: true });
+  check("report: usage with the command's name", (await say(bram, "/yardim")) === "Use /yardim and what happened, for example who and where.", bram.chat);
+  check("report: too short", /little more/.test(await say(bram, "/yardim  hm  ")) && calls("report").length === 0, bram.chat);
+  const line = await say(bram, "/yardim Someone\u202e   blocks\n<b>the</b> bridge");
+  let c = calls("report")[0];
+  check("report: sent as the player, on one line", line === "Your report was sent to the admins." && c && c.actor.accountId === NOBODY && c.actor.name === "Bram" && c.args.text === "Someone blocks <b>the</b> bridge", c);
+  check("report: nearby from the server, 50 m, same area and world, five nearest first", c.args.nearby.map((n) => n.name).join() === "First,Second,Third,Fourth,Sixth" && c.args.nearby[0].distance === 3 && c.args.nearby[4].distance === 50 && Object.keys(c.args).sort().join() === "nearby,text", c.args.nearby);
+  check("report: event", count("reported") === 1 && last("reported").player === bram && last("reported").reportId === "r100" && last("reported").source === "game" && last("reported").by === null && last("reported").text === c.args.text, last("reported"));
+  const alert = admin.last("latchadmin:alert");
+  check("report: alert to admins who handle reports only", alert && alert.kind === "report" && alert.id === "r100" && alert.title === "New report from Bram" && alert.text === c.args.text && !mod.last("latchadmin:alert") && !bram.last("latchadmin:alert"), alert);
+  await say(bram, "/yardim " + "x".repeat(900));
+  check("report: cut to 300 characters", calls("report")[1].args.text.length === 300);
+  await say(bram, "/YARDIM third one here");
+  check("report: 3 in 10 minutes per account", /Too many reports/.test(await say(bram, "/yardim fourth one here")) && calls("report").length === 3, bram.chat);
+  const again = at(30, NOBODY, "Bram", 0);
+  list.push(again);
+  await ev.fire("playerConnected", again);
+  check("report: a new connection has no new reports", /Too many reports/.test(await say(again, "/yardim fifth one here")) && calls("report").length === 3);
+  s.t.reports.resetLimits();
+  lp.answer = () => ({ ok: false, error: "This server got too many reports.", code: "rateLimited" });
+  check("report: the panel's limit in the server's language", (await say(bram, "/yardim one more here")) === "Too many reports. Wait a few minutes.");
+  lp.answer = () => ({ ok: false, error: "LatchAdmin is busy.", code: "failed" });
+  check("report: another refusal is shown, no event", (await say(bram, "/yardim one more here")) === "LatchAdmin is busy." && count("reported") === 3);
+  for (let i = 0; i < 9; i++) await say(bram, "/yardim one more here " + i);
+  check("report: failing ones are bounded too", calls("report").length === 3 + 6, calls("report").length);
+
+  // tell: one line for that player only; from the panel it raises the event as well.
+  const chats = admin.chat.length;
+  await lp.reply({
+    notices: [],
+    commands: [
+      { id: "t1", type: "tell", accountId: NOBODY, text: "deniz is looking at your report.", source: "game", by: "deniz", reportId: "r100", event: "claimed" },
+      { id: "t2", type: "tell", accountId: acc(0xdead), text: "nobody" },
+      { id: "t3", type: "tell", accountId: NOBODY, text: "Your report was closed.", source: "panel", by: "owner", reportId: "r100", event: "closed" },
+      { id: "t4", type: "tell", accountId: NOBODY },
+    ],
+  });
+  check("tell: a chat line for that player only", bram.chat.slice(-2).join("|") === "deniz is looking at your report.|Your report was closed." && admin.chat.length === chats, bram.chat);
+  check("tell: the panel's own raises the event once", count("reportClaimed") === 0 && count("reportClosed") === 1 && last("reportClosed").source === "panel" && last("reportClosed").user === "owner" && last("reportClosed").accountId === NOBODY && last("reportClosed").reportId === "r100", last("reportClosed"));
+
+  // The menu.
+  await ev.client("latchadmin:hello", admin, { caps: {} });
+  await ev.client("latchadmin:hello", mod, { caps: {} });
+  await ev.client("latchadmin:hello", bram, { caps: {} });
+  const me = admin.last("latchadmin:me");
+  const mm = mod.last("latchadmin:me");
+  check("menu: reports only for who handles them", me.reports.on === true && me.reports.command === "yardim" && mm.reports === undefined && !("reports" in bram.last("latchadmin:me")), [me.reports, mm.reports]);
+  check("menu: presets this admin may use, junk left out", me.presets.map((p) => p.id).join() === "p1" && mm.presets.map((p) => p.id).join() === "p2" && mm.presets[0].hours === 48, [me.presets, mm.presets]);
+  const act = async (p, req, op, args) => {
+    s.t.forget(String(p.id));
+    await ev.client("latchadmin:act", p, { req, op, args });
+    await wait(5);
+    return p.got.filter((g) => g[0] === "latchadmin:result" && g[1].req === req).map((g) => g[1])[0];
+  };
+  const before = lp.calls.length;
+  let r;
+  for (const [i, [op, args]] of [["reports", {}], ["report.claim", { reportId: "r100" }], ["report.close", { reportId: "r100" }], ["report.reopen", { reportId: "r100" }], ["note.add", { accountId: NOBODY, text: "x" }]].entries()) {
+    r = await act(mod, 50 + i, op, args);
+    check(`menu: ${op} needs its permission`, r && !r.ok && /permission/.test(r.error), r);
+    r = await act(bram, 50 + i, op, args);
+    check(`menu: ${op} refused for a player`, r && !r.ok, r);
+  }
+  check("menu: none of those reached the panel", lp.calls.length === before);
+  lp.answer = () => ({ ok: true });
+  r = await act(mod, 60, "note.remove", { noteId: "n1" });
+  check("menu: players.ban may delete notes, a player may not", r && r.ok && !(await act(bram, 60, "note.remove", { noteId: "n1" })).ok && calls("note.remove").length === 1, r);
+  const row = { id: "r7", accountId: acc(0xc2), name: "Second", text: "Help", nearby: [], status: "open" };
+  lp.answer = (b) => (b.op === "reports" ? { ok: true, data: { reports: [row] } } : { ok: true });
+  r = await act(admin, 1, "reports", { status: "nonsense" });
+  check("menu: reports", r && r.ok && r.data.reports[0].id === "r7" && calls("reports")[0].args.status === "all" && calls("reports")[0].actor.accountId === ADMIN, r);
+  r = await act(admin, 2, "report.claim", { reportId: "r7", actor: { accountId: "x" } });
+  check("menu: claim, with the reporter in the event", r && r.ok && calls("report.claim")[0].args.reportId === "r7" && calls("report.claim")[0].actor.name === "Ada" && last("reportClaimed").accountId === acc(0xc2) && last("reportClaimed").playerId === 11 && last("reportClaimed").by.user === "deniz" && last("reportClaimed").source === "menu", last("reportClaimed"));
+  const claimedOnce = count("reportClaimed");
+  const claimed = (at) => (lp.answer = () => ({ ok: true, data: { report: Object.assign({}, row, { status: "claimed", claimedBy: "deniz", claimedAt: at }) } }));
+  claimed("2026-12-30T10:00:00Z");
+  await act(admin, 70, "report.claim", { reportId: "r7" });
+  r = await act(admin, 71, "report.claim", { reportId: "r7" });
+  check("menu: claiming your own report again raises nothing", r && r.ok && count("reportClaimed") === claimedOnce + 1, count("reportClaimed"));
+  claimed("2026-12-30T10:05:00Z");
+  await act(admin, 72, "report.claim", { reportId: "r7" });
+  check("menu: taking it over again later does", count("reportClaimed") === claimedOnce + 2);
+  lp.answer = () => ({ ok: true });
+  r = await act(admin, 3, "report.close", { reportId: "r7", outcome: "  " + "o".repeat(400) });
+  check("menu: close with a note, which the event leaves out", r && r.ok && calls("report.close")[0].args.outcome.length === 200 && last("reportClosed").accountId === acc(0xc2) && !("outcome" in last("reportClosed")), last("reportClosed"));
+  r = await act(admin, 4, "report.reopen", { reportId: "r7" });
+  check("menu: reopen", r && r.ok && calls("report.reopen").length === 1);
+  r = await act(admin, 5, "report.close", {});
+  check("menu: a report id is needed", r && !r.ok && calls("report.close").length === 1);
+  lp.answer = () => ({ ok: false, error: "This report is closed already.", code: "invalid" });
+  const closedEvents = count("reportClosed");
+  r = await act(admin, 6, "report.close", { reportId: "r7" });
+  check("menu: a refusal raises nothing", r && !r.ok && r.error === "This report is closed already." && count("reportClosed") === closedEvents, r);
+  lp.answer = () => ({ ok: true, data: {} });
+  r = await act(admin, 7, "note.add", { accountId: NOBODY, text: "  reliable  " });
+  check("menu: add a note", r && r.ok && calls("note.add")[0].args.text === "reliable" && calls("note.add")[0].args.accountId === NOBODY, r);
+  r = await act(admin, 8, "note.add", { accountId: NOBODY, text: "   " });
+  check("menu: an empty note is refused", r && !r.ok && calls("note.add").length === 1);
+  r = await act(admin, 9, "note.remove", { noteId: "n1" });
+  check("menu: delete a note", r && r.ok && calls("note.remove").length === 2 && calls("note.remove")[1].args.noteId === "n1", r);
+  check("notes: no event about them", !ev.emitted.some((e) => /note/.test(e[0]) || /note/.test(e[1].action || "")));
+
+  // A warning that ends in the server's automatic ban.
+  lp.answer = () => ({ ok: true, data: { warnId: "w1", banned: true, until: new Date(Date.now() + 24 * 3600000).toISOString() } });
+  r = await act(admin, 10, "warn", { accountId: NOBODY, reason: "language" });
+  check("warn: the menu says the rule banned them", r && r.ok && /banned/.test(r.message) && r.data.banned === true && last("warn").warnId === "w1" && last("ban").automatic === true && last("ban").hours === 24 && last("ban").accountId === NOBODY, [r, last("ban")]);
+  const res = await ex.warn(bram, "language", "chatfilter");
+  check("warn: a script hears it too", res.ok && res.banned === true && res.until && last("ban").script === "chatfilter", res);
+  lp.answer = () => ({ ok: true, data: { warnId: "w2", banned: false } });
+  const bans = count("ban");
+  r = await act(admin, 11, "warn", { accountId: NOBODY, reason: "language" });
+  check("warn: an ordinary one", r && r.ok && r.message === "Bram warned." && count("ban") === bans, r);
+
+  // An account with two connections (one still dropping) is one player: one event. The menu's own ban isn't repeated.
+  const kick = (id, source, ban) => ({ id, type: "kick", accountId: NOBODY, reason: "Banned", by: "owner", source, ban });
+  const twice = count("ban");
+  await lp.reply({ notices: [], commands: [kick("k1", "panel", { id: "b1", reason: "3 warnings: x", hours: 48, until: "2030-01-01T00:00:00Z", auto: true })] });
+  check("kick: one ban event for two connections", bram.kicked && again.kicked && count("ban") === twice + 1 && last("ban").automatic === true && last("ban").source === "panel", count("ban") - twice);
+  await lp.reply({ notices: [], commands: [kick("k2", "game", { id: "b2", reason: "x", hours: 48, until: "", auto: true }), kick("k3", "script", { id: "b3", reason: "x", hours: 48, until: "", auto: true })] });
+  check("warn: the menu's and scripts' automatic bans aren't raised twice", count("ban") === twice + 1);
+
+  // Off: reports stop with the resource.
+  s.t.reports.resetLimits();
+  await lp.reply({}, 410);
+  const n = lp.calls.length;
+  const lines = bram.chat.length;
+  await say(bram, "/yardim after it was turned off");
+  check("report: nothing once the resource is off", lp.calls.length === n && bram.chat.length === lines);
 }
 
 async function arcaneStartFails() {
@@ -927,16 +1325,52 @@ async function clientTests() {
   b.pageAct("warnAck", { warnId: "wb" });
   check("client: drawn and acknowledged, locks paired", b.locks.join() === "true,false" && b.lock === 0, b.locks);
 
+  // An alert shows over the game with the menu closed: the view appears, nothing is focused or held.
+  const al = client();
+  al.fire("latchadmin:me", { admin: true, user: "deniz", perms: ["players.reports"], menuKey: "F9", caps: { menu: true }, reports: { on: true, command: "report" }, presets: [{ id: "p1", label: "L", reason: "R", action: "warn", hours: 0 }] });
+  al.fire("latchadmin:alert", { kind: "report", id: "r1", title: "New report from Bram", text: "<b>help</b>" });
+  check("client: an alert waits for the page", al.shown === 1 && al.page.length === 0);
+  al.pageAct("ready");
+  const shownAlert = al.page.find((p) => p[0] === "latchadmin:alert");
+  const alState = al.page.filter((p) => p[0] === "latchadmin:state").pop()[1];
+  check("client: alert drawn without focus or held controls", shownAlert && shownAlert[1].text === "<b>help</b>" && al.focus.length === 0 && al.locks.length === 0 && alState.open === false, [al.focus, al.locks]);
+  check("client: reports and presets reach the page", alState.reports.on === true && alState.presets.length === 1);
+  al.pageAct("idle");
+  check("client: the view hides again once it's gone", al.hidden === 1);
+  let threwAlert = false;
+  try {
+    for (const junk of ["{", "null", "42", "[]", "{}"]) al.fire("latchadmin:alert", junk);
+  } catch (e) {
+    threwAlert = e;
+  }
+  check("client: junk alerts ignored", !threwAlert && al.page.filter((p) => p[0] === "latchadmin:alert").length === 1, String(threwAlert));
+  al.fire("latchadmin:me", { admin: false });
+  const gone = al.page.filter((p) => p[0] === "latchadmin:state").pop()[1];
+  check("client: a demoted admin loses them", gone.reports.on === false && gone.presets.length === 0);
+
+  // What the server sends can be long: a full player list, a big whitelist.
+  const big = client();
+  big.fire("latchadmin:me", { admin: true, user: "deniz", perms: ["players.view"], menuKey: "F9", caps: { menu: true } });
+  big.binds.f9();
+  big.pageAct("ready");
+  big.fire("latchadmin:data", { players: Array.from({ length: 128 }, (_, i) => ({ accountId: acc(i), name: "Player with a longer name " + i, discordName: "someone" + i, since: 1, frozen: false, admin: false, protected: false })) });
+  big.pageAct("act", { req: 1, op: "lists", args: {} });
+  big.fire("latchadmin:result", { req: 1, ok: true, data: { whitelist: { entries: Array.from({ length: 1000 }, (_, i) => ({ accountId: acc(i), name: "Name " + i, note: "", addedBy: "deniz" })) } } });
+  check("client: long lists arrive", big.page.filter((p) => p[0] === "latchadmin:state").pop()[1].players.length === 128 && big.page.some((p) => p[0] === "latchadmin:result" && p[1].data.whitelist.entries.length === 1000));
+
   // No web view at all (another game's client): the game's own notification.
   const k = client(() => ({ Web: undefined }));
   k.fire("latchadmin:notice", { title: "A", text: "B" });
   check("client: no view falls back to Game.notify", k.notes[0] === "A - B");
+  k.fire("latchadmin:alert", { kind: "report", id: "r1", title: "New report", text: "help" });
+  check("client: an alert too", k.notes[1] === "New report - help");
   // createView throws: nothing escapes
   let threw2 = false;
   try {
     const t = client(() => ({ Web: { createView: () => { throw new Error("no"); } }, Game: {} }));
     t.fire("latchadmin:notice", { title: "A" });
     t.fire("latchadmin:warn", { warnId: "w", title: "t", reason: "r" });
+    t.fire("latchadmin:alert", { kind: "report", id: "r", title: "t", text: "x" });
   } catch (e) {
     threw2 = e;
   }
@@ -979,6 +1413,8 @@ async function clientTests() {
   try {
     await arcane();
     await scripting();
+    await queueTests();
+    await reportTests();
     await arcaneStartFails();
     await reportQueue();
     await others();

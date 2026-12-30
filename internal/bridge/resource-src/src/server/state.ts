@@ -111,7 +111,17 @@ export function mePayload(o: Online): MePayload {
   const a = sync.admin(o.accountId)
   const c = caps()
   if (!a || !sync.current || !c.menu || panel.off) return { admin: false }
-  return { admin: true, user: a.user, perms: a.perms, menuKey: sync.current.menuKey, caps: c }
+  const s = sync.current
+  const presets = s.presets.filter((p) => a.perms.includes(p.action === 'ban' ? 'players.ban' : 'players.kick'))
+  return {
+    admin: true,
+    user: a.user,
+    perms: a.perms,
+    menuKey: s.menuKey,
+    caps: c,
+    ...(a.perms.includes('players.reports') ? { reports: s.reports } : {}),
+    ...(presets.length ? { presets } : {}),
+  }
 }
 
 // sendMe sends the player's admin status when it changed (or always with force).

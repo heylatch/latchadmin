@@ -496,7 +496,7 @@ h1 {
 .tabs {
   position: relative;
   display: grid;
-  grid-template-columns: repeat(var(--n), minmax(52px, 1fr));
+  grid-template-columns: repeat(var(--n), minmax(48px, 1fr)); /* seven fit the 400px panel */
   margin: 0 12px;
   padding: 4px;
   border-radius: 12px;
@@ -540,6 +540,23 @@ h1 {
   font-size: 11.5px;
   font-weight: 500;
   white-space: nowrap;
+}
+
+.tab-badge {
+  position: absolute;
+  top: 3px;
+  left: calc(50% + 5px);
+  display: grid;
+  place-items: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--warning);
+  box-shadow: 0 0 0 2px #1a1a1a;
+  color: #171717;
+  font: 700 10px/1 var(--mono);
+  font-variant-numeric: tabular-nums;
 }
 
 .tab .icon {
@@ -1015,6 +1032,30 @@ button.lg {
   background: var(--primary);
   border-color: var(--primary);
   color: var(--primary-fg);
+}
+
+.chip.preset {
+  gap: 6px;
+  max-width: 100%;
+  padding-left: 9px;
+}
+
+.chip.preset .icon {
+  width: 13px;
+  height: 13px;
+  color: var(--muted-fg);
+}
+
+.chip.preset.on .icon {
+  color: inherit;
+}
+
+/* one line, cut with an ellipsis when it can't fit */
+.cut {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .unit-input {
@@ -1712,6 +1753,16 @@ button.lg {
   background: rgb(255 100 103 / 0.1);
 }
 
+.badge.new {
+  color: var(--warning);
+  border-color: rgb(245 179 58 / 0.32);
+  background: rgb(245 179 58 / 0.1);
+}
+
+.badge.claimed {
+  max-width: 160px;
+}
+
 /* empty states, callouts, loading */
 .empty {
   display: flex;
@@ -1991,20 +2042,12 @@ button.lg {
   color: var(--muted-fg);
 }
 
-.tile:hover:not(:disabled) .tiles > .tile:last-child:nth-child(3n + 2) {
-  grid-column: span 2;
-}
-
-.tile-icon {
+.tile:hover:not(:disabled) .tile-icon {
   transform: translateY(-2px);
   background: rgb(255 255 255 / 0.12);
 }
 
-.tile.busy .tiles > .tile:last-child:nth-child(3n + 2) {
-  grid-column: span 2;
-}
-
-.tile-icon {
+.tile.busy .tile-icon {
   background: rgb(255 255 255 / 0.12);
 }
 
@@ -2111,6 +2154,186 @@ button.lg {
   gap: 2px;
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+/* notes */
+.notes {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.notes li {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 0;
+  border-top: 1px solid var(--card-border);
+}
+
+.notes li:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.note-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.note-text {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--fg-2);
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+.note-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.notes + .note-form,
+.none + .note-form {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--card-border);
+}
+
+.note-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+/* ---------- Reports tab ---------- */
+
+.report {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 11px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--card-border);
+  background: var(--card);
+}
+
+.report-head {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+}
+
+.report-head > .badge {
+  align-self: flex-start;
+  flex: none;
+}
+
+.report-who {
+  display: flex;
+  min-width: 0;
+}
+
+.report-name {
+  display: inline-flex;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.report-name.link:hover:not(:disabled) {
+  background: transparent;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.report-text {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+
+.report.closed .report-text {
+  color: var(--fg-2);
+}
+
+.near {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.near > .hint {
+  margin-right: 3px;
+}
+
+.near-item {
+  display: inline-flex;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.near-item .badge {
+  height: 24px;
+  max-width: 100%;
+}
+
+button.badge {
+  min-height: 24px;
+}
+
+.far {
+  color: var(--muted-fg);
+  font-variant-numeric: tabular-nums;
+}
+
+.report-close {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding-top: 10px;
+  border-top: 1px solid var(--card-border);
+  animation: rise 180ms var(--ease-out) both;
+}
+
+.report-close .actions {
+  margin-top: 3px;
+}
+
+.report-foot {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.report-foot button {
+  flex: none;
+}
+
+.outcome {
+  display: block;
+  margin-top: 2px;
+  color: var(--fg-2);
+  overflow-wrap: anywhere;
+}
+
+.more {
+  margin-top: 8px;
 }
 
 /* ---------- Me tab ---------- */
@@ -2566,6 +2789,46 @@ kbd {
   font-weight: 500;
   line-height: 1.4;
   overflow-wrap: anywhere;
+}
+
+.toast.alert {
+  align-items: start;
+  border-color: rgb(245 179 58 / 0.3);
+}
+
+.toast.alert .toast-icon {
+  background: rgb(245 179 58 / 0.14);
+  color: var(--warning);
+}
+
+.toast.alert .toast-bar i {
+  background: var(--warning);
+}
+
+.toast-title {
+  display: block;
+  font-weight: 600;
+}
+
+/* a player's own words: three lines at most here, all of them in the Reports tab */
+.toast-body {
+  display: -webkit-box;
+  margin-top: 2px;
+  overflow: hidden;
+  font-weight: 400;
+  color: var(--fg-2);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+.toast-key {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted-fg);
 }
 
 .toast-count {

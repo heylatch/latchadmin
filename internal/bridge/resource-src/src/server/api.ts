@@ -8,6 +8,7 @@ import { GUARDABLE, addGuard, offlineRef, ref, removeGuard, type Origin, type Pl
 import { Exports, byAccount, caps, log, playerKey } from './game'
 import * as menu from './menu'
 import * as panel from './panel'
+import * as queue from './queue'
 import { frozen, online, self, type Online, type Tool } from './state'
 import * as sync from './sync'
 
@@ -167,6 +168,8 @@ export function exportsTable(version: string): Record<string, unknown> {
     weathers: () => WEATHERS.map((w) => ({ ...w })),
     seasons: () => SEASONS.map((s) => ({ ...s })),
     guardable: () => [...GUARDABLE],
+    queue: () => queue.state(),
+    queuePosition: (accountId: unknown) => (typeof accountId === 'string' ? queue.position(accountId.trim().toLowerCase()) : 0),
 
     // game-side actions
     setNoclip: tool('noclip'),
@@ -191,7 +194,7 @@ export function exportsTable(version: string): Record<string, unknown> {
       run('panel', by, async (origin) => {
         const t = targetOf(p)
         if (!t) menu.refuse('Give an online player or an account id.')
-        await menu.warn(origin, t!, reasonOf(reason))
+        return menu.warn(origin, t!, reasonOf(reason))
       }),
     ban: (p: unknown, opts: unknown) => {
       const o = (opts && typeof opts === 'object' ? opts : {}) as Record<string, unknown>

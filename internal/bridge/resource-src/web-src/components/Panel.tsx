@@ -1,22 +1,25 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { hasPerm, type PageState } from '../../src/shared/protocol'
-import { act, initial, send } from '../bridge'
-import type { Obj } from '../format'
+import { act, initial, reportNews, send } from '../bridge'
+import { fa, type Obj } from '../format'
 import { BansTab } from './BansTab'
 import { LogTab } from './LogTab'
 import { MeTab } from './MeTab'
 import { PlayersTab } from './PlayersTab'
+import { ReportsTab, isClosed } from './ReportsTab'
 import { ServerTab } from './ServerTab'
 import { WhitelistTab } from './WhitelistTab'
 import { Avatar, Empty, Icon, IconButton } from './ui'
 
-export type Tab = 'players' | 'me' | 'server' | 'whitelist' | 'bans' | 'log'
+export type Tab = 'players' | 'reports' | 'me' | 'server' | 'whitelist' | 'bans' | 'log'
 
 export function tabsFor(s: PageState): Array<{ id: Tab; label: string; icon: string }> {
   const p = s.perms
   const c = s.caps
   const out: Array<{ id: Tab; label: string; icon: string }> = []
   if (p.some((x) => x.startsWith('players.')) || hasPerm(p, 'ingame.players')) out.push({ id: 'players', label: 'Players', icon: 'users' })
+  // off until an owner turns reports on for the server
+  if (hasPerm(p, 'players.reports') && s.reports.on) out.push({ id: 'reports', label: 'Reports', icon: 'flag' })
   if (hasPerm(p, 'ingame.self') && (c.noclip || c.godmode || c.invisible || c.heal || c.revive || c.waypoint)) out.push({ id: 'me', label: 'Me', icon: 'user' })
   if (hasPerm(p, 'console.write') || (hasPerm(p, 'ingame.world') && (c.weather || c.time || c.season))) out.push({ id: 'server', label: 'Server', icon: 'server' })
   if (hasPerm(p, 'players.whitelist')) out.push({ id: 'whitelist', label: 'Access', icon: 'user-check' })
@@ -31,25 +34,53 @@ export interface Lists {
   loading: boolean
   error: string
   load: () => void
+  poll: () => void // the same without the spinning button, for reloads nobody asked for
 }
-function useLists(): Lists {
+function useLists(op = 'lists'): Lists {
   const [data, setData] = useState<Obj | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const busy = useRef(false)
-  const load = useCallback(() => {
-    if (busy.current) return
+  const again = useRef(false)
+  const fetch = useCallback((quiet: boolean) => {
+    // asked while an answer is on its way: that answer may be older than what changed, so ask once more after it
+    if (busy.current) {
+      again.current = true
+      return
+    }
     busy.current = true
-    setLoading(true)
-    void act('lists').then((r) => {
+    if (!quiet) setLoading(true)
+    void act(op).then((r) => {
       busy.current = false
       setLoading(false)
+      if (again.current) {
+        again.current = false
+        fetch(true)
+      }
       if (!r.ok) return setError(r.error || "LatchAdmin didn't answer.")
       setError('')
       setData(r.data && typeof r.data === 'object' ? (r.data as Obj) : {})
     })
-  }, [])
-  return { data, loading, error, load }
+  }, [op])
+  const load = useCallback(() => fetch(false), [fetch])
+  const poll = useCallback(() => fetch(true), [fetch])
+  return { data, loading, error, load, poll }
+}
+
+export interface Reports extends Lists {
+  list: Obj[]
+  open: number // not closed yet: the tab's badge
+}
+// The reports load when the menu opens (for the badge), when their tab opens and when a new one comes in.
+function useReports(wanted: boolean): Reports {
+  const lists = useLists('reports')
+  const news = useSyncExternalStore(reportNews.subscribe, reportNews.get)
+  const { poll } = lists
+  useEffect(() => {
+    if (wanted) poll()
+  }, [wanted, news, poll])
+  const list = (Array.isArray(lists.data) ? lists.data : fa(lists.data, 'reports')) as Obj[]
+  return { ...lists, list, open: list.filter((r) => !isClosed(r)).length }
 }
 
 export function Panel({ state }: { state: PageState }) {
@@ -57,6 +88,9 @@ export function Panel({ state }: { state: PageState }) {
   const [tab, setTab] = useState<Tab>((initial.tab as Tab) || (tabs[0]?.id ?? 'players'))
   const [detail, setDetail] = useState<string | null>(initial.detail)
   const lists = useLists()
+  const reports = useReports(state.open && tabs.some((t) => t.id === 'reports'))
+  // a player's page opened from a report goes back to the reports
+  const [from, setFrom] = useState<Tab | null>(null)
   const current = tabs.some((t) => t.id === tab) ? tab : (tabs[0]?.id ?? 'players')
 
   // the lists refresh each time a tab that shows them opens
@@ -64,6 +98,12 @@ export function Panel({ state }: { state: PageState }) {
     if (state.open && (current === 'whitelist' || current === 'bans' || current === 'log')) lists.load()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [current, state.open])
+
+  const back = () => {
+    setDetail(null)
+    if (from) setTab(from)
+    setFrom(null)
+  }
 
   // Esc: leave a player's page first, then close; typing in a field only leaves the field
   useEffect(() => {
@@ -74,7 +114,7 @@ export function Panel({ state }: { state: PageState }) {
       if (key === 'escape') {
         e.preventDefault()
         if (typing) return target!.blur()
-        if (detail) return setDetail(null)
+        if (detail) return back()
         return send('close')
       }
       if (key === state.keys.menu.toLowerCase()) {
@@ -84,7 +124,8 @@ export function Panel({ state }: { state: PageState }) {
     }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
-  }, [detail, state.keys.menu])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [detail, from, state.keys.menu])
 
   if (!state.open) return null
   const flying = state.self.noclip
@@ -124,9 +165,12 @@ export function Panel({ state }: { state: PageState }) {
               onClick={() => {
                 setTab(t.id)
                 setDetail(null)
+                setFrom(null)
               }}
+              aria-label={t.id === 'reports' && reports.open ? `Reports, ${reports.open} to handle` : undefined}
             >
               <Icon name={t.icon} />
+              {t.id === 'reports' && reports.open ? <span className="tab-badge">{reports.open > 99 ? '99+' : reports.open}</span> : null}
               <span>{t.label}</span>
             </button>
           ))}
@@ -138,7 +182,18 @@ export function Panel({ state }: { state: PageState }) {
             Your LatchAdmin role has no in-game rights on this server. Ask an owner to add some in the panel.
           </Empty>
         ) : null}
-        {current === 'players' && tabs.length ? <PlayersTab state={state} detail={detail} setDetail={setDetail} /> : null}
+        {current === 'players' && tabs.length ? <PlayersTab state={state} detail={detail} setDetail={(id) => (id ? setDetail(id) : back())} backLabel={from === 'reports' ? 'Reports' : 'All players'} /> : null}
+        {current === 'reports' ? (
+          <ReportsTab
+            state={state}
+            reports={reports}
+            openPlayer={(id) => {
+              setFrom('reports')
+              setTab('players')
+              setDetail(id)
+            }}
+          />
+        ) : null}
         {current === 'me' ? <MeTab state={state} /> : null}
         {current === 'server' ? <ServerTab state={state} /> : null}
         {current === 'whitelist' ? <WhitelistTab lists={lists} /> : null}

@@ -105,10 +105,10 @@ const byteSize = (s: string) => (enc ? enc.encode(s).length : s.length * 3)
 
 export function report(event: Record<string, unknown>) {
   if (!started || off) return
-  // a players snapshot is the whole list: only the newest one is worth sending
-  if (event.type === 'players')
+  // a players or queue snapshot is the whole list: only the newest one is worth sending
+  if (event.type === 'players' || event.type === 'queue')
     for (let i = queue.length - 1; i >= inflight; i--)
-      if ((queue[i] as Record<string, unknown>).type === 'players') {
+      if ((queue[i] as Record<string, unknown>).type === event.type) {
         queue.splice(i, 1)
         sizes.splice(i, 1)
       }
@@ -204,6 +204,7 @@ export interface CallResult {
   ok: boolean
   data?: unknown
   error?: string
+  code?: string // LatchAdmin's stable name for the error
 }
 
 export async function call(op: string, actor: Actor, args: Record<string, unknown>): Promise<CallResult> {
@@ -221,11 +222,11 @@ export async function call(op: string, actor: Actor, args: Record<string, unknow
       return { ok: false, error: 'The latchadmin resource is turned off in LatchAdmin.' }
     }
     if (res.status === 401) return { ok: false, error: "LatchAdmin didn't accept this server's key." }
-    if (res.status === 429) return { ok: false, error: 'Too many requests. Try again in a moment.' }
+    if (res.status === 429) return { ok: false, error: 'Too many requests. Try again in a moment.', code: 'rateLimited' }
     if (!res.ok) return { ok: false, error: "LatchAdmin didn't answer. Try again." }
     const body = (await res.json()) as CallResult
     if (!body || typeof body !== 'object') return { ok: false, error: "LatchAdmin didn't answer. Try again." }
-    return { ok: body.ok === true, data: body.data, error: typeof body.error === 'string' ? body.error.slice(0, 300) : undefined }
+    return { ok: body.ok === true, data: body.data, error: typeof body.error === 'string' ? body.error.slice(0, 300) : undefined, code: typeof body.code === 'string' ? body.code.slice(0, 64) : undefined }
   } catch {
     return { ok: false, error: "LatchAdmin didn't answer. Try again." }
   }

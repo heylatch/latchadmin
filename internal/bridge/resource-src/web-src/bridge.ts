@@ -1,6 +1,6 @@
 // Messages between the page and the client script. The client pushes the whole panel state, notices, warning cards,
 // request results and toasts as CustomEvents; the page answers through callEvent("latchadmin:page", json).
-import { PAGE, type ActResult, type Notice, type PageState, type WarnCard } from '../src/shared/protocol'
+import { PAGE, type ActResult, type Alert, type Notice, type PageState, type WarnCard } from '../src/shared/protocol'
 
 declare global {
   interface Window {
@@ -17,7 +17,7 @@ export function send(action: string, payload?: Record<string, unknown>) {
 }
 
 // Where the panel starts (the demo opens a given tab or player page).
-export const initial: { tab: string; detail: string | null } = { tab: '', detail: null }
+export const initial: { tab: string; detail: string | null; closing: string | null } = { tab: '', detail: null, closing: null }
 
 // In a plain browser the demo answers instead of the game.
 let demoHandler: ((action: string, payload: Record<string, unknown>) => void) | null = null
@@ -56,7 +56,8 @@ export const cards = store<WarnCard[]>([])
 
 export interface Toast {
   id: number
-  tone: 'success' | 'error' | 'info'
+  tone: 'success' | 'error' | 'info' | 'alert'
+  title?: string // alerts only
   text: string
   count: number // the same message again bumps this instead of stacking a copy
   stamp: number // changes on each bump, which restarts the countdown
@@ -65,7 +66,8 @@ export interface Toast {
 export const toasts = store<Toast[]>([])
 
 // How long a toast stays: errors longer, so there's time to read them. The countdown runs in CSS and pauses on hover.
-export const toastMs = (tone: string) => (tone === 'error' ? 6000 : 3500)
+// An alert comes on its own while the admin does something else, with a player's own words to read.
+export const toastMs = (tone: string) => (tone === 'alert' ? 12000 : tone === 'error' ? 6000 : 3500)
 
 let seq = 0
 export function toast(tone: string, text: string) {
@@ -80,6 +82,13 @@ export function toast(tone: string, text: string) {
   // at most three: the oldest makes room, newest at the bottom
   const kept = list.filter((x) => !x.leaving)
   toasts.set([...kept.slice(-2), { id: ++seq, tone: t, text, count: 1, stamp: seq, leaving: false }])
+}
+// alerts: each one is its own card, and counts as news for the reports list.
+export const reportNews = store(0)
+export function pushAlert(a: Alert) {
+  const kept = toasts.get().filter((x) => !x.leaving)
+  toasts.set([...kept.slice(-2), { id: ++seq, tone: 'alert', title: a.title, text: a.text, count: 1, stamp: seq, leaving: false }])
+  if (a.kind === 'report') reportNews.set(reportNews.get() + 1)
 }
 // dismissToast plays the exit first, then drops the toast.
 export function dismissToast(id: number) {
@@ -185,6 +194,10 @@ export function listen() {
   window.addEventListener(PAGE.result, (e) => {
     const r = detail<ActResult>(e)
     if (r && typeof r.req === 'number') resolveResult(r)
+  })
+  window.addEventListener(PAGE.alert, (e) => {
+    const a = detail<Alert>(e)
+    if (a && typeof a.title === 'string') pushAlert({ kind: String(a.kind), id: String(a.id), title: a.title, text: String(a.text ?? '') })
   })
   window.addEventListener(PAGE.toast, (e) => {
     const t = detail<{ tone?: string; text?: string }>(e)

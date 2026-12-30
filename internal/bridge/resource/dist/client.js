@@ -13,6 +13,8 @@
     // ActResult for an act request
     warn: "latchadmin:warn",
     // WarnCard
+    alert: "latchadmin:alert",
+    // Alert: something an admin should see now, menu open or not
     self: "latchadmin:self",
     // SelfState (noclip, godmode, invisible, speed)
     // client -> server
@@ -28,6 +30,7 @@
     // PageState
     notice: "latchadmin:notice",
     warn: "latchadmin:warn",
+    alert: "latchadmin:alert",
     result: "latchadmin:result",
     toast: "latchadmin:toast",
     action: "latchadmin:page"
@@ -41,10 +44,12 @@
     warned: "latchadmin:warned"
   };
   var SPEED_LEVELS = 10;
-  function parse(raw) {
+  var FROM_CLIENT_MAX = 16384;
+  var FROM_SERVER_MAX = 8 << 20;
+  function parse(raw, max = FROM_CLIENT_MAX) {
     try {
       if (typeof raw === "string") {
-        if (raw.length > 16384) return void 0;
+        if (raw.length > max) return void 0;
         return JSON.parse(raw);
       }
       return raw === null || raw === void 0 ? void 0 : raw;
@@ -92,6 +97,7 @@
       return false;
     }
   };
+  var fromServer = (raw) => parse(raw, FROM_SERVER_MAX);
   var toServer = (event, payload) => step("send", () => G.Events.emitServer(event, JSON.stringify(payload)));
   function local(event, payload) {
     try {
@@ -120,6 +126,8 @@
     players: [],
     self: { noclip: false, godmode: false, invisible: false, speed: Math.ceil(SPEED_LEVELS / 2) },
     world: null,
+    reports: { on: false, command: "report" },
+    presets: [],
     me: ""
   };
   var cards = /* @__PURE__ */ new Set();
@@ -458,7 +466,7 @@
     }
   }
   function notice(raw) {
-    const n = parse(raw);
+    const n = fromServer(raw);
     if (!n || typeof n !== "object") return;
     if (!ensureView()) {
       step("notify", () => fn(G.Game, "notify") && G.Game.notify(String(n.title || "") + (n.text ? " - " + n.text : "")));
@@ -467,8 +475,20 @@
     showView();
     toPage(PAGE.notice, n);
   }
+  function alert(raw) {
+    const a = fromServer(raw);
+    if (!a || typeof a !== "object") return;
+    const card = { kind: String(a.kind ?? ""), id: String(a.id ?? ""), title: String(a.title ?? ""), text: String(a.text ?? "") };
+    if (!card.title && !card.text) return;
+    if (!ensureView()) {
+      step("notify", () => fn(G.Game, "notify") && G.Game.notify(card.title + (card.text ? " - " + card.text : "")));
+      return;
+    }
+    showView();
+    toPage(PAGE.alert, card);
+  }
   function warn(raw) {
-    const c = parse(raw);
+    const c = fromServer(raw);
     if (!c || typeof c.warnId !== "string" || !c.warnId) return;
     local(CLIENT_EVENTS.warned, { warnId: c.warnId, title: String(c.title ?? ""), reason: String(c.reason ?? "") });
     if (!ensureView()) {
@@ -488,7 +508,7 @@
       );
   }
   function onMe(raw) {
-    const m = parse(raw);
+    const m = fromServer(raw);
     if (!m || typeof m !== "object") return;
     me = m;
     if (!m.admin) {
@@ -496,17 +516,21 @@
       state.user = "";
       state.perms = [];
       state.caps = NO_CAPS;
+      state.reports = { on: false, command: "report" };
+      state.presets = [];
       if (flying) stopFlight(true);
       return push();
     }
     state.user = typeof m.user === "string" ? m.user : "";
     state.perms = Array.isArray(m.perms) ? m.perms : [];
     state.caps = { ...NO_CAPS, ...m.caps ?? {} };
+    state.reports = m.reports && typeof m.reports === "object" ? m.reports : { on: false, command: "report" };
+    state.presets = Array.isArray(m.presets) ? m.presets : [];
     bindMenuKey(typeof m.menuKey === "string" && m.menuKey ? m.menuKey : "F10");
     push();
   }
   function onData(raw) {
-    const d = parse(raw);
+    const d = fromServer(raw);
     if (!d || typeof d !== "object") return;
     if (Array.isArray(d.players)) state.players = d.players;
     if (d.world !== void 0) state.world = d.world;
@@ -514,7 +538,7 @@
     push();
   }
   function onResult(raw) {
-    const r = parse(raw);
+    const r = fromServer(raw);
     if (!r || typeof r.req !== "number") return;
     if (r.req === OPEN_REQ) return r.ok ? onData(r.data) : toPage(PAGE.toast, { tone: "error", text: r.error || "The menu couldn't load." });
     if (r.req === SPEED_REQ || r.req === CLOSE_REQ) return;
@@ -548,6 +572,7 @@
     );
     on(NET.notice, notice);
     on(NET.warn, warn);
+    on(NET.alert, alert);
     on(NET.me, onMe);
     on(NET.data, onData);
     on(NET.result, onResult);

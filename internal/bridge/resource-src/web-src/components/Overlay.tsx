@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { ackCard, cards, cardsShown, dismissToast, dropNotice, notices, toastMs, toasts, type NoticeItem, type Toast } from '../bridge'
+import { ackCard, cards, cardsShown, dismissToast, dropNotice, notices, panelState, toastMs, toasts, type NoticeItem, type Toast } from '../bridge'
 import { Icon } from './ui'
 
 const mmss = (s: number) => {
@@ -113,17 +113,24 @@ export function Toasts({ beside }: { beside: boolean }) {
   )
 }
 
-const TONE_ICON: Record<Toast['tone'], string> = { success: 'check', error: 'x', info: 'info' }
+const TONE_ICON: Record<Toast['tone'], string> = { success: 'check', error: 'x', info: 'info', alert: 'flag' }
 
 function ToastCard({ t }: { t: Toast }) {
   const close = () => dismissToast(t.id)
+  const state = useSyncExternalStore(panelState.subscribe, panelState.get)
   return (
     <div className={`toast ${t.tone}${t.leaving ? ' leaving' : ''}`}>
       <span className="toast-icon">
         <Icon name={TONE_ICON[t.tone]} />
       </span>
       <div className="toast-text">
-        {t.text}
+        {t.title ? <span className="toast-title">{t.title}</span> : null}
+        {t.title ? <span className="toast-body">{t.text}</span> : t.text}
+        {t.tone === 'alert' && state && !state.open ? (
+          <span className="toast-key">
+            <kbd>{state.keys.menu}</kbd> opens the menu
+          </span>
+        ) : null}
         {t.count > 1 ? (
           <span key={t.stamp} className="toast-count" aria-label={`${t.count} times`}>
             ×{t.count}

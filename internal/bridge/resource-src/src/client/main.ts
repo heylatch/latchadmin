@@ -4,12 +4,14 @@
 // The menu here is only what the player sees: the server checks every request again.
 import {
   CLIENT_EVENTS,
+  FROM_SERVER_MAX,
   NET,
   PAGE,
   RESOURCE,
   SPEED_LEVELS,
   parse,
   type ActResult,
+  type Alert,
   type Caps,
   type ClientCaps,
   type MePayload,
@@ -62,6 +64,8 @@ const fn = (obj: unknown, method: string) => {
     return false
   }
 }
+// what the server sends: a full player list or a long whitelist is far bigger than anything a client sends
+const fromServer = <T,>(raw: unknown) => parse<T>(raw, FROM_SERVER_MAX)
 const toServer = (event: string, payload: unknown) => step('send', () => G.Events.emitServer(event, JSON.stringify(payload)))
 
 // local raises an event for the other client scripts on this client (Events.on), never over the network. A listener
@@ -97,6 +101,8 @@ const state: PageState = {
   players: [],
   self: { noclip: false, godmode: false, invisible: false, speed: Math.ceil(SPEED_LEVELS / 2) },
   world: null,
+  reports: { on: false, command: 'report' },
+  presets: [],
   me: '',
 }
 // warning cards sent to the page, and the ones it has drawn: only a drawn card holds the controls, so a page that
@@ -487,7 +493,7 @@ function applySelf(s: SelfState) {
 
 function notice(raw: unknown) {
   // the server sends a JSON string; older bridges and some games hand over an object
-  const n = parse<Notice>(raw)
+  const n = fromServer<Notice>(raw)
   if (!n || typeof n !== 'object') return
   if (!ensureView()) {
     // no web view on this client: the game's own notification, when there is one
@@ -498,8 +504,23 @@ function notice(raw: unknown) {
   toPage(PAGE.notice, n)
 }
 
+// alert shows an admin something new (a player report) over the game, with the menu open or not. It only shows the
+// view: no focus, no held controls, so it can come in the middle of anything.
+function alert(raw: unknown) {
+  const a = fromServer<Alert>(raw)
+  if (!a || typeof a !== 'object') return
+  const card: Alert = { kind: String(a.kind ?? ''), id: String(a.id ?? ''), title: String(a.title ?? ''), text: String(a.text ?? '') }
+  if (!card.title && !card.text) return
+  if (!ensureView()) {
+    step('notify', () => fn(G.Game, 'notify') && G.Game.notify(card.title + (card.text ? ' - ' + card.text : '')))
+    return
+  }
+  showView()
+  toPage(PAGE.alert, card)
+}
+
 function warn(raw: unknown) {
-  const c = parse<WarnCard>(raw)
+  const c = fromServer<WarnCard>(raw)
   if (!c || typeof c.warnId !== 'string' || !c.warnId) return
   local(CLIENT_EVENTS.warned, { warnId: c.warnId, title: String(c.title ?? ''), reason: String(c.reason ?? '') })
   if (!ensureView()) {
@@ -525,7 +546,7 @@ function warn(raw: unknown) {
 // --- Server ---
 
 function onMe(raw: unknown) {
-  const m = parse<MePayload>(raw)
+  const m = fromServer<MePayload>(raw)
   if (!m || typeof m !== 'object') return
   me = m
   if (!m.admin) {
@@ -533,18 +554,22 @@ function onMe(raw: unknown) {
     state.user = ''
     state.perms = []
     state.caps = NO_CAPS
+    state.reports = { on: false, command: 'report' }
+    state.presets = []
     if (flying) stopFlight(true)
     return push()
   }
   state.user = typeof m.user === 'string' ? m.user : ''
   state.perms = Array.isArray(m.perms) ? (m.perms as Perm[]) : []
   state.caps = { ...NO_CAPS, ...(m.caps ?? {}) }
+  state.reports = m.reports && typeof m.reports === 'object' ? m.reports : { on: false, command: 'report' }
+  state.presets = Array.isArray(m.presets) ? m.presets : []
   bindMenuKey(typeof m.menuKey === 'string' && m.menuKey ? m.menuKey : 'F10')
   push()
 }
 
 function onData(raw: unknown) {
-  const d = parse<MenuData>(raw)
+  const d = fromServer<MenuData>(raw)
   if (!d || typeof d !== 'object') return
   if (Array.isArray(d.players)) state.players = d.players
   if (d.world !== undefined) state.world = d.world
@@ -553,7 +578,7 @@ function onData(raw: unknown) {
 }
 
 function onResult(raw: unknown) {
-  const r = parse<ActResult>(raw)
+  const r = fromServer<ActResult>(raw)
   if (!r || typeof r.req !== 'number') return
   if (r.req === OPEN_REQ) return r.ok ? onData(r.data) : toPage(PAGE.toast, { tone: 'error', text: r.error || "The menu couldn't load." })
   if (r.req === SPEED_REQ || r.req === CLOSE_REQ) return
@@ -589,6 +614,7 @@ function main() {
     )
   on(NET.notice, notice)
   on(NET.warn, warn)
+  on(NET.alert, alert)
   on(NET.me, onMe)
   on(NET.data, onData)
   on(NET.result, onResult)

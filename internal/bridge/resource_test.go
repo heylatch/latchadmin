@@ -49,7 +49,7 @@ func TestManifestMatchesFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	m, err := readManifest(raw)
-	if err != nil || !m.LatchAdmin.Managed || m.Version != "2.2.0" {
+	if err != nil || !m.LatchAdmin.Managed || m.Version != "2.3.0" {
 		t.Fatalf("manifest: %+v %v", m, err)
 	}
 	s := string(raw)
@@ -75,12 +75,12 @@ func TestManifestMatchesFiles(t *testing.T) {
 	if err := json.Unmarshal(raw, &full); err != nil {
 		t.Fatal(err)
 	}
-	for _, e := range []string{"isNoclip", "isAdmin", "isGodmode", "hasPermission", "adminOf", "setGodmode", "kick", "ban", "addGuard", "removeGuard"} {
+	for _, e := range []string{"isNoclip", "isAdmin", "isGodmode", "hasPermission", "adminOf", "setGodmode", "kick", "ban", "addGuard", "removeGuard", "queue", "queuePosition"} {
 		if !slices.Contains(full.MafiaHub.Exports, e) {
 			t.Errorf("export %s missing", e)
 		}
 	}
-	if len(full.MafiaHub.Exports) != 35 {
+	if len(full.MafiaHub.Exports) != 37 {
 		t.Errorf("%d exports in the manifest", len(full.MafiaHub.Exports))
 	}
 	// The developers' declarations ship with the resource, but aren't sent to players.
