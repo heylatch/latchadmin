@@ -195,7 +195,7 @@ async function arcane() {
   check("arcane: token removed from the environment", s.env.LATCHADMIN_BRIDGE_TOKEN === undefined && s.env.LATCHADMIN_BRIDGE_URL);
   await wait(400);
   const hello = lp.events("hello")[0];
-  check("arcane: hello with caps", hello && hello.game === "arcane-mp" && hello.version === "2.2.0" && hello.caps.connecting && hello.caps.menu && hello.caps.freeze && hello.caps.noclip && hello.caps.season, hello);
+  check("arcane: hello with caps", hello && hello.game === "arcane-mp" && hello.version === "2.2.1" && hello.caps.connecting && hello.caps.menu && hello.caps.freeze && hello.caps.noclip && hello.caps.season, hello);
   const snap = lp.events("players")[0];
   check("arcane: players snapshot, idents, no ip", snap && snap.players.length === 2 && snap.players[1].steamId === "765" && snap.players[1].discordName === "bramh" && !JSON.stringify(snap).includes("10.0.0.9"), snap);
   check("arcane: poll v2 with key", lp.polls[0] && lp.polls[0].url.includes("v=2&rev=") && lp.polls[0].auth === "Bearer " + TOKEN);
@@ -519,7 +519,7 @@ async function scripting() {
   check("event: unfreeze", r && r.ok && last("freeze").on === false && other.holds.length === 0 && other.last("latchadmin:self").frozen === false, last("freeze"));
 
   // Queries.
-  check("exports: queries", ex.isAdmin(admin) && !ex.isAdmin(other) && ex.isGodmode(admin) && !ex.isGodmode(other) && ex.isGodmode(1) && ex.isGodmode(ADMIN) && !ex.isFrozen(other) && ex.version() === "2.2.0");
+  check("exports: queries", ex.isAdmin(admin) && !ex.isAdmin(other) && ex.isGodmode(admin) && !ex.isGodmode(other) && ex.isGodmode(1) && ex.isGodmode(ADMIN) && !ex.isFrozen(other) && ex.version() === "2.2.1");
   check("exports: hasPermission", ex.hasPermission(admin, "players.ban") && !ex.hasPermission(admin, "nonsense") && !ex.hasPermission(other, "ingame.self"));
   const ad = ex.adminOf(admin);
   check("exports: adminOf", ad && ad.user === "deniz" && ad.perms.length === all.length && ex.adminOf(other) === null, ad);
@@ -742,6 +742,33 @@ async function arcaneStartFails() {
   c.pending = false; // the player gave up
   await done;
   check("gate: a player who left isn't rejected", c.rejected === null);
+}
+
+async function gateFails() {
+  // A check that throws turns the player away while bans or a join mode are in force, and only then.
+  const lp = panel();
+  const ev = events();
+  const s = server({ fetch: lp.fetch, Events: ev, PlayerManager: { getAll: () => [] }, Player: ArcanePlayer }, { LATCHADMIN_BRIDGE_URL: "http://x/bridge", LATCHADMIN_BRIDGE_TOKEN: TOKEN });
+  await wait(50);
+  const join = async (over) => {
+    if (over) await lp.reply({ notices: [], commands: [], sync: baseSync(over) });
+    vm.runInContext("var realNow = Date.now; Date.now = () => { throw new Error('clock') }", s.ctx);
+    const c = conn(WL);
+    await ev.fire("playerConnecting", c);
+    vm.runInContext("Date.now = realNow", s.ctx);
+    return c.rejected;
+  };
+  const none = { whitelist: { on: false, ids: [] }, bans: [] };
+  const got = [
+    await join(),
+    await join({ rev: "000000000001" }),
+    await join({ rev: "000000000002", whitelist: { on: false, ids: [] } }),
+    await join({ rev: "000000000003", whitelist: { on: true, adminsOnly: true, ids: [] }, bans: [] }),
+    await join({ rev: "000000000004", ...none }),
+  ];
+  const waiting = "The server is starting. Try again in a moment.";
+  check("gate: a failing check turns players away while bans or a join mode are in force", got[0] === waiting && got[1] === "Starting." && got[2] === "Starting." && got[3] === "Starting.", got);
+  check("gate: a failing check lets players in when everyone may join", got[4] === null && s.logs.filter((l) => l.includes("Access check failed")).length === 5, [got[4], s.logs]);
 }
 
 async function reportQueue() {
@@ -980,6 +1007,7 @@ async function clientTests() {
     await arcane();
     await scripting();
     await arcaneStartFails();
+    await gateFails();
     await reportQueue();
     await others();
     m2o();

@@ -1767,6 +1767,10 @@ async function check2(c) {
   report({ type: "rejected", ...p, why });
   turnedAway(p, { why });
 }
+function inForce() {
+  const s2 = current;
+  return s2 ? s2.whitelistOn || s2.bans.length > 0 : !off;
+}
 function install() {
   if (!Events || typeof Events.on !== "function") return;
   try {
@@ -1775,6 +1779,7 @@ function install() {
         await check2(c);
       } catch (error) {
         log(`Access check failed: ${String(error)}`);
+        if (inForce() && pending(c)) reject(c, text("starting"));
       }
     });
   } catch {
@@ -1782,7 +1787,7 @@ function install() {
 }
 
 // src/server/main.ts
-var VERSION = true ? "2.2.0" : "0.0.0";
+var VERSION = true ? "2.2.1" : "0.0.0";
 function broadcast(notice) {
   const payload2 = JSON.stringify(notice);
   const all = players();

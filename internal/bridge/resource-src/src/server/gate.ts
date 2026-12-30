@@ -1,6 +1,7 @@
 // The connecting gate (Arcane MP's playerConnecting): bans and who can join (everyone, admins only or the whitelist)
-// from the last sync. A handler that throws
-// or takes longer than the admission timeout turns the player away, so everything here is caught and bounded.
+// from the last sync. A handler that throws or takes longer than the admission timeout turns the player away, so
+// everything here is caught and bounded. A check that fails turns the player away too while bans or a join mode are in
+// force: an error must never open the door to someone who isn't let in.
 // Once LatchAdmin turned the resource off (410), the gate keeps the last sync's bans and whitelist for the rest of
 // this run instead of letting everyone in; it only stops reporting.
 import { fill } from '../shared/protocol'
@@ -120,6 +121,13 @@ export async function check(c: Loose): Promise<void> {
   turnedAway(p, { why })
 }
 
+// inForce reports whether the gate turns anyone away right now. It reads only plain fields, so it still answers when the
+// check itself failed. Before the first sync nobody knows yet, and the gate holds players then.
+function inForce(): boolean {
+  const s = sync.current
+  return s ? s.whitelistOn || s.bans.length > 0 : !panel.off
+}
+
 export function install() {
   if (!Events || typeof Events.on !== 'function') return
   try {
@@ -128,6 +136,7 @@ export function install() {
         await check(c)
       } catch (error) {
         log(`Access check failed: ${String(error)}`)
+        if (inForce() && pending(c)) reject(c, sync.text('starting'))
       }
     })
   } catch {}
