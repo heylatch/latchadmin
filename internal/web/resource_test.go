@@ -18,9 +18,16 @@ func TestRealResource(t *testing.T) {
 	if err != nil {
 		t.Skip("node not installed")
 	}
-	script, err := filepath.Abs("../bridge/resource/dist/server.js")
+	// The build with the hook this test reaches inside through, when the resource's build made one; else the
+	// resource itself, which used to carry the hook.
+	script, err := filepath.Abs("../bridge/testdata/server.test.js")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if _, err := os.Stat(script); err != nil {
+		if script, err = filepath.Abs("../bridge/resource/dist/server.js"); err != nil {
+			t.Fatal(err)
+		}
 	}
 	s := testPanel(t)
 	sv, _ := s.App.Store.Server("s1")
