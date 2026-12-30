@@ -81,6 +81,12 @@ func TestReportCall(t *testing.T) {
 		{"short", " hey \n", "tooShort"},
 		{"only control characters", "\u202e\u0001\u0002\n\t\u2066", "tooShort"},
 		{"too long", strings.Repeat("ş", 301), "invalid"},
+		{"zero-width spaces", strings.Repeat("\u200b", 6), "tooShort"},
+		{"other characters that show nothing", "\u200c\u200d\u200e\u200f\u2060\ufeff\u00ad\u2063\u3164\u2800\U000e0041", "tooShort"},
+		{"a letter between invisible ones", "\u200b\u200b\u200ba\u2060\u2060\ufeff", "tooShort"},
+		{"a pile of accents on one letter", "a" + strings.Repeat("\u0301", 40), "tooShort"},
+		{"accents split by invisible characters", "a" + strings.Repeat("\u0301\u200b", 40), "tooShort"},
+		{"accents with nothing under them", strings.Repeat("\u0301\u0302 ", 3), "tooShort"},
 	} {
 		if res := say(t, a, "report", accPlayer, args(c.text)); res.OK || res.Code != c.code {
 			t.Errorf("%s: %+v", c.name, res)
@@ -206,6 +212,29 @@ func TestReportIsSavedAtOnce(t *testing.T) {
 	}
 	if l := a.Players.LogTail("s1", players.LogQuery{}); len(l) != 2 || l[0].Action != "report" || l[0].Detail != id || l[1].Action != "join" {
 		t.Errorf("log = %+v", l)
+	}
+}
+
+// What a reader can't see is dropped from a report's text, and marks don't count towards its length; text that
+// needs its accents keeps them.
+func TestReportTextCleaning(t *testing.T) {
+	for _, c := range []struct {
+		in, want string
+		shown    int
+	}{
+		{" he is\ncheating\u202e ", "he is cheating", 14},
+		{"he\u200b is\ufeff che\u2060ating", "he is cheating", 14},
+		{"\u200b\u200b\u200b\u200b\u200b\u200b", "", 0},
+		{"Tiếng Việt: hắn gian lận", "Tiếng Việt: hắn gian lận", 24},
+		{"ha\u0306\u0301n gian la\u0323\u0302n", "ha\u0306\u0301n gian la\u0323\u0302n", 12},
+		{"z" + strings.Repeat("\u0335", 30) + "algo", "z" + strings.Repeat("\u0335", maxMarks) + "algo", 5},
+		{"z" + strings.Repeat("\u0335\u200d", 30) + "algo", "z" + strings.Repeat("\u0335", maxMarks) + "algo", 5},
+		{"سلام\u200cعلیکم", "سلامعلیکم", 9},
+	} {
+		got := oneLine(c.in)
+		if got != c.want || shownLen(got) != c.shown {
+			t.Errorf("%q: %q with %d characters shown, want %q with %d", c.in, got, shownLen(got), c.want, c.shown)
+		}
 	}
 }
 

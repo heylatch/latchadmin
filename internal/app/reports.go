@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/heylatch/latchadmin/internal/perms"
 	"github.com/heylatch/latchadmin/internal/players"
@@ -49,18 +50,55 @@ func cleanNearby(in []NearbyArg, reporter string) []players.ReportPlayer {
 	return out
 }
 
-// oneLine turns line breaks, tabs and other control characters into spaces, and drops the marks that reorder text
-// (they could make a report read as something else).
+// maxMarks is how many combining marks in a row a report keeps: real text stacks two or three on a letter.
+const maxMarks = 4
+
+// blank reports whether a character shows nothing although it isn't a space: the format characters (zero-width
+// spaces and joiners, the marks that reorder text, the byte order mark, the soft hyphen, tags) and the empty letters
+// of Hangul and Braille.
+func blank(r rune) bool {
+	switch r {
+	case 0x115f, 0x1160, 0x3164, 0xffa0, 0x2800:
+		return true
+	}
+	return unicode.Is(unicode.Cf, r)
+}
+
+// isMark reports whether a character only adds to the one before it (an accent, a variation selector).
+func isMark(r rune) bool { return unicode.In(r, unicode.Mn, unicode.Me) }
+
+// oneLine turns line breaks, tabs and other control characters into spaces, and drops what a reader can't see: the
+// characters that show nothing (they'd make an empty report long enough, and the ones that reorder text could make
+// it read as something else) and combining marks past maxMarks in a row.
 func oneLine(s string) string {
+	marks := 0
 	return strings.Join(strings.Fields(strings.Map(func(r rune) rune {
 		switch {
 		case r < 32, r >= 127 && r < 160, r == 0x2028, r == 0x2029:
+			marks = 0
 			return ' '
-		case r >= 0x202a && r <= 0x202e, r >= 0x2066 && r <= 0x2069:
-			return -1
+		case blank(r):
+			return -1 // a run of marks goes on across it
+		case isMark(r):
+			if marks++; marks > maxMarks {
+				return -1
+			}
+			return r
 		}
+		marks = 0
 		return r
 	}, s)), " ")
+}
+
+// shownLen counts the characters of a cleaned text that stand on their own: marks add nothing to read.
+func shownLen(s string) int {
+	n := 0
+	for _, r := range s {
+		if !isMark(r) {
+			n++
+		}
+	}
+	return n
 }
 
 // callReport stores a report from a player, who needs no panel user. The caller has checked that the panel sees them
@@ -71,10 +109,10 @@ func (a *App) callReport(sv store.Server, accountID, name string, args CallArgs)
 		return failed("reportsOff", "Reports are off on this server.")
 	}
 	text := oneLine(args.Text)
-	switch n := len([]rune(text)); {
-	case n < players.MinReportText:
+	switch {
+	case shownLen(text) < players.MinReportText:
 		return failed("tooShort", "Write what happened in a few words.")
-	case n > players.MaxReportText:
+	case len([]rune(text)) > players.MaxReportText:
 		return failed("invalid", "Keep the report under 300 characters.")
 	}
 	if p, ok := a.OnlinePlayerOf(sv.ID, accountID); ok && p.Name != "" {
