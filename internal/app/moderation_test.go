@@ -156,6 +156,44 @@ func TestReportCall(t *testing.T) {
 	}
 }
 
+// A report is in the server's player file once the player is told it was sent: a hard stop right after must not lose
+// what the player log and the Discord message point at. One that can't be written isn't acknowledged, and the answer
+// the player reads in chat names no file.
+func TestReportIsSavedAtOnce(t *testing.T) {
+	a := gameApp(t)
+	a.Logf = t.Logf
+	setServer(t, a, func(sv *store.Server) { sv.Reports = true })
+	joinAs(t, a, accPlayer, "Ann")
+	res := say(t, a, "report", accPlayer, map[string]any{"text": "he is cheating"})
+	if !res.OK {
+		t.Fatalf("report: %+v", res)
+	}
+	id := res.Data.(map[string]string)["reportId"]
+	file := filepath.Join(a.DataDir, "players", "s1.json")
+	raw, err := os.ReadFile(file)
+	if err != nil || !strings.Contains(string(raw), `"`+id+`"`) {
+		t.Fatalf("the report isn't on disk yet: %v\n%s", err, raw)
+	}
+	_ = events(a)
+	// The file can't be replaced while a folder stands where its temporary copy goes.
+	if err := os.MkdirAll(file+".tmp", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	res = say(t, a, "report", accPlayer, map[string]any{"text": "and again he is"})
+	if res.OK || res.Code != "failed" || strings.Contains(res.Error, "players") || strings.Contains(res.Error, a.DataDir) {
+		t.Fatalf("unwritable: %+v", res)
+	}
+	if list, _ := a.Reports("s1", "all"); len(list) != 1 {
+		t.Errorf("a report that wasn't saved is listed: %+v", list)
+	}
+	if got := events(a); len(got) != 0 {
+		t.Errorf("a report that wasn't saved was announced: %+v", got)
+	}
+	if l := a.Players.LogTail("s1", players.LogQuery{}); len(l) != 2 || l[0].Action != "report" || l[0].Detail != id || l[1].Action != "join" {
+		t.Errorf("log = %+v", l)
+	}
+}
+
 func TestReportHandling(t *testing.T) {
 	a := gameApp(t)
 	setServer(t, a, func(sv *store.Server) { sv.Reports, sv.NoticeLang = true, "de" })

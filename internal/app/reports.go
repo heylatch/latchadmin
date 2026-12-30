@@ -63,8 +63,8 @@ func oneLine(s string) string {
 }
 
 // callReport stores a report from a player, who needs no panel user. The caller has checked that the panel sees them
-// on the server. New reports are written with the next delayed save, so a wave of them doesn't rewrite the file each
-// time.
+// on the server. The report is on disk before the player hears that it was sent: the player log and the Discord
+// message point at it, and newReportsPerServer keeps a wave of them from rewriting the file too often.
 func (a *App) callReport(sv store.Server, accountID, name string, args CallArgs) CallResult {
 	if !sv.Reports {
 		return failed("reportsOff", "Reports are off on this server.")
@@ -88,14 +88,14 @@ func (a *App) callReport(sv store.Server, accountID, name string, args CallArgs)
 	}
 	now := time.Now().UTC()
 	r := players.Report{ID: players.NewID("r"), AccountID: accountID, Name: name, Text: text, Nearby: cleanNearby(args.Nearby, accountID), At: now, Status: players.ReportOpen}
-	err := errors.New("the server's player list can't be written")
-	a.Players.Touch(sv.ID, func(b *players.Book) { err = b.AddReport(r) })
-	if err != nil {
+	if err := a.Players.Update(sv.ID, func(b *players.Book) error { return b.AddReport(r) }); err != nil {
 		limit.Refund(sv.ID)
 		if errors.Is(err, players.ErrTooManyOpen) {
 			return failed("rateLimited", "You have 5 open reports already. Wait until an admin has looked at them.")
 		}
-		return failed("failed", sentenceCase(err.Error()))
+		// The cause can name files on this machine, and the player reads the answer in chat.
+		a.Logf("couldn't save a report on %s: %v", sv.Name, err)
+		return failed("failed", "Your report couldn't be sent. Try again in a moment.")
 	}
 	// The text stays out of both logs: they're open to users who may not see reports.
 	a.Players.Log(sv.ID, players.LogEntry{At: now, Source: players.SourceGame, Actor: name, ActorID: accountID, Action: "report", Detail: r.ID})
