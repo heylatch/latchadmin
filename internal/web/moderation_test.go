@@ -304,6 +304,7 @@ func TestWarnAnswer(t *testing.T) {
 		{mod, "POST", "/api/servers/s1/bans", `{"accountId":"` + accPlayer + `","reason":"x"}`, 403, ""}, // may not ban
 		{mod, "POST", at, `{"reason":"two"}`, 200, `"banned":true,"delivered":false,"until":"","warning":{`},
 		{owner, "GET", "/api/servers/s1/bans", "", 200, `"reason":"2 warnings: two","by":"mod"`},
+		{owner, "GET", "/api/servers/s1/bans", "", 200, `"auto":true`}, // so the list can tell it from a ban the mod chose
 		{mod, "POST", at, `{"reason":"three"}`, 200, `"banned":false`}, // banned already
 	})
 }

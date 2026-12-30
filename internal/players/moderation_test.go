@@ -255,14 +255,15 @@ func TestDroppedBanKeepsWarningsReset(t *testing.T) {
 // A book from before 0.6.0 loads, and stays as it was until one of the new lists is used.
 func TestOldBookLoads(t *testing.T) {
 	dir := t.TempDir()
-	old := `{"whitelist":{"on":true,"entries":[{"accountId":"` + accA + `","name":"Ann","addedBy":"x","addedAt":"2026-12-01T00:00:00Z"}]},"requests":null,"bans":null,"warnings":null,"players":null,"idents":{}}`
+	oldBan := `{"id":"b1","accountId":"` + accB + `","name":"Bob","reason":"cheats","by":"mod","at":"2026-12-01T00:00:00Z"}`
+	old := `{"whitelist":{"on":true,"entries":[{"accountId":"` + accA + `","name":"Ann","addedBy":"x","addedAt":"2026-12-01T00:00:00Z"}]},"requests":null,"bans":[` + oldBan + `],"warnings":null,"players":null,"idents":{}}`
 	p := filepath.Join(dir, "s1.json")
 	if err := os.WriteFile(p, []byte(old), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	s := Open(dir)
 	if err := s.Read("s1", func(b *Book) {
-		if !b.Whitelisted(accA) || b.OpenReports() != 0 || len(b.Notes) != 0 || len(b.Priority) != 0 {
+		if !b.Whitelisted(accA) || b.OpenReports() != 0 || len(b.Notes) != 0 || len(b.Priority) != 0 || len(b.Bans) != 1 || b.Bans[0].Auto {
 			t.Errorf("book = %+v", b)
 		}
 	}); err != nil {
@@ -272,9 +273,13 @@ func TestOldBookLoads(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw, _ := os.ReadFile(p)
-	for _, k := range []string{"reports", "notes", "priority", "banResets"} {
+	for _, k := range []string{"reports", "notes", "priority", "banResets", "auto"} {
 		if strings.Contains(string(raw), `"`+k+`"`) {
 			t.Errorf("an unused list is written: %s", raw)
 		}
+	}
+	// A ban from before the field is written back as it was.
+	if !strings.Contains(string(raw), oldBan) {
+		t.Errorf("the old ban changed: %s", raw)
 	}
 }

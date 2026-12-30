@@ -206,7 +206,8 @@ type Ident struct {
 }
 
 // Ban keeps an account (and the other identifiers it had) off the server until Until, or for good when Until is
-// zero. A lifted ban stays in the list with LiftedBy and LiftedAt.
+// zero. A lifted ban stays in the list with LiftedBy and LiftedAt. Auto marks a ban the server's warning rule made:
+// By is then whoever gave the warning that reached it, not someone who chose to ban.
 type Ban struct {
 	ID        string `json:"id"`
 	AccountID string `json:"accountId"`
@@ -218,6 +219,7 @@ type Ban struct {
 	Until    time.Time `json:"until,omitzero"`
 	LiftedBy string    `json:"liftedBy,omitempty"`
 	LiftedAt time.Time `json:"liftedAt,omitzero"`
+	Auto     bool      `json:"auto,omitempty"`
 }
 
 // Active reports whether the ban still keeps the player out at now.

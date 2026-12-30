@@ -448,8 +448,75 @@ func TestAutoBan(t *testing.T) {
 				if len(b.Bans) != n {
 					t.Errorf("%d bans", len(b.Bans))
 				}
+				// Only the ban the rule made is marked as automatic.
+				for i, x := range b.Bans {
+					if x.Auto != (c.want && i == len(b.Bans)-1) {
+						t.Errorf("ban %d: auto %v", i, x.Auto)
+					}
+				}
 			})
 		})
+	}
+}
+
+// A ban the warning rule made is stored as automatic and written to the player log with a marker the panel reads; a
+// ban someone chose has neither, whoever made it.
+func TestAutomaticBanIsMarked(t *testing.T) {
+	a := gameApp(t)
+	logged := func() string {
+		t.Helper()
+		for _, e := range a.Players.LogTail("s1", players.LogQuery{}) {
+			if e.Action == "ban" {
+				return e.Detail
+			}
+		}
+		t.Fatal("no ban in the player log")
+		return ""
+	}
+	last := func() (ban players.Ban) {
+		_ = a.Players.Read("s1", func(b *players.Book) { ban = b.Bans[len(b.Bans)-1] })
+		return ban
+	}
+	for _, c := range []struct {
+		hours  int
+		detail string
+	}{
+		{24, "24h, automatic: 2 warnings: second"},
+		{0, "permanent, automatic: 2 warnings: second"},
+	} {
+		setServer(t, a, func(sv *store.Server) { sv.AutoBan = store.AutoBan{Warnings: 2, Hours: c.hours} })
+		if _, err := a.WarnPlayer("s1", byMod, accPlayer, "first"); err != nil {
+			t.Fatal(err)
+		}
+		w, err := a.WarnPlayer("s1", byMod, accPlayer, "second")
+		if err != nil || w.Ban == nil || !w.Ban.Auto {
+			t.Fatalf("%d hours: %+v, %v", c.hours, w.Ban, err)
+		}
+		if ban := last(); !ban.Auto || ban.By != "mod" || ban.ID != w.Ban.ID {
+			t.Errorf("%d hours: stored %+v", c.hours, ban)
+		}
+		if got := logged(); got != c.detail {
+			t.Errorf("%d hours: the player log says %q, want %q", c.hours, got, c.detail)
+		}
+		if _, err := a.LiftBan("s1", byOwner, w.Ban.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw, err := os.ReadFile(filepath.Join(a.DataDir, "players", "s1.json"))
+	if err != nil || strings.Count(string(raw), `"auto":true`) != 2 {
+		t.Fatalf("players file: %v\n%s", err, raw)
+	}
+	// A ban by hand.
+	ban, err := a.BanPlayer("s1", byOwner, BanInput{AccountID: accOther, Reason: "cheats", Hours: 24})
+	if err != nil || ban.Auto || last().Auto {
+		t.Fatalf("%+v, %v", ban, err)
+	}
+	if got := logged(); got != "24h: cheats" {
+		t.Errorf("the player log says %q", got)
+	}
+	raw, _ = os.ReadFile(filepath.Join(a.DataDir, "players", "s1.json"))
+	if strings.Count(string(raw), `"auto"`) != 2 {
+		t.Errorf("a ban by hand is written with the field:\n%s", raw)
 	}
 }
 

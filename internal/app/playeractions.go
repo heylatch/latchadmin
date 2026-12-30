@@ -284,6 +284,7 @@ func autoBan(sv store.Server, b *players.Book, w players.Warning) *players.Ban {
 	}
 	why := players.Text(fill(autoBanText(sv.NoticeLang), map[string]string{"count": fmt.Sprint(n), "reason": w.Reason}), players.MaxReason)
 	ban := newBan(w.AccountID, w.Name, why, w.By, players.IDs{}, rule.Hours, w.At)
+	ban.Auto = true
 	return &ban
 }
 
@@ -393,6 +394,7 @@ func (a *App) banned(sv store.Server, by Actor, ban players.Ban, hours int, auto
 	}
 	detail := map[string]string{"player": ban.Name, "accountId": ban.AccountID, "reason": ban.Reason, "hours": fmt.Sprint(hours)}
 	if auto {
+		// The panel and the in-game menu read this marker in the player log's detail: "24h, automatic: <reason>".
 		length += ", automatic"
 		detail["automatic"] = "true"
 	}
