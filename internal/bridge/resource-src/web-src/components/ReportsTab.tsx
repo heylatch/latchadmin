@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { LIMITS, hasPerm, type PageState } from '../../src/shared/protocol'
 import { initial, run } from '../bridge'
 import { ago, dateTime, fa, fn, fs, shortId, when, type Obj } from '../format'
@@ -6,19 +6,14 @@ import type { Reports } from './Panel'
 import { Avatar, Counter, Empty, Icon, Section, Spinner, useBusy } from './ui'
 import { ListsStatus, RefreshButton } from './WhitelistTab'
 
-// While the tab is on screen, what other admins did shows up by itself.
-const REFRESH_MS = 15000
 const CLOSED_FIRST = 5
 
 export const isClosed = (r: Obj) => fs(r, 'status') === 'closed'
 
 export function ReportsTab({ state, reports, openPlayer }: { state: PageState; reports: Reports; openPlayer: (accountId: string) => void }) {
   const [allClosed, setAllClosed] = useState(false)
+  // the list refreshes by itself while the menu is open (useReports in Panel.tsx)
   const { poll } = reports
-  useEffect(() => {
-    const t = setInterval(poll, REFRESH_MS)
-    return () => clearInterval(t)
-  }, [poll])
   const open = reports.list.filter((r) => !isClosed(r))
   const closed = reports.list.filter(isClosed)
   const shown = allClosed ? closed : closed.slice(0, CLOSED_FIRST)
@@ -55,6 +50,11 @@ export function ReportsTab({ state, reports, openPlayer }: { state: PageState; r
                 </button>
               ) : null}
             </Section>
+          ) : null}
+          {reports.more ? (
+            <p className="hint list-cut">
+              {reports.more === 1 ? '1 older report isn’t shown here.' : `${reports.more} older reports aren’t shown here.`} The LatchAdmin panel has them all.
+            </p>
           ) : null}
         </>
       ) : null}

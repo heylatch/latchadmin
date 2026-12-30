@@ -43,12 +43,36 @@ export function pending(c: Loose, failed = true): boolean {
   }
 }
 
-// reject turns the player away; without a reason the game shows its own text.
+// Connections the game wouldn't take a rejection for. The gate throws for them when its handler ends, which turns
+// the player away too.
+const stuck = new WeakSet<object>()
+
+// reject turns the player away; without a reason the game shows its own text. A rejection must never be lost: when the
+// game doesn't take the reason, it's tried again without one, and when that fails too the connection is remembered.
 export function reject(c: Loose, reason?: string) {
   try {
     if (reason === undefined) c.reject()
     else c.reject(fit(reason, 500))
+    return
   } catch {}
+  if (reason !== undefined) {
+    try {
+      c.reject()
+      return
+    } catch {}
+  }
+  try {
+    stuck.add(c)
+  } catch {}
+}
+
+// unrejected: reject() was called for this connection and the game took neither try.
+export function unrejected(c: Loose): boolean {
+  try {
+    return stuck.has(c)
+  } catch {
+    return false
+  }
 }
 
 export function update(c: Loose, text: string) {

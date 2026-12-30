@@ -5,6 +5,8 @@
 //   dist/client.js    browser IIFE for the game client
 //   web/index.html, web/app.js (React page, minified), web/style.css, web/fonts/*
 //   types/latchadmin.d.ts  declarations of the events and exports, for other resources' developers (not loaded)
+// It also writes ../testdata/server.test.js: dist/server.js with the test hook the Node harness needs, which the
+// resource that ships doesn't carry.
 import { build } from 'esbuild'
 import { copyFileSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -21,15 +23,14 @@ mkdirSync(join(out, 'types'), { recursive: true })
 
 const common = { bundle: true, logLevel: 'warning', legalComments: 'none', charset: 'utf8', absWorkingDir: here }
 
-await build({
-  ...common,
-  entryPoints: ['src/server/main.ts'],
-  outfile: join(out, 'dist', 'server.js'),
-  platform: 'node',
-  target: 'node22',
-  format: 'cjs',
-  define: { __VERSION__: JSON.stringify(version) },
-})
+const server = { ...common, platform: 'node', target: 'node22', format: 'cjs', define: { __VERSION__: JSON.stringify(version) } }
+await build({ ...server, entryPoints: ['src/server/index.ts'], outfile: join(out, 'dist', 'server.js') })
+// The same script with the hook the Node harnesses reach inside through (src/server/test.ts). It's only for
+// internal/bridge/testdata/harness.js and internal/web's TestRealResource; it isn't embedded or installed.
+const testBuild = join(here, '..', 'testdata', 'server.test.js')
+await build({ ...server, entryPoints: ['src/server/test.ts'], outfile: testBuild })
+for (const word of ['__latchadmin', 'internals', 'setClock', 'resetLimits'])
+  if (readFileSync(join(out, 'dist', 'server.js'), 'utf8').includes(word)) throw new Error(`dist/server.js carries test code (${word})`)
 await build({ ...common, entryPoints: ['src/client/main.ts'], outfile: join(out, 'dist', 'client.js'), platform: 'browser', target: 'es2020', format: 'iife' })
 await build({
   ...common,

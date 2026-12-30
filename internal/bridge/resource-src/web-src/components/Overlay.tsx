@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { ackCard, cards, cardsShown, dismissToast, dropNotice, notices, panelState, toastMs, toasts, type NoticeItem, type Toast } from '../bridge'
+import { ackCard, alertsMore, cards, cardsShown, dismissToast, dropNotice, notices, panelState, toastMs, toasts, type NoticeItem, type Toast } from '../bridge'
 import { Icon } from './ui'
 
 const mmss = (s: number) => {
@@ -101,14 +101,18 @@ export function WarnCards() {
   )
 }
 
-// Bottom right, newest at the bottom. With the menu open they sit to its left so they never cover it.
+// Bottom right, newest at the bottom. With the menu open they sit to its left so they never cover it. With it closed
+// they lie over the game with no cursor to send them away: alerts are shorter then (style.css), and the ones that came
+// while two were up are a line under the cards.
 export function Toasts({ beside }: { beside: boolean }) {
   const list = useSyncExternalStore(toasts.subscribe, toasts.get)
+  const more = useSyncExternalStore(alertsMore.subscribe, alertsMore.get)
   return (
     <div className={beside ? 'toasts beside' : 'toasts'} role="status" aria-live="polite">
       {list.map((t) => (
         <ToastCard key={t.id} t={t} />
       ))}
+      {more > 0 && list.some((t) => t.tone === 'alert' && !t.leaving) ? <div className="toast-more">+{more > 99 ? '99' : more} more</div> : null}
     </div>
   )
 }
@@ -124,7 +128,11 @@ function ToastCard({ t }: { t: Toast }) {
         <Icon name={TONE_ICON[t.tone]} />
       </span>
       <div className="toast-text">
-        {t.title ? <span className="toast-title">{t.title}</span> : null}
+        {t.title ? (
+          <span className="toast-title" title={t.title}>
+            {t.title}
+          </span>
+        ) : null}
         {t.title ? <span className="toast-body">{t.text}</span> : t.text}
         {t.tone === 'alert' && state && !state.open ? (
           <span className="toast-key">

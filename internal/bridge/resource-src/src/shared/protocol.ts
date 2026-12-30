@@ -272,7 +272,8 @@ export const OP_PERM: Record<string, Need> = {
 
 export const ACCOUNT_RE = /^[0-9a-f]{32}$/
 export const BAN_HOURS_MAX = 8760
-export const LIMITS = { reason: 200, name: 64, title: 100, text: 500, note: 500, outcome: 200, reportMin: 5, reportMax: 300 }
+// reportsOpen: how many reports of one player may wait at a time (LatchAdmin's rule, players.MaxOpenReports).
+export const LIMITS = { reason: 200, name: 64, title: 100, text: 500, note: 500, outcome: 200, reportMin: 5, reportMax: 300, reportsOpen: 5 }
 export const PRESETS_MAX = 50
 
 export function hasPerm(perms: readonly string[], need: Need): boolean {

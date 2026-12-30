@@ -16,6 +16,14 @@ export function send(action: string, payload?: Record<string, unknown>) {
   else if (demoHandler) demoHandler(action, payload || {})
 }
 
+// crashed tells the client script that a part of the page failed to draw ('menu', 'cards', 'notices', 'toasts', or
+// 'page' for all of it), so it gives back what that part held: the menu closes, a warning card lets go of the controls.
+export function crashed(part: string, error: unknown) {
+  try {
+    send('crashed', { part, error: String(error).slice(0, 200) })
+  } catch {}
+}
+
 // Where the panel starts (the demo opens a given tab or player page).
 export const initial: { tab: string; detail: string | null; closing: string | null } = { tab: '', detail: null, closing: null }
 
@@ -69,6 +77,16 @@ export const toasts = store<Toast[]>([])
 // An alert comes on its own while the admin does something else, with a player's own words to read.
 export const toastMs = (tone: string) => (tone === 'alert' ? 12000 : tone === 'error' ? 6000 : 3500)
 
+// Alerts that came while as many cards as fit were up already (ALERTS_CLOSED with the menu closed): counted in a line
+// under the cards, not stacked. The count goes with the last alert card.
+export const alertsMore = store(0)
+export const ALERTS_CLOSED = 2
+
+function setToasts(list: Toast[]) {
+  toasts.set(list)
+  if (alertsMore.get() && !list.some((x) => x.tone === 'alert')) alertsMore.set(0)
+}
+
 let seq = 0
 export function toast(tone: string, text: string) {
   if (!text) return
@@ -76,26 +94,29 @@ export function toast(tone: string, text: string) {
   const list = toasts.get()
   const same = list.find((x) => !x.leaving && x.tone === t && x.text === text)
   if (same) {
-    toasts.set(list.map((x) => (x === same ? { ...x, count: x.count + 1, stamp: ++seq } : x)))
+    setToasts(list.map((x) => (x === same ? { ...x, count: x.count + 1, stamp: ++seq } : x)))
     return
   }
   // at most three: the oldest makes room, newest at the bottom
   const kept = list.filter((x) => !x.leaving)
-  toasts.set([...kept.slice(-2), { id: ++seq, tone: t, text, count: 1, stamp: seq, leaving: false }])
+  setToasts([...kept.slice(-2), { id: ++seq, tone: t, text, count: 1, stamp: seq, leaving: false }])
 }
 // alerts: each one is its own card, and counts as news for the reports list.
 export const reportNews = store(0)
 export function pushAlert(a: Alert) {
-  const kept = toasts.get().filter((x) => !x.leaving)
-  toasts.set([...kept.slice(-2), { id: ++seq, tone: 'alert', title: a.title, text: a.text, count: 1, stamp: seq, leaving: false }])
   if (a.kind === 'report') reportNews.set(reportNews.get() + 1)
+  const kept = toasts.get().filter((x) => !x.leaving)
+  // With the menu closed there's no cursor to send a card away with, and each one stays 12 s: two cards at most, and a
+  // count of the ones that came on top. The Reports tab has them all.
+  if (!panelState.get()?.open && kept.filter((x) => x.tone === 'alert').length >= ALERTS_CLOSED) return alertsMore.set(alertsMore.get() + 1)
+  setToasts([...kept.slice(-2), { id: ++seq, tone: 'alert', title: a.title, text: a.text, count: 1, stamp: seq, leaving: false }])
 }
 // dismissToast plays the exit first, then drops the toast.
 export function dismissToast(id: number) {
   const list = toasts.get()
   if (!list.some((x) => x.id === id && !x.leaving)) return
-  toasts.set(list.map((x) => (x.id === id ? { ...x, leaving: true } : x)))
-  setTimeout(() => toasts.set(toasts.get().filter((x) => x.id !== id)), 140)
+  setToasts(list.map((x) => (x.id === id ? { ...x, leaving: true } : x)))
+  setTimeout(() => setToasts(toasts.get().filter((x) => x.id !== id)), 140)
 }
 
 // --- Requests: act() resolves with the server's answer ---
@@ -178,16 +199,40 @@ export function ackCard(warnId: string) {
   send('warnAck', { warnId })
 }
 
+// --- Idle: nothing left on screen, so the client script can hide the view (it takes no input while hidden) ---
+
+// What the client script sent to put on screen, counted as it arrives (it counts what it sent). An idle says how many
+// that was: one that left before the newest notice or alert got here is then known to be old, and the view stays.
+let contentSeen = 0
+
+export function reportIdle() {
+  if (panelState.get()?.open || notices.get().length || cards.get().length || toasts.get().length) return
+  send('idle', { seen: contentSeen })
+}
+
+// content wraps a listener for something to show. Whatever it did with it (a card it has already, a line it couldn't
+// read), the page says again whether it's idle: the client script held its last idle back for this one.
+function content(event: string, handle: (e: Event) => void) {
+  window.addEventListener(event, (e) => {
+    contentSeen++
+    try {
+      handle(e)
+    } finally {
+      reportIdle()
+    }
+  })
+}
+
 export function listen() {
   window.addEventListener(PAGE.state, (e) => {
     const s = detail<PageState>(e)
     if (s) panelState.set(s)
   })
-  window.addEventListener(PAGE.notice, (e) => {
+  content(PAGE.notice, (e) => {
     const n = detail<Notice>(e)
     if (n) pushNotice(n)
   })
-  window.addEventListener(PAGE.warn, (e) => {
+  content(PAGE.warn, (e) => {
     const c = detail<WarnCard>(e)
     if (c && typeof c.warnId === 'string') pushCard(c)
   })
@@ -195,11 +240,11 @@ export function listen() {
     const r = detail<ActResult>(e)
     if (r && typeof r.req === 'number') resolveResult(r)
   })
-  window.addEventListener(PAGE.alert, (e) => {
+  content(PAGE.alert, (e) => {
     const a = detail<Alert>(e)
     if (a && typeof a.title === 'string') pushAlert({ kind: String(a.kind), id: String(a.id), title: a.title, text: String(a.text ?? '') })
   })
-  window.addEventListener(PAGE.toast, (e) => {
+  content(PAGE.toast, (e) => {
     const t = detail<{ tone?: string; text?: string }>(e)
     if (t && typeof t.text === 'string') toast(t.tone || 'info', t.text)
   })

@@ -129,6 +129,7 @@ declare namespace LatchAdmin {
     announce: AnnounceEvent
     restartWarning: RestartWarningEvent
     menuOpened: PlayerEvent
+    /** Once for every menuOpened, whoever closed it; by is null unless the admin did (source 'menu'). */
     menuClosed: PlayerEvent
     adminJoined: AdminJoinedEvent
     rejected: RejectedEvent
@@ -181,7 +182,10 @@ declare namespace LatchAdmin {
     on: boolean
     /** Player slots, 0 when unknown. */
     slots: number
-    /** Slots kept for linked admins and the priority list. */
+    /**
+     * Slots kept for linked admins and the priority list: everyone else gets in only while more than this many are
+     * free, so they stay empty even while admins are online.
+     */
     reserved: number
     /** How many players are waiting now. */
     waiting: number
@@ -296,6 +300,8 @@ declare namespace LatchAdmin {
     /**
      * Runs fn before every menu or script action of that kind ('*' for all). Return false or a reason to refuse it;
      * the admin sees the reason. Pass your resource name to have it removed when your resource stops.
+     * Guards are asked before something is switched on, never before it goes off: switching noclip, godmode or
+     * invisibility off and letting a frozen player go can't be refused.
      * Returns the guard's id, or null when the action name or fn isn't usable (or 64 guards exist).
      */
     addGuard<A extends GuardAction | '*'>(action: A, fn: (e: GuardEvent<A>) => GuardVerdict | Promise<GuardVerdict>, resource?: string): string | null

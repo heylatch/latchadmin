@@ -1,5 +1,5 @@
-// Sample data for a plain browser: open web/index.html with ?demo=players, detail, reports, close, alert, me, server,
-// whitelist, bans, log, warn, notices or toasts. Nothing here reaches a game.
+// Sample data for a plain browser: open web/index.html with ?demo=players, detail, reports, close, alert, alerts, me,
+// server, whitelist, bans, log, warn, notices or toasts. Nothing here reaches a game.
 import { SEASONS, WEATHERS, type ActResult, type OnlinePlayer, type PageState } from '../src/shared/protocol'
 import { initial, panelState, pushAlert, pushCard, pushNotice, resolveResult, setDemoHandler, toast } from './bridge'
 import { hoursText } from './format'
@@ -94,7 +94,7 @@ export function runDemo() {
   document.body.style.background = 'radial-gradient(circle at 30% 40%, #46513f 0%, #20281f 45%, #0c0f0d 100%)'
   const mode = (/[?&]demo=([\w-]+)/.exec(location.search) || [])[1] || 'players'
   const state: PageState = {
-    open: mode !== 'warn' && mode !== 'notices' && mode !== 'alert',
+    open: mode !== 'warn' && mode !== 'notices' && mode !== 'alert' && mode !== 'alerts',
     user: 'ada',
     perms: ['players.view', 'players.whitelist', 'players.kick', 'players.ban', 'players.reports', 'ingame.self', 'ingame.players', 'ingame.world', 'console.write'],
     caps: { connecting: true, kick: true, teleport: true, godmode: true, noclip: true, freeze: true, invisible: true, heal: true, revive: true, weather: true, time: true, season: true, waypoint: true, menu: true },
@@ -262,5 +262,11 @@ export function runDemo() {
   }
   if (mode === 'alert' || mode === 'reports')
     pushAlert({ kind: 'report', id: 'r5', title: 'New report from Duncan Reyes', text: 'Someone keeps blocking the bridge to the village and knocks everyone off who walks past.' })
+  // a wave of reports with the menu closed: two short cards and a count, whatever the names and texts are
+  if (mode === 'alerts') {
+    pushAlert({ kind: 'report', id: 'r6', title: 'New report from Maximilian_Featherstonehaugh_the_Third_of_Ravenclaw_Tower_12', text: 'A'.repeat(300) })
+    pushAlert({ kind: 'report', id: 'r7', title: 'New report from Duncan Reyes', text: 'Someone keeps blocking the bridge to the village and knocks everyone off who walks past. It has been going on for ten minutes now.' })
+    for (const id of ['r8', 'r9', 'r10']) pushAlert({ kind: 'report', id, title: 'New report from Elsie Park', text: 'Still stuck under the clock tower.' })
+  }
   if (mode === 'warn') pushCard({ warnId: 'w2', label: 'Warning', title: 'Warning from ada', reason: 'Please keep voice chat in character inside the castle. This is your first warning.', ack: 'I understand' })
 }

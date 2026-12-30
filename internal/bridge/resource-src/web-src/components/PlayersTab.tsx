@@ -46,7 +46,11 @@ export function PlayersTab({ state, detail, setDetail, backLabel }: { state: Pag
               <button type="button" className="row-btn" onClick={() => setDetail(x.accountId)}>
                 <Avatar name={x.name} />
                 <span className="row-main">
-                  <span className="row-title">{x.name}</span>
+                  <span className="row-title">
+                    <span className="cut" title={x.name}>
+                      {x.name}
+                    </span>
+                  </span>
                   <span className="row-sub">
                     {x.discordName ? <span>{x.discordName}</span> : <span className="mono">{shortId(x.accountId)}</span>}
                     <span className="sep" />
@@ -91,11 +95,17 @@ function Tile({ icon, label, onClick, disabled, busy, note }: { icon: string; la
 const PRESET_ICON: Record<Preset['action'], string> = { warn: 'alert', kick: 'user-x', ban: 'gavel' }
 const PRESETS_FIRST = 6
 
-// Ready-made reasons as chips. Picking one only fills the form.
+// The button a preset is for, as it's labelled below.
+const PRESET_BUTTON: Record<Preset['action'], string> = { warn: 'Warn', kick: 'Kick', ban: 'Ban' }
+
+// Ready-made reasons as chips. Picking one only fills the form: a line says which button it's for, and that button
+// stands out (.suggested).
 function Presets({ list, picked, disabled, onPick }: { list: Preset[]; picked: string; disabled: boolean; onPick: (p: Preset) => void }) {
   const [all, setAll] = useState(false)
   if (!list.length) return null
-  const shown = all || list.length <= PRESETS_FIRST + 1 ? list : list.slice(0, PRESETS_FIRST)
+  const chosen = list.find((p) => p.id === picked)
+  // the picked one stays in sight when it's among the folded ones
+  const shown = all || list.length <= PRESETS_FIRST + 1 || (chosen && list.indexOf(chosen) >= PRESETS_FIRST) ? list : list.slice(0, PRESETS_FIRST)
   return (
     <div className="field">
       <span className="label" id="presets">
@@ -122,6 +132,11 @@ function Presets({ list, picked, disabled, onPick }: { list: Preset[]; picked: s
           </button>
         ) : null}
       </div>
+      {chosen ? (
+        <span className="hint" role="status">
+          {chosen.action === 'ban' ? 'Reason and ban length filled in.' : 'Reason filled in.'} Nothing happens until you press <strong>{PRESET_BUTTON[chosen.action]}</strong>.
+        </span>
+      ) : null}
     </div>
   )
 }
@@ -208,6 +223,8 @@ function PlayerDetail({ state, accountId, player, back, backLabel }: { state: Pa
       if (hasPerm(perms, 'players.view')) await reloadNotes()
     })
   const lock = !!busy || shielded
+  // the button the picked preset is for stands out
+  const suggested = state.presets.find((p) => p.id === preset)?.action
 
   return (
     <div className="stack detail">
@@ -304,13 +321,13 @@ function PlayerDetail({ state, accountId, player, back, backLabel }: { state: Pa
           </div>
           {hasPerm(perms, 'players.kick') ? (
             <div className="actions">
-              <button type="button" className="grow" disabled={!!busy || !why || shielded} onClick={warn}>
+              <button type="button" className={suggested === 'warn' ? 'grow suggested' : 'grow'} disabled={!!busy || !why || shielded} onClick={warn}>
                 {busy === 'warn' ? <Spinner /> : <Icon name="alert" />}
                 Warn
               </button>
               {c.kick ? (
                 <ConfirmButton
-                  className="danger grow"
+                  className={suggested === 'kick' ? 'danger grow suggested' : 'danger grow'}
                   confirm={
                     <>
                       <Icon name="user-x" />
@@ -393,7 +410,7 @@ function PlayerDetail({ state, accountId, player, back, backLabel }: { state: Pa
                 </fieldset>
               ) : null}
               <ConfirmButton
-                className="danger solid wide"
+                className={suggested === 'ban' ? 'danger solid wide suggested' : 'danger solid wide'}
                 confirm={
                   <>
                     <Icon name="gavel" />
@@ -443,7 +460,8 @@ function PlayerDetail({ state, accountId, player, back, backLabel }: { state: Pa
   )
 }
 
-// Staff notes: read with players.view, written with players.kick; your own can go, anyone's with players.ban.
+// Staff notes: read with players.view, written with players.kick; your own can go, anyone's with players.ban, unless
+// they're about a protected player (LatchAdmin refuses that, so the button isn't offered).
 function Notes({ state, accountId, history, failed, shielded, reload }: { state: PageState; accountId: string; history: Obj | null; failed: boolean; shielded: boolean; reload: () => Promise<void> }) {
   const [busy, go] = useBusy()
   const [text, setText] = useState('')
@@ -484,7 +502,7 @@ function Notes({ state, accountId, history, failed, shielded, reload }: { state:
                       {mine ? 'You' : fs(n, 'by')} · {ago(at)}
                     </span>
                   </span>
-                  {(mine && canWrite) || canDeleteAny ? (
+                  {(mine && canWrite) || (canDeleteAny && !shielded) ? (
                     <ConfirmButton
                       className="icon-btn danger-icon"
                       label="Delete this note"

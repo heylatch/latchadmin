@@ -2,11 +2,12 @@
 // from the last sync; whoever may join then waits in line when the server is full (queue.ts). A handler that throws
 // or takes longer than the admission timeout turns the player away, so everything here is caught and bounded. A check
 // that fails turns the player away too while bans or a join mode are in force: an error must never open the door to
-// someone who isn't let in.
+// someone who isn't let in. The queue comes after that check and is only about room: when it fails, the player goes on
+// to the game's own check, which refuses them if the server is full.
 // Once LatchAdmin turned the resource off (410), the gate keeps the last sync's bans and whitelist for the rest of
 // this run instead of letting everyone in; it only stops reporting.
 import { fill } from '../shared/protocol'
-import { pending, reject, update, who, type Who } from './conn'
+import { pending, reject, unrejected, update, who, type Who } from './conn'
 import { fire, offlineRef } from './events'
 import { Events, log, str, type Loose } from './game'
 import * as panel from './panel'
@@ -71,8 +72,13 @@ export async function check(c: Loose): Promise<void> {
   }
   const p = who(c)
   if (!allowed(c, p)) return
-  // they may join: wait in line when the server is full (the queue is off unless the panel turned it on)
-  await queue.enter(c, p, () => allowed(c, p))
+  // they may join: wait in line when the server is full (the queue is off unless the panel turned it on). They passed
+  // the bans and who can join, so a queue that fails must not turn them away.
+  try {
+    await queue.enter(c, p, () => allowed(c, p))
+  } catch (error) {
+    log(`The queue failed for a connecting player, who goes on to the game's own check: ${String(error)}`)
+  }
 }
 
 // allowed checks bans and who can join against the last sync, and turns the player away when they can't.
@@ -97,13 +103,6 @@ function allowed(c: Loose, p: Who): boolean {
   return false
 }
 
-// inForce reports whether the gate turns anyone away right now. It reads only plain fields, so it still answers when the
-// check itself failed. Before the first sync nobody knows yet, and the gate holds players then.
-function inForce(): boolean {
-  const s = sync.current
-  return s ? s.whitelistOn || s.bans.length > 0 : !panel.off
-}
-
 export function install() {
   if (!Events || typeof Events.on !== 'function') return
   try {
@@ -112,8 +111,10 @@ export function install() {
         await check(c)
       } catch (error) {
         log(`Access check failed: ${String(error)}`)
-        if (inForce() && pending(c)) reject(c, sync.text('starting'))
+        if (sync.inForce(panel.off) && pending(c)) reject(c, sync.text('starting'))
       }
+      // the game didn't take a rejection: a handler that throws turns the player away as well
+      if (unrejected(c)) throw new Error('latchadmin turned this player away')
     })
   } catch {}
 }

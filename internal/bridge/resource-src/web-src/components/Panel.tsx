@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { hasPerm, type PageState } from '../../src/shared/protocol'
 import { act, initial, reportNews, send } from '../bridge'
-import { fa, type Obj } from '../format'
+import { fa, fn, type Obj } from '../format'
 import { BansTab } from './BansTab'
 import { LogTab } from './LogTab'
 import { MeTab } from './MeTab'
@@ -70,17 +70,29 @@ function useLists(op = 'lists'): Lists {
 export interface Reports extends Lists {
   list: Obj[]
   open: number // not closed yet: the tab's badge
+  more: number // older ones the game couldn't send along
 }
-// The reports load when the menu opens (for the badge), when their tab opens and when a new one comes in.
-function useReports(wanted: boolean): Reports {
+// While the menu is open, what other admins did shows up by itself: often with the reports on screen, now and then
+// for the tab's badge alone.
+const REPORTS_MS = 15000
+const BADGE_MS = 30000
+
+// The reports load when the menu opens (for the badge), when their tab opens, when a new one comes in, and on a timer
+// while the menu stays open.
+function useReports(wanted: boolean, onScreen: boolean): Reports {
   const lists = useLists('reports')
   const news = useSyncExternalStore(reportNews.subscribe, reportNews.get)
   const { poll } = lists
   useEffect(() => {
     if (wanted) poll()
-  }, [wanted, news, poll])
+  }, [wanted, news, onScreen, poll])
+  useEffect(() => {
+    if (!wanted) return
+    const t = setInterval(poll, onScreen ? REPORTS_MS : BADGE_MS)
+    return () => clearInterval(t)
+  }, [wanted, onScreen, poll])
   const list = (Array.isArray(lists.data) ? lists.data : fa(lists.data, 'reports')) as Obj[]
-  return { ...lists, list, open: list.filter((r) => !isClosed(r)).length }
+  return { ...lists, list, open: list.filter((r) => !isClosed(r)).length, more: Math.max(0, Math.trunc(fn(lists.data, 'more'))) }
 }
 
 export function Panel({ state }: { state: PageState }) {
@@ -88,10 +100,10 @@ export function Panel({ state }: { state: PageState }) {
   const [tab, setTab] = useState<Tab>((initial.tab as Tab) || (tabs[0]?.id ?? 'players'))
   const [detail, setDetail] = useState<string | null>(initial.detail)
   const lists = useLists()
-  const reports = useReports(state.open && tabs.some((t) => t.id === 'reports'))
   // a player's page opened from a report goes back to the reports
   const [from, setFrom] = useState<Tab | null>(null)
   const current = tabs.some((t) => t.id === tab) ? tab : (tabs[0]?.id ?? 'players')
+  const reports = useReports(state.open && tabs.some((t) => t.id === 'reports'), current === 'reports')
 
   // the lists refresh each time a tab that shows them opens
   useEffect(() => {
@@ -131,6 +143,8 @@ export function Panel({ state }: { state: PageState }) {
   const flying = state.self.noclip
   const at = Math.max(0, tabs.findIndex((t) => t.id === current))
   const online = state.players.length
+  // the list only goes to admins who may act on players (the Players tab); for the others there's no count to show
+  const counted = tabs.some((t) => t.id === 'players')
   return (
     <aside className="panel" aria-label="LatchAdmin admin menu">
       <header className="panel-head">
@@ -139,10 +153,12 @@ export function Panel({ state }: { state: PageState }) {
         </span>
         <div className="brand-text">
           <h1>LatchAdmin</h1>
-          <div className="brand-sub">
-            <span className={online ? 'live-dot' : 'live-dot off'} />
-            {online === 1 ? '1 player online' : `${online} players online`}
-          </div>
+          {counted ? (
+            <div className="brand-sub">
+              <span className={online ? 'live-dot' : 'live-dot off'} />
+              {online === 1 ? '1 player online' : `${online} players online`}
+            </div>
+          ) : null}
         </div>
         {state.user ? (
           <span className="user-chip" title={`Signed in as ${state.user}`}>

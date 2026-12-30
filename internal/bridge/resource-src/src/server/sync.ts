@@ -39,6 +39,8 @@ export const DEFAULT_TEXTS: Record<string, string> = {
   reportClosed: 'Your report was closed. Thanks for telling us.',
   reportTooShort: 'Write a little more, so the admins know what happened.',
   reportTooMany: 'Too many reports. Wait a few minutes.',
+  reportTooManyOpen: 'You already have {count} reports waiting. You can send another when one is closed.',
+  reportFailed: "Your report couldn't be sent. Try again in a moment.",
   reportUsage: 'Use /{command} and what happened, for example who and where.',
   reportAlert: 'New report from {name}',
 }
@@ -195,6 +197,11 @@ export function waitFor(ms: number, stop?: () => boolean): Promise<boolean> {
     }, 500)
   })
 }
+
+// inForce reports whether the gate turns anyone away right now (bans or a join mode). It reads only plain fields, so
+// it still answers when a check itself failed. Before the first sync nobody knows yet, and the gate holds players then
+// unless the resource is off.
+export const inForce = (off: boolean) => (current ? current.whitelistOn || current.bans.length > 0 : !off)
 
 export const text = (key: string) => (current ? current.texts[key] : undefined) ?? DEFAULT_TEXTS[key] ?? key
 

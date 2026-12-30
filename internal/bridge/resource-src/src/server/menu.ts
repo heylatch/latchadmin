@@ -26,7 +26,7 @@ import { check as checkGuards, fire, offlineRef, ref, type Origin, type PlayerRe
 import { World, areaOf, byAccount, caps, emit, has, log, playerKey, position, worldState, type GamePlayer, type Loose } from './game'
 import * as panel from './panel'
 import { newClaim, remember, reporterOf } from './reports'
-import { HOLD_OWNER, frozen, menuOpen, online, playerRows, scriptTools, selfOf, type Online, type Tool } from './state'
+import { HOLD_OWNER, closeMenu, frozen, menuOpen, online, playerRows, scriptTools, selfOf, type Online, type Tool } from './state'
 import * as sync from './sync'
 
 export class Refusal extends Error {}
@@ -262,7 +262,9 @@ export async function setTool(origin: Origin, tool: Tool, t: Online, on: boolean
     markScript(origin, t, tool, on)
     return false
   }
-  await guarded(tool, origin, ref(t), { on })
+  // guards are asked before something is switched on, never before it goes off: a guard must not be able to keep a
+  // tool on
+  if (on) await guarded(tool, origin, ref(t), { on })
   still(t)
   if (!applyTool(t, tool, on)) return false
   markScript(origin, t, tool, on)
@@ -332,8 +334,7 @@ export async function freeze(origin: Origin, t: Online, on: boolean): Promise<bo
   need('freeze')
   if (!on) {
     if (!frozen.has(t.key)) return false
-    await guarded('freeze', origin, ref(t), { on: false })
-    still(t)
+    // letting someone go is never a guard's to refuse
     if (!unfreeze(t)) return false
     logAction(origin, 'unfreeze', t)
     pushPlayers()
@@ -514,6 +515,31 @@ function aboutReport(event: string, origin: Origin, reportId: string, d: Loose) 
   fire(event, origin, by ? refFor(by.accountId, by.name) : null, { reportId })
 }
 
+// The game refuses a message over 1 MiB, so a long list is cut to what fits: at most `max` rows and `bytes` as JSON.
+// LatchAdmin keeps up to 300 reports of up to 4 KB each, which can be more than that.
+export const REPORTS_MAX = 200
+export const REPORTS_BYTES = 800 * 1024
+export const TOO_BIG = 'That answer is too large to show here. Open it in the LatchAdmin panel.'
+
+// Counted the way that gives more, as UTF-8 or as two bytes a character: the game doesn't say which it goes by.
+const enc = typeof TextEncoder === 'function' ? new TextEncoder() : null
+const jsonBytes = (v: unknown) => {
+  const json = JSON.stringify(v) ?? ''
+  return enc ? Math.max(enc.encode(json).length, json.length * 2) : json.length * 3
+}
+
+function fitting<T>(rows: T[], max: number, bytes: number): T[] {
+  const out: T[] = []
+  let size = 0
+  for (const r of rows) {
+    if (out.length >= max) break
+    size += jsonBytes(r) + 1
+    if (size > bytes) break
+    out.push(r)
+  }
+  return out
+}
+
 // --- Operations ---
 
 type Op = (ctx: Ctx) => Promise<Partial<ActResult>> | Partial<ActResult>
@@ -539,7 +565,7 @@ const ops: Record<string, Op> = {
     return { data: menuData(ctx.o, ctx.perms) }
   },
   close: (ctx) => {
-    if (menuOpen.delete(ctx.o.key)) fire('menuClosed', ctx.origin, ref(ctx.o))
+    closeMenu(ctx.o, ctx.origin)
     return {}
   },
   players: (ctx) => ({ data: menuData(ctx.o, ctx.perms) }),
@@ -694,13 +720,15 @@ const ops: Record<string, Op> = {
   reports: async (ctx) => {
     const status = ctx.args.status === 'open' || ctx.args.status === 'closed' ? ctx.args.status : 'all'
     const d = await viaPanel(ctx.origin, 'reports', { status }, null, null, {})
-    const rows = Array.isArray(d) ? d : Array.isArray(d.reports) ? d.reports : []
-    for (const r of rows as Loose[]) {
+    const rows = (Array.isArray(d) ? d : Array.isArray(d.reports) ? d.reports : []) as Loose[]
+    for (const r of rows) {
       if (!r || typeof r !== 'object') continue
       remember(r.id, r.accountId, r.name)
       if (typeof r.id === 'string') newClaim(r.id, r.claimedAt)
     }
-    return { data: d }
+    // LatchAdmin lists the ones to handle first, newest first, then the closed ones: what doesn't fit is the oldest
+    const reports = fitting(rows, REPORTS_MAX, REPORTS_BYTES)
+    return { data: { reports, more: rows.length - reports.length } }
   },
   'report.claim': async (ctx) => {
     const reportId = reportArg(ctx)
@@ -735,7 +763,12 @@ const ops: Record<string, Op> = {
 export async function handle(p: GamePlayer, raw: unknown) {
   const msg = parse<ActRequest>(raw)
   if (!msg || typeof msg !== 'object' || typeof msg.op !== 'string' || typeof msg.req !== 'number') return
-  const reply = (r: Partial<ActResult>) => emit(p, NET.result, { req: msg.req, ok: false, ...r })
+  const reply = (r: Partial<ActResult>) => {
+    if (emit(p, NET.result, { req: msg.req, ok: false, ...r })) return
+    // the game didn't take the answer (too large, most likely): the menu hears that instead of waiting for nothing
+    log(`The answer to ${msg.op} couldn't be sent to ${o?.name ?? 'a player'}.`)
+    emit(p, NET.result, { req: msg.req, ok: false, error: TOO_BIG })
+  }
   const o = online.get(playerKey(p))
   if (!o || !o.accountId) return
   if (!allow(o.key)) return reply({ error: 'Slow down a little.' })

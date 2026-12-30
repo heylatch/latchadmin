@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { Component, useEffect, useRef, useState, type ReactNode } from 'react'
+import { crashed } from '../bridge'
 
 // Lucide-style strokes, 24 grid, drawn with currentColor.
 const CLOUD = 'M4 14.9A7 7 0 1 1 15.7 8h1.8a4.5 4.5 0 0 1 2.5 8.24'
@@ -494,6 +495,26 @@ export function CopyButton({ value, label }: { value: string; label: string }) {
       <Icon name={done ? 'check' : 'copy'} />
     </button>
   )
+}
+
+// Boundary keeps a part that fails to draw from taking the rest of the page with it, and tells the client script
+// which part it was. That gives back what the part held (the menu closes, a warning card lets go of the controls): the
+// player is never left with a blank, focused view. The part is tried again when `retry` changes (the menu opening or
+// closing).
+export class Boundary extends Component<{ part: string; children: ReactNode; retry?: unknown }, { failed: boolean }> {
+  state = { failed: false }
+  static getDerivedStateFromError() {
+    return { failed: true }
+  }
+  componentDidCatch(error: unknown) {
+    crashed(this.props.part, error)
+  }
+  componentDidUpdate(before: { retry?: unknown }) {
+    if (this.state.failed && before.retry !== this.props.retry) this.setState({ failed: false })
+  }
+  render() {
+    return this.state.failed ? null : this.props.children
+  }
 }
 
 // A button that asks once more: the first click arms it for 3 s, the second runs it.

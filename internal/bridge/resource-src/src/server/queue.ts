@@ -5,6 +5,9 @@
 // settles when it's their turn, and a player who was let through but isn't online yet still counts as a slot.
 // Every promise given out settles: on their turn, when they leave, when they're turned away, when the queue is turned
 // off, when the resource stops, or after MAX_WAIT_MS.
+// Nobody loses their turn by being unlucky: whoever drops while waiting, or was let through and didn't arrive (a slow
+// load, the game refusing them as full), finds their place and waiting time again for PLACE_MS. And nobody keeps a slot
+// without using it: a hold ends HOLD_MS after the account's last connection and HOLD_MAX_MS after it was let through.
 import { fill } from '../shared/protocol'
 import { pending, reject, update, type Who } from './conn'
 import { fire, offlineRef } from './events'
@@ -15,9 +18,11 @@ import * as sync from './sync'
 const TICK_MS = 1000
 // a status line restarts the game's admission timeout (30 s), so it has to come well before that
 export const UPDATE_MS = 4000
-// let through but not online yet: counts as a taken slot this long
+// let through but not online yet: counts as a taken slot this long after their last connection
 export const HOLD_MS = 60000
-// someone whose connection dropped while waiting finds their place again this long
+// and never longer than this after they were let through, however often they connect again without arriving
+export const HOLD_MAX_MS = 180000
+// someone whose connection dropped while waiting, or whose hold ran out, finds their place again this long
 export const PLACE_MS = 90000
 export const MAX_WAIT_MS = 2 * 3600000
 export const REPORT_MS = 5000
@@ -36,8 +41,17 @@ interface Entry {
   settle: () => void
 }
 
+// A hold: someone let through who isn't online yet. It remembers their place for when the hold runs out.
+interface Hold {
+  at: number // their last connection
+  first: number // when they were let through
+  seq: number
+  since: number
+  told: boolean
+}
+
 let line: Entry[] = []
-const admitted = new Map<string, number>()
+const admitted = new Map<string, Hold>()
 const places = new Map<string, { seq: number; since: number; told: boolean; until: number }>()
 let seq = 0
 
@@ -57,8 +71,20 @@ const privileged = (accountId: string) => !!accountId && (!!sync.admin(accountId
 
 const free = () => (sync.current?.queue.slots ?? 0) - (players()?.length ?? 0) - admitted.size
 
+// keep remembers a place in line for an account that isn't connected right now.
+function keep(key: string, from: { seq: number; since: number; told: boolean }, now: number) {
+  // a connection without an account can't be told from the next one
+  if (key.startsWith('?')) return
+  places.set(key, { seq: from.seq, since: from.since, told: from.told, until: now + PLACE_MS })
+}
+
 function sweep(now: number) {
-  for (const [key, at] of admitted) if (now - at >= HOLD_MS) admitted.delete(key)
+  for (const [key, h] of admitted) {
+    if (now - h.at < HOLD_MS && now - h.first < HOLD_MAX_MS) continue
+    // they didn't arrive: the slot is free again, and they come back to the place they had
+    admitted.delete(key)
+    keep(key, h, now)
+  }
   for (const [key, p] of places) if (now >= p.until) places.delete(key)
 }
 
@@ -93,7 +119,7 @@ function pump() {
   if (!active()) release()
   for (const e of [...line]) {
     if (!pending(e.c, false)) {
-      places.set(e.key, { seq: e.seq, since: e.since, told: e.told, until: now + PLACE_MS })
+      keep(e.key, e, now)
       drop(e)
     } else if (now - e.asked >= MAX_WAIT_MS) {
       refuseFull(e.c, e.who)
@@ -106,7 +132,7 @@ function pump() {
   for (const e of [...line]) {
     if (room <= (privileged(e.who.accountId) ? 0 : reserved)) continue
     room--
-    admitted.set(e.key, now)
+    admitted.set(e.key, { at: now, first: now, seq: e.seq, since: e.since, told: e.told })
     drop(e)
     if (e.told) fire('queueAdmitted', { source: 'game' }, offlineRef(e.who.accountId, e.who.name), { waitedSeconds: Math.max(0, Math.round((now - e.since) / 1000)) })
   }
@@ -181,9 +207,11 @@ export function enter(c: Loose, w: Who, allowed: () => boolean): Promise<void> {
   const now = clock()
   sweep(now)
   const key = w.accountId || `?${++seq}`
-  // let through a moment ago and connecting again: their slot is still held for them
-  if (admitted.has(key)) {
-    admitted.set(key, now)
+  // let through a moment ago and connecting again: their slot is still held for them (sweep ended the hold if it's
+  // been HOLD_MAX_MS since they were let through; then they wait again, in the place they had)
+  const held = admitted.get(key)
+  if (held) {
+    held.at = now
     return Promise.resolve()
   }
   const old = line.find((e) => e.key === key)
@@ -205,12 +233,22 @@ export function enter(c: Loose, w: Who, allowed: () => boolean): Promise<void> {
 }
 
 // refresh follows a new sync: bans and who can join may have changed for those waiting, and so may the queue itself.
+// A check that fails turns the waiting player away while bans or a join mode are in force, as it does at the door.
 export function refresh() {
+  let failed = false
   for (const e of [...line]) {
     let ok = true
     try {
       ok = !pending(e.c, false) || e.allowed()
-    } catch {}
+    } catch (error) {
+      // one line for the whole line of players, not one each
+      if (!failed) log(`Access check failed for a waiting player: ${String(error)}`)
+      failed = true
+      if (sync.inForce(panel.off)) {
+        reject(e.c, sync.text('starting'))
+        ok = false
+      }
+    }
     if (!ok) drop(e)
   }
   tick()
@@ -218,6 +256,8 @@ export function refresh() {
 
 // arrived: they're online now and count as such.
 export function arrived(accountId: string) {
+  if (!accountId) return
+  places.delete(accountId)
   if (admitted.delete(accountId)) tick()
 }
 

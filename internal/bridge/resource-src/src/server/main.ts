@@ -10,7 +10,7 @@ import { allow, dropSelfTools, forget, handle, pushPlayers, refFor, sendSelf, un
 import * as panel from './panel'
 import * as queue from './queue'
 import * as reports from './reports'
-import { deliverWarns, frozen, menuOpen, online, pendingWarns, reconcile, reportRow, selfOf, sendMe, shownWarns, track, untrack } from './state'
+import { closeMenu, deliverWarns, frozen, menuOpen, online, pendingWarns, reconcile, reportRow, selfOf, sendMe, shownWarns, track, untrack } from './state'
 import * as sync from './sync'
 
 declare const __VERSION__: string
@@ -142,12 +142,16 @@ function pushSoon() {
   }, 500)
 }
 
+// joined: the game says a player is in. Their entry may exist already (a snapshot, their client's hello or their world
+// load can come first), so what a join does goes by the entry's own mark, not by who made it.
 function joined(p: GamePlayer) {
   if (!p) return
-  const { entry, added } = track(p)
-  if (!added) return
-  if (entry.accountId) panel.report({ type: 'join', ...reportRow(entry) })
+  const { entry } = track(p)
+  // they hold a real slot now, whatever else happened before: the queue's hold for them ends
   queue.arrived(entry.accountId)
+  if (entry.joined) return
+  entry.joined = true
+  if (entry.accountId) panel.report({ type: 'join', ...reportRow(entry) })
   const a = entry.accountId && !panel.off ? sync.admin(entry.accountId) : null
   if (a) fire('adminJoined', { source: 'game' }, ref(entry), { user: a.user, perms: [...a.perms] })
   helloIfChanged()
@@ -276,6 +280,8 @@ function cleanup() {
       dropSelfTools(o, false)
     } catch {}
     if (frozen.has(o.key) && unfreeze(o)) sendSelf(o)
+    // the menu can't be used any more: LatchAdmin turned the resource off, or the resource stops
+    closeMenu(o, { source: panel.off ? 'panel' : 'game' })
   }
   menuOpen.clear()
 }
@@ -360,5 +366,6 @@ try {
   log(`latchadmin failed to start: ${String(error)}`)
 }
 
-// Test hook for the Node harness only (internal/bridge/testdata); never set in a game.
-if ((globalThis as Loose).__latchadminTest === true) (globalThis as Loose).__latchadmin = { show, command, sync, online, cleanup, panel, forget, api, queue, reports }
+// What the Node harness reaches into (src/server/test.ts). Nothing in the resource that ships calls this, so the build
+// leaves it out of dist/server.js, together with everything only the harness uses.
+export const internals = () => ({ show, command, sync, online, cleanup, panel, forget, api, queue, reports })

@@ -37,16 +37,38 @@ export function isCommand(cmd: string): boolean {
   return !!r && r.on && !panel.off && cmd === r.command
 }
 
-// textOf is what the player wrote after the command, on one line. Control characters and the ones that turn text
-// around are taken out: admins read this next to other people's names.
+// What a reader can't see, as LatchAdmin sorts it too (oneLine in internal/app/reports.go): characters that show nothing
+// although they aren't spaces (zero-width spaces and joiners, the marks that turn text around, the byte order mark, the
+// soft hyphen, the empty letters of Hangul and Braille), and marks that only add to the character before them.
+const BLANK = /[\p{Cf}\u115f\u1160\u3164\uffa0\u2800]/gu
+const MARK = /[\p{Mn}\p{Me}]/gu
+// real text stacks two or three marks on a letter; past four in a row they're only a pile
+const MARK_PILE = /([\p{Mn}\p{Me}]{4})[\p{Mn}\p{Me}]+/gu
+
+// textOf is what the player wrote after the command, on one line. Control characters become spaces; what shows nothing
+// and piles of combining marks are taken out: they'd make an empty report long enough, and admins read this next to
+// other people's names.
 export function textOf(message: unknown, args: unknown): string {
   const whole = typeof message === 'string' ? message.trim().replace(/^\S+\s*/, '') : ''
   const raw = whole || (Array.isArray(args) ? args.map((a) => String(a)).join(' ') : '')
   const clean = raw
-    .replace(/[\u202a-\u202e\u2066-\u2069]/g, '')
-    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\s]+/g, ' ')
+    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, ' ')
+    .replace(BLANK, '')
+    .replace(MARK_PILE, '$1')
+    .replace(/\s+/g, ' ')
     .trim()
   return Array.from(clean).slice(0, LIMITS.reportMax).join('').trim()
+}
+
+// shownLength counts the characters that stand on their own: marks add nothing to read.
+export const shownLength = (text: string) => Array.from(text.replace(MARK, '')).length
+
+function worldOf(p: GamePlayer): unknown {
+  try {
+    return p.virtualWorld
+  } catch {
+    return undefined
+  }
 }
 
 // nearby lists who is within 50 m in the same area and virtual world, nearest first.
@@ -54,13 +76,17 @@ export function nearby(me: Online): Array<{ accountId: string; name: string; dis
   const at = position(me.p)
   if (!at) return []
   const area = areaOf(me.p)
+  const world = worldOf(me.p)
   const out: Array<{ accountId: string; name: string; cm: number }> = []
   for (const o of online.values()) {
     if (o.key === me.key || !o.accountId || o.accountId === me.accountId) continue
-    const pos = position(o.p)
-    if (!pos || areaOf(o.p) !== area || o.p.virtualWorld !== me.p.virtualWorld) continue
-    const cm = Math.hypot(pos.x - at.x, pos.y - at.y, pos.z - at.z)
-    if (cm <= NEAR_CM) out.push({ accountId: o.accountId, name: o.name, cm })
+    // one player whose handle fails (they're leaving) is left out; the report still goes
+    try {
+      const pos = position(o.p)
+      if (!pos || areaOf(o.p) !== area || worldOf(o.p) !== world) continue
+      const cm = Math.hypot(pos.x - at.x, pos.y - at.y, pos.z - at.z)
+      if (cm <= NEAR_CM) out.push({ accountId: o.accountId, name: o.name, cm })
+    } catch {}
   }
   return out
     .sort((a, b) => a.cm - b.cm)
@@ -90,12 +116,27 @@ export function newClaim(id: string, claimedAt: unknown): boolean {
 }
 export const reporterOf = (id: string) => reporters.get(id) ?? null
 
-// alertAdmins shows a card to every online admin who handles reports, whether their menu is open or not.
-export function alertAdmins(alert: Alert) {
+// alertAdmins shows a card to every online admin who handles reports, whether their menu is open or not. An admin who
+// sent the report themselves (`except`, their account) knows about it already.
+export function alertAdmins(alert: Alert, except = '') {
   for (const o of online.values()) {
+    if (except && o.accountId === except) continue
     const a = sync.admin(o.accountId)
     if (a && hasPerm(a.perms, 'players.reports')) emit(o.p, NET.alert, alert)
   }
+}
+
+// What LatchAdmin's refusals are called in the server's language; anything else is reportFailed. LatchAdmin's own
+// sentence is never shown: it's written for the panel, and in English.
+const REFUSALS: Record<string, string> = { rateLimited: 'reportTooMany', tooShort: 'reportTooShort', tooManyOpen: 'reportTooManyOpen' }
+
+// refusal is the line a player reads when LatchAdmin didn't take their report.
+function refusal(r: panel.CallResult): string {
+  const key = REFUSALS[r.code ?? ''] ?? 'reportFailed'
+  if (key !== 'reportTooManyOpen') return sync.text(key)
+  // how many may wait is LatchAdmin's rule: its answer says it when it can
+  const said = Number((r.data as Loose | undefined)?.count)
+  return fill(sync.text(key), { count: String(Number.isInteger(said) && said > 0 ? said : LIMITS.reportsOpen) })
 }
 
 export async function report(p: GamePlayer, message: unknown, args: unknown): Promise<void> {
@@ -104,7 +145,7 @@ export async function report(p: GamePlayer, message: unknown, args: unknown): Pr
   if (!accountId || !me) return
   const text = textOf(message, args)
   if (!text) return tell(p, fill(sync.text('reportUsage'), { command: sync.current?.reports.command ?? 'report' }))
-  if (Array.from(text).length < LIMITS.reportMin) return tell(p, sync.text('reportTooShort'))
+  if (shownLength(text) < LIMITS.reportMin) return tell(p, sync.text('reportTooShort'))
   const now = Date.now()
   const mine = recent(accountId, now)
   if (mine.filter((t) => !t.failed).length >= PER_WINDOW || mine.length >= TRIES_PER_WINDOW) return tell(p, sync.text('reportTooMany'))
@@ -113,14 +154,13 @@ export async function report(p: GamePlayer, message: unknown, args: unknown): Pr
   const r = await panel.call('report', { accountId, name: me.name }, { text, nearby: nearby(me) })
   if (!r.ok) {
     attempt.failed = true
-    const known: Record<string, string> = { rateLimited: 'reportTooMany', tooShort: 'reportTooShort' }
-    return tell(p, known[r.code ?? ''] ? sync.text(known[r.code!]!) : r.error || "That didn't work.")
+    return tell(p, refusal(r))
   }
   tell(p, sync.text('reportSent'))
   const id = String((r.data as Loose | undefined)?.reportId ?? '').slice(0, 64)
   remember(id, accountId, me.name)
   const still = online.get(me.key) === me
   fire('reported', { source: 'game' }, still ? ref(me) : offlineRef(accountId, me.name), { reportId: id, text })
-  alertAdmins({ kind: 'report', id, title: fill(sync.text('reportAlert'), { name: me.name }), text })
+  alertAdmins({ kind: 'report', id, title: fill(sync.text('reportAlert'), { name: me.name }), text }, accountId)
 }
 

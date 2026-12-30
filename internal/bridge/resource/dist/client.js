@@ -130,13 +130,16 @@
     presets: [],
     me: ""
   };
-  var cards = /* @__PURE__ */ new Set();
+  var cards = /* @__PURE__ */ new Map();
   var drawn = /* @__PURE__ */ new Set();
   var view = -1;
   var pageReady = false;
   var backlog = [];
   var warnBacklog = [];
   var PAGE_WAIT_MS = 15e3;
+  var MENU_WAIT_MS = 5e3;
+  var CONTENT = [PAGE.notice, PAGE.warn, PAGE.alert, PAGE.toast];
+  var contentSent = 0;
   function ensureView() {
     if (view >= 0) return true;
     if (view === -2 || !clientCaps.view) return false;
@@ -170,8 +173,12 @@
       if (backlog.length > 20) backlog.shift();
       return;
     }
-    step("page emit", () => G.Web.emit(view, event, payload));
+    step("page emit", () => {
+      G.Web.emit(view, event, payload);
+      if (CONTENT.includes(event)) contentSent++;
+    });
   }
+  var notify = (text) => step("notify", () => fn(G.Game, "notify") && G.Game.notify(text));
   var push = () => {
     state.open = open;
     if (view >= 0) toPage(PAGE.state, state);
@@ -179,7 +186,7 @@
   var locked = false;
   var menuRelease = null;
   function updateFocus() {
-    const want = view >= 0 && (open || drawn.size > 0);
+    const want = view >= 0 && (open && pageReady || drawn.size > 0);
     if (want === locked) return;
     locked = want;
     if (view >= 0) step("focus", () => G.Web.focusView(view, want));
@@ -205,21 +212,37 @@
     if (pageReqs.size > 200) pageReqs.delete(pageReqs.values().next().value);
     act(op, args, id);
   }
+  var CANT_OPEN = "[LatchAdmin] The admin menu could not be opened.";
+  var menuWait = null;
   function openMenu() {
     if (!me.admin || open) return;
-    if (!ensureView()) return step("notify", () => G.Game.notify("[LatchAdmin] The admin menu could not be opened."));
+    if (!ensureView()) return notify(CANT_OPEN);
     open = true;
     showView();
     updateFocus();
     push();
     act("open", void 0, OPEN_REQ);
+    if (pageReady) return;
+    if (menuWait) clearTimeout(menuWait);
+    menuWait = setTimeout(
+      () => step("menu wait", () => {
+        menuWait = null;
+        if (!open || pageReady) return;
+        closeMenu();
+        notify(CANT_OPEN);
+      }),
+      MENU_WAIT_MS
+    );
   }
   function closeMenu() {
     if (!open) return;
     open = false;
+    if (menuWait) clearTimeout(menuWait);
+    menuWait = null;
     updateFocus();
     push();
     act("close", void 0, CLOSE_REQ);
+    if (!pageReady && view >= 0 && cards.size === 0 && !backlog.some(([event]) => CONTENT.includes(event))) step("hide view", () => G.Web.hideView(view));
   }
   var toggledAt = 0;
   function toggle() {
@@ -257,7 +280,7 @@
         push();
         for (const [event, payload] of queued) toPage(event, payload);
         for (const card of warns) toPage(PAGE.warn, card);
-        return;
+        return updateFocus();
       }
       case "cardShown": {
         const warnId = typeof p.warnId === "string" ? p.warnId : "";
@@ -266,8 +289,28 @@
         return updateFocus();
       }
       case "idle":
+        if (typeof p.seen === "number" && p.seen < contentSent) return;
         if (!open && cards.size === 0 && view >= 0) step("hide view", () => G.Web.hideView(view));
         return;
+      case "crashed": {
+        const part = typeof p.part === "string" ? p.part : "page";
+        log(`The page failed to draw (${part}): ${String(p.error ?? "").slice(0, 200)}`);
+        if (part === "cards" || part === "page") {
+          for (const text of cards.values()) notify(text);
+          cards.clear();
+          drawn.clear();
+        }
+        if (part === "menu" || part === "page") {
+          const was = open;
+          closeMenu();
+          if (was) notify("[LatchAdmin] The admin menu hit an error and was closed.");
+        }
+        updateFocus();
+        if (part !== "page") return;
+        if (view >= 0) step("hide view", () => G.Web.hideView(view));
+        view = -2;
+        return;
+      }
       case "close":
         if (Date.now() - toggledAt < 300) return;
         toggledAt = Date.now();
@@ -469,7 +512,7 @@
     const n = fromServer(raw);
     if (!n || typeof n !== "object") return;
     if (!ensureView()) {
-      step("notify", () => fn(G.Game, "notify") && G.Game.notify(String(n.title || "") + (n.text ? " - " + n.text : "")));
+      notify(String(n.title || "") + (n.text ? " - " + n.text : ""));
       return;
     }
     showView();
@@ -481,7 +524,7 @@
     const card = { kind: String(a.kind ?? ""), id: String(a.id ?? ""), title: String(a.title ?? ""), text: String(a.text ?? "") };
     if (!card.title && !card.text) return;
     if (!ensureView()) {
-      step("notify", () => fn(G.Game, "notify") && G.Game.notify(card.title + (card.text ? " - " + card.text : "")));
+      notify(card.title + (card.text ? " - " + card.text : ""));
       return;
     }
     showView();
@@ -491,18 +534,19 @@
     const c = fromServer(raw);
     if (!c || typeof c.warnId !== "string" || !c.warnId) return;
     local(CLIENT_EVENTS.warned, { warnId: c.warnId, title: String(c.title ?? ""), reason: String(c.reason ?? "") });
+    const line = `${String(c.title ?? "")}: ${String(c.reason ?? "")}`;
     if (!ensureView()) {
-      step("notify", () => fn(G.Game, "notify") && G.Game.notify(`${c.title}: ${c.reason}`));
+      notify(line);
       return;
     }
-    cards.add(c.warnId);
+    cards.set(c.warnId, line);
     showView();
     toPage(PAGE.warn, c);
     if (!pageReady)
       setTimeout(
         () => step("warn fallback", () => {
           if (pageReady || !cards.has(c.warnId)) return;
-          if (fn(G.Game, "notify")) G.Game.notify(`${c.title}: ${c.reason}`);
+          notify(line);
         }),
         PAGE_WAIT_MS
       );
@@ -546,7 +590,7 @@
       if (view >= 0 || ensureView()) {
         showView();
         toPage(PAGE.toast, { tone: r.ok ? "success" : "error", text: String(r.message || r.error || "") });
-      } else step("notify", () => fn(G.Game, "notify") && G.Game.notify(String(r.message || r.error || "")));
+      } else notify(String(r.message || r.error || ""));
       return;
     }
     if (r.req < 0 || !pageReqs.delete(r.req)) return;
@@ -596,6 +640,7 @@
           applyProtection();
         }
         open = false;
+        if (menuWait) clearTimeout(menuWait);
         cards.clear();
         drawn.clear();
         updateFocus();

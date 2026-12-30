@@ -10,9 +10,12 @@ import (
 	"testing"
 )
 
-// The resource scripts run inside the game, so the built ones (what gets installed) are checked under Node with each
-// game's globals stubbed: Arcane MP (gate, menu, commands, reports, client focus and noclip), Kingdoms Connected
-// (Player.all, no client events) and Mafia 2 Online (World.players). See testdata/harness.js. Skipped without Node.
+// The resource scripts run inside the game, so the built ones are checked under Node with each game's globals
+// stubbed: Arcane MP (gate, menu, commands, reports, client focus and noclip), Kingdoms Connected (Player.all, no
+// client events) and Mafia 2 Online (World.players). See testdata/harness.js. Skipped without Node.
+// The checks reach inside the server script through a hook that the installed one doesn't have: they run
+// testdata/server.test.js, the same source built with it (`npm run build` writes both). The installed server.js is
+// started too, to see that it works and carries no hook.
 func TestResourceScripts(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -32,7 +35,11 @@ func TestResourceScripts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := exec.Command(node, h, filepath.Join(dir, "server.js"), filepath.Join(dir, "client.js")).CombinedOutput()
+	testBuild, err := filepath.Abs(filepath.Join("testdata", "server.test.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command(node, h, testBuild, filepath.Join(dir, "client.js"), filepath.Join(dir, "server.js")).CombinedOutput()
 	if err != nil {
 		t.Fatalf("node: %v\n%s", err, out)
 	}

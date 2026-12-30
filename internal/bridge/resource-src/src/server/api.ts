@@ -58,9 +58,15 @@ const adminRow = (o: Online | null) => (o && !panel.off ? sync.admin(o.accountId
 // --- Running an action ---
 
 const buckets = new Map<string, { tokens: number; at: number }>()
+let clock = () => Date.now()
+// for the Node harness only: the limits on a clock the test moves
+export function setClock(fn: () => number) {
+  clock = fn
+}
+
 function take(kind: 'game' | 'panel'): boolean {
   const { capacity, perSecond } = SCRIPT_LIMITS[kind]
-  const now = Date.now()
+  const now = clock()
   const b = buckets.get(kind) ?? { tokens: capacity, at: now }
   b.tokens = Math.min(capacity, b.tokens + ((now - b.at) / 1000) * perSecond)
   b.at = now
