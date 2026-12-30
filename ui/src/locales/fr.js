@@ -878,7 +878,7 @@ export default {
       },
       "updates.scripts": {
         label: "Scripts Latch",
-        help: "Installer et mettre à jour les scripts Latch et choisir comment ils se mettent à jour.",
+        help: "Mettre à jour les scripts Latch installés et choisir comment ils se mettent à jour. Installer un script qui n'est pas encore sur le serveur demande aussi « Gérer les ressources ».",
       },
       "panel.users": {
         label: "Gérer les utilisateurs",

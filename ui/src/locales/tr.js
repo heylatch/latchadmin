@@ -878,7 +878,7 @@ export default {
       },
       "updates.scripts": {
         label: "Latch script'leri",
-        help: "Latch script'lerini kur ve güncelle, nasıl güncelleneceğini seç.",
+        help: "Kurulu Latch script'lerini güncelle, nasıl güncelleneceğini seç. Sunucuda henüz olmayan bir script'i kurmak için “Resource'ları yönet” izni de gerekir.",
       },
       "panel.users": {
         label: "Kullanıcıları yönet",

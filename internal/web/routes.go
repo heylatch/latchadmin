@@ -2074,7 +2074,10 @@ func (s *Server) scriptInstall(w http.ResponseWriter, r *http.Request, u ctxUser
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
 	defer cancel()
-	res, err := s.App.InstallScript(ctx, r.PathValue("id"), r.PathValue("script"), u.Username, in.Restart)
+	res, err := s.App.InstallScript(ctx, r.PathValue("id"), r.PathValue("script"), u.Username, in.Restart, perms.Has(u.Permissions, "resources.manage"))
+	if errors.Is(err, app.ErrNotOnServer) {
+		return fail(403, "forbidden", "This script isn't on the server yet. Installing a new one also needs the Manage resources permission.")
+	}
 	if err != nil {
 		return badRequest(err)
 	}

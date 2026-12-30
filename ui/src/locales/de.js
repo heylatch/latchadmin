@@ -878,7 +878,7 @@ export default {
       },
       "updates.scripts": {
         label: "Latch-Scripts",
-        help: "Latch-Scripts installieren und aktualisieren und festlegen, wie sie aktualisiert werden.",
+        help: "Installierte Latch-Scripts aktualisieren und festlegen, wie sie aktualisiert werden. Ein Script zu installieren, das noch nicht auf dem Server ist, braucht außerdem „Ressourcen verwalten“.",
       },
       "panel.users": {
         label: "Benutzer verwalten",
