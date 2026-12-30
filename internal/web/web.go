@@ -139,11 +139,11 @@ func peerIP(r *http.Request) net.IP {
 	if err != nil {
 		host = r.RemoteAddr
 	}
+	host, _, _ = strings.Cut(host, "%") // the zone of a link-local IPv6 address
 	return net.ParseIP(host)
 }
 
-func fromProxy(r *http.Request) bool {
-	ip := peerIP(r)
+func isTrusted(ip net.IP) bool {
 	for _, n := range trusted {
 		if ip != nil && n.Contains(ip) {
 			return true
@@ -152,25 +152,44 @@ func fromProxy(r *http.Request) bool {
 	return false
 }
 
-// clientIP is the address of whoever sent the request: the peer, or behind a trusted proxy the last address the
-// proxy added to X-Forwarded-For.
-func clientIP(r *http.Request) string {
-	if fromProxy(r) {
-		parts := strings.Split(r.Header.Get("X-Forwarded-For"), ",")
-		if ip := net.ParseIP(strings.TrimSpace(parts[len(parts)-1])); ip != nil {
-			return ip.String()
-		}
-	}
-	if ip := peerIP(r); ip != nil {
-		return ip.String()
-	}
-	return r.RemoteAddr
+func fromProxy(r *http.Request) bool { return isTrusted(peerIP(r)) }
+
+// forwarded lists a header's comma-separated values over all its lines, in order. Proxies may add a line of their own
+// instead of extending the one that is there.
+func forwarded(r *http.Request, name string) []string {
+	return strings.Split(strings.Join(r.Header.Values(name), ","), ",")
 }
 
-// isLocal reports whether the visitor is on this machine (directly or through an SSH tunnel).
-func isLocal(ip string) bool {
-	p := net.ParseIP(ip)
-	return p != nil && p.IsLoopback()
+// clientIP is the address of whoever sent the request: the peer, or behind a trusted proxy the last address in
+// X-Forwarded-For that isn't a trusted proxy itself. What stands before that one was sent by the visitor.
+func clientIP(r *http.Request) string {
+	ip := peerIP(r)
+	if ip == nil {
+		return r.RemoteAddr
+	}
+	if isTrusted(ip) {
+		list := forwarded(r, "X-Forwarded-For")
+		for i := len(list) - 1; i >= 0 && isTrusted(ip); i-- {
+			next := net.ParseIP(strings.TrimSpace(list[i]))
+			if next == nil {
+				break
+			}
+			ip = next
+		}
+	}
+	return ip.String()
+}
+
+// isLocal reports whether the visitor is on this machine (directly or through an SSH tunnel). A request a proxy passed
+// on never is, whatever address its headers name.
+func isLocal(r *http.Request) bool {
+	for _, h := range []string{"X-Forwarded-For", "X-Forwarded-Proto", "X-Forwarded-Host", "X-Real-Ip", "Forwarded", "Via"} {
+		if len(r.Header.Values(h)) > 0 {
+			return false
+		}
+	}
+	ip := peerIP(r)
+	return ip != nil && ip.IsLoopback()
 }
 
 // limitKey groups IPv6 addresses by /64: one host usually holds a whole /64 and could rotate through it.
@@ -182,9 +201,14 @@ func limitKey(ip string) string {
 	return p.Mask(net.CIDRMask(64, 128)).String() + "/64"
 }
 
-// isHTTPS reports whether the browser reached the panel over HTTPS, directly or through a trusted proxy.
+// isHTTPS reports whether the browser reached the panel over HTTPS, directly or through a trusted proxy. The last
+// X-Forwarded-Proto counts: it's the one the proxy wrote.
 func isHTTPS(r *http.Request) bool {
-	return r.TLS != nil || (fromProxy(r) && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https"))
+	if r.TLS != nil {
+		return true
+	}
+	list := forwarded(r, "X-Forwarded-Proto")
+	return fromProxy(r) && strings.EqualFold(strings.TrimSpace(list[len(list)-1]), "https")
 }
 
 // ---------- sessions ----------

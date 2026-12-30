@@ -172,7 +172,7 @@ func (s *Server) setup(w http.ResponseWriter, r *http.Request, _ ctxUser) error 
 	}
 	ip := clientIP(r)
 	// The lock never applies on the machine itself, so a stranger can't keep the owner out of setup.
-	if s.setupFails.Load() >= maxSetupFails && !isLocal(ip) {
+	if s.setupFails.Load() >= maxSetupFails && !isLocal(r) {
 		return fail(423, "setupLocked", "Setup is locked after too many wrong PINs. Open the panel on this machine (localhost), or restart LatchAdmin.")
 	}
 	if ok, _ := s.setups.Take(limitKey(ip)); !ok {
@@ -229,7 +229,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request, _ ctxUser) error 
 	}
 	// Per account, but not on the machine itself: a stranger hammering a username can't lock its owner out of
 	// http://localhost:40120 (or an SSH tunnel).
-	if !isLocal(ip) {
+	if !isLocal(r) {
 		if ok, wait := s.names.Take(nameKey); !ok {
 			return fail(429, "rateLimited", fmt.Sprintf("Too many failed sign-ins for this account. Try again in %d minutes, or sign in on the machine itself.", int(wait.Minutes())+1))
 		}
@@ -281,7 +281,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request, _ ctxUser) error 
 		}
 	}
 	s.logins.Refund(ipKey)
-	if !isLocal(ip) {
+	if !isLocal(r) {
 		s.names.Refund(nameKey)
 	}
 	s.App.Store.Audit(u.Username, "login", "", map[string]string{"ip": ip})
