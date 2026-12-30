@@ -36,6 +36,11 @@ export function NoticesCard({ server, reload }) {
   // Turning the resource off while there are bans or not everyone may join asks first: nothing else checks them.
   const [confirmOff, setConfirmOff] = useState(false)
   const guarded = (server.ingame?.joinMode ?? "everyone") !== "everyone" || (server.ingame?.activeBans ?? 0) > 0
+  // Turning it off lifts the bans and opens the door, so it also takes the permissions for that (as the panel checks).
+  const unread = Boolean(server.ingame?.error)
+  const needsBan = (unread || (server.ingame?.activeBans ?? 0) > 0) && !can("players.ban")
+  const needsJoin = (unread || (server.ingame?.joinMode ?? "everyone") !== "everyone") && !can("players.whitelist")
+  const locked = n.enabled && form.enabled && (needsBan || needsJoin)
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }))
   const setEnabled = (v) => (!v && guarded && n.enabled ? setConfirmOff(true) : set("enabled", v))
   const running = server.status.state === "running"
@@ -96,8 +101,9 @@ export function NoticesCard({ server, reload }) {
             <FieldContent>
               <FieldLabel htmlFor="nt-on">{t("notices.enable")}</FieldLabel>
               <FieldDescription>{t("notices.enableHelp")}</FieldDescription>
+              {editable && locked && <FieldDescription id="nt-locked">{t(needsBan && needsJoin ? "notices.offNeedsBoth" : needsBan ? "notices.offNeedsBan" : "notices.offNeedsJoin")}</FieldDescription>}
             </FieldContent>
-            <Switch id="nt-on" checked={form.enabled} onCheckedChange={setEnabled} disabled={!editable} />
+            <Switch id="nt-on" checked={form.enabled} onCheckedChange={setEnabled} disabled={!editable || locked} aria-describedby={editable && locked ? "nt-locked" : undefined} />
           </Field>
           {form.enabled && (
             <>

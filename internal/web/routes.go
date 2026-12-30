@@ -1180,6 +1180,11 @@ func (s *Server) patchServer(w http.ResponseWriter, r *http.Request, u ctxUser) 
 	if in.GameUpdate != nil && *in.GameUpdate != "manual" && *in.GameUpdate != "restart" && *in.GameUpdate != "empty" {
 		return badRequest(errors.New("unknown game update policy"))
 	}
+	if in.NoticesOff != nil && *in.NoticesOff && !sv.NoticesOff {
+		if err := s.mayOpenDoor(u, sv.ID); err != nil {
+			return err
+		}
+	}
 	// Fewer kept versions deletes backups, so it needs the game updates permission too, not only server settings.
 	if in.Keep != nil && !perms.Has(u.Permissions, "updates.game") {
 		return fail(403, "forbidden", "Changing how many versions are kept needs the Game updates permission.")
@@ -1286,6 +1291,23 @@ func (s *Server) patchServer(w http.ResponseWriter, r *http.Request, u ctxUser) 
 	}
 	s.App.Store.Audit(u.Username, "server.settings", sv.Name, nil)
 	return s.getServer(w, r, u)
+}
+
+// mayOpenDoor refuses to turn the latchadmin resource off for someone who couldn't lift the bans or let everyone join
+// themselves: nothing else checks either of them. When the player list can't be read, both permissions are needed.
+func (s *Server) mayOpenDoor(u ctxUser, id string) error {
+	bans, joins := true, true
+	_ = s.App.Players.Read(id, func(b *players.Book) {
+		bans = len(b.ActiveBans(time.Now())) > 0
+		joins = b.Whitelist.Mode() != players.JoinEveryone
+	})
+	if bans && !perms.Has(u.Permissions, "players.ban") {
+		return fail(403, "forbidden", "This server has active bans, and only the latchadmin resource checks them. Turning it off also needs the Ban players permission.")
+	}
+	if joins && !perms.Has(u.Permissions, "players.whitelist") {
+		return fail(403, "forbidden", "Not everyone may join this server, and only the latchadmin resource checks that. Turning it off also needs the Manage who can join permission.")
+	}
+	return nil
 }
 
 // cleanRestarts checks daily restart times: at most 12, "HH:MM", weekdays 0 (Sunday) to 6. A time given twice is
