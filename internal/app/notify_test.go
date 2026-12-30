@@ -1,8 +1,12 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -294,4 +298,104 @@ func TestDeliverLoop(t *testing.T) {
 	if len(got) != modPerWindow+2 || !strings.Contains(got[0], "crashed") || !strings.Contains(got[len(got)-1], "more moderation messages than are posted") {
 		t.Fatalf("posted %d: first %q, last %q", len(got), got[0], got[len(got)-1])
 	}
+}
+
+// A delivered message doesn't rewrite latchadmin.json just for its time: that waits up to a minute, in memory, where
+// the Notifications page still gets it. A webhook that starts or stops failing is written at once.
+func TestWebhookOutcomesAreWrittenSparingly(t *testing.T) {
+	a, _, _ := hookApp(t, []string{"server.crash"}, "one", "two")
+	file := filepath.Join(a.DataDir, "latchadmin.json")
+	disk := func() []byte {
+		t.Helper()
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	stored := func(id string) (w store.Webhook) {
+		a.Store.Read(func(st *store.State) {
+			for _, x := range st.Webhooks {
+				if x.ID == id {
+					w = x
+				}
+			}
+		})
+		return w
+	}
+	// check compares what latchadmin.json has and what the page shows for webhook "one".
+	check := func(step string, fileAt, shownAt time.Time, fileErr, shownErr string) {
+		t.Helper()
+		w, now := stored("one"), a.WebhookNow(stored("one"))
+		if !w.LastSentAt.Equal(fileAt) || w.LastError != fileErr {
+			t.Errorf("%s: the file has %v %q, want %v %q", step, w.LastSentAt, w.LastError, fileAt, fileErr)
+		}
+		if !now.LastSentAt.Equal(shownAt) || now.LastError != shownErr {
+			t.Errorf("%s: the page shows %v %q, want %v %q", step, now.LastSentAt, now.LastError, shownAt, shownErr)
+		}
+	}
+	t0 := time.Date(2026, 12, 30, 10, 0, 0, 0, time.UTC)
+	at := func(s int) time.Time { return t0.Add(time.Duration(s) * time.Second) }
+	down := errors.New("Discord answered HTTP 500: see https://discord.com/api/webhooks/1/secret")
+	var never time.Time
+
+	a.noteWebhook("one", nil, at(0)) // the first one ever is written
+	check("first", at(0), at(0), "", "")
+	before := disk()
+	for s := 1; s <= 50; s++ {
+		a.noteWebhook("one", nil, at(s))
+		a.tidyNotes(at(s))
+	}
+	check("a busy minute", at(0), at(50), "", "")
+	if !bytes.Equal(before, disk()) {
+		t.Fatal("latchadmin.json was rewritten for a message's time")
+	}
+	a.tidyNotes(at(60)) // the minute is over
+	check("after a minute", at(50), at(50), "", "")
+
+	// It starts failing: written at once, with the time of the last message that arrived. The link is cut out.
+	a.noteWebhook("one", nil, at(70))
+	a.noteWebhook("one", down, at(71))
+	check("failing", at(70), at(70), "Discord answered HTTP 500: see [link]", "Discord answered HTTP 500: see [link]")
+	before = disk()
+	a.noteWebhook("one", down, at(72))
+	a.noteWebhook("one", errors.New("couldn't reach Discord: timeout"), at(73))
+	check("still failing", at(70), at(70), "Discord answered HTTP 500: see [link]", "couldn't reach Discord: timeout")
+	if !bytes.Equal(before, disk()) {
+		t.Fatal("latchadmin.json was rewritten while the webhook kept failing")
+	}
+	// A new URL clears the error that waits, as it clears the stored one.
+	a.WebhookRepointed("one")
+	if w := a.WebhookNow(stored("one")); w.LastError != "" || !w.LastSentAt.Equal(at(70)) {
+		t.Errorf("after a new URL: %+v", w)
+	}
+	a.noteWebhook("one", down, at(74))
+	// It works again: written at once.
+	a.noteWebhook("one", nil, at(75))
+	check("recovered", at(75), at(75), "", "")
+	if len(a.hooks.pending) != 0 {
+		t.Errorf("still waiting: %v", a.hooks.pending)
+	}
+
+	// The other webhook's times were never mixed in, and a webhook removed meanwhile is left alone.
+	if w := a.WebhookNow(stored("two")); !w.LastSentAt.Equal(never) || w.LastError != "" {
+		t.Errorf("the other webhook: %+v", w)
+	}
+	a.noteWebhook("two", nil, at(80))
+	a.noteWebhook("gone", nil, at(80))
+	_ = a.Store.Update(func(st *store.State) error { st.Webhooks = st.Webhooks[:1]; return nil })
+	a.tidyNotes(at(200))
+	if len(a.hooks.pending) != 0 {
+		t.Errorf("waiting after its webhook was removed: %v", a.hooks.pending)
+	}
+
+	// Shutting down writes what waits; and a real delivery goes through the same record.
+	a.noteWebhook("one", nil, at(210))
+	a.noteWebhook("one", nil, at(220))
+	check("before shutdown", at(75), at(220), "", "")
+	a.Shutdown()
+	check("after shutdown", at(220), at(220), "", "")
+	a.PostWebhook = func(context.Context, string, map[string]any) error { return down }
+	a.deliver(context.Background(), notify.Event{Kind: "server.crash", ServerID: "s1", Server: "Main", Vars: map[string]string{"restart": "@noRestart"}})
+	check("a failed delivery", at(220), at(220), "Discord answered HTTP 500: see [link]", "Discord answered HTTP 500: see [link]")
 }

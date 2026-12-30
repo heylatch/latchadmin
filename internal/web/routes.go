@@ -2511,7 +2511,8 @@ func (s *Server) listWebhooks(w http.ResponseWriter, r *http.Request, u ctxUser)
 	s.App.Store.Read(func(st *store.State) {
 		for _, h := range st.Webhooks {
 			if inScope(u, h.Servers, true) {
-				out = append(out, webhookView(h))
+				// The newest outcome is kept in memory for up to a minute before it's written.
+				out = append(out, webhookView(s.App.WebhookNow(h)))
 			}
 		}
 	})
@@ -2613,8 +2614,11 @@ func (s *Server) saveWebhook(w http.ResponseWriter, r *http.Request, u ctxUser) 
 	if err != nil {
 		return err
 	}
+	if sealed != "" {
+		s.App.WebhookRepointed(saved.ID)
+	}
 	s.App.Store.Audit(u.Username, "webhook.save", saved.Name, map[string]string{"events": strings.Join(events, ",")})
-	writeJSON(w, 200, webhookView(saved))
+	writeJSON(w, 200, webhookView(s.App.WebhookNow(saved)))
 	return nil
 }
 

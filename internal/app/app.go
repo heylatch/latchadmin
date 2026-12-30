@@ -59,6 +59,7 @@ type App struct {
 	modNotes    chan notify.Event
 	budget      modBudget      // how many moderation events each server may still post
 	hookPause   *time.Duration // tests shorten the wait between Discord messages
+	hooks       hookHub        // how the webhooks' last messages went, until latchadmin.json has it
 	boardMu     sync.Mutex     // one status board update at a time, so a board never gets two messages
 	resmon      resmonStore
 	notices     noticeHub
@@ -381,6 +382,7 @@ func (a *App) Shutdown() {
 	a.Jobs.Wait(10 * time.Minute)
 	wg.Wait()
 	a.boardsOffline()
+	a.saveWebhookOutcomes(time.Now())
 	_ = a.Metrics.Save()
 	if a.Players != nil {
 		a.Players.Flush()

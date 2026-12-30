@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"encoding/json"
 	"maps"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/heylatch/latchadmin/internal/store"
 )
@@ -440,4 +442,46 @@ func TestWebhookForUnknownServersOnly(t *testing.T) {
 		{mod, "PATCH", "/api/webhooks/" + id, hook(`"gone","also-gone"`), 400, "noServers"},
 		{mod, "GET", "/api/webhooks", "", 200, `"servers":["s1"]`},
 	})
+}
+
+// The Notifications page shows when a webhook last sent a message from what the panel holds in memory: the file gets
+// it up to a minute later.
+func TestWebhookListShowsNewestOutcome(t *testing.T) {
+	s := testPanel(t)
+	owner := session(t, s, "u1")
+	s.App.PostWebhook = func(context.Context, string, map[string]any) error { return nil }
+	made := `{"Name":"Staff","URL":"https://discord.com/api/webhooks/12345670/` + strings.Repeat("a", 40) + `","Lang":"en","Events":["server.crash"],"Servers":[],"Enabled":true}`
+	run(t, []step{{owner, "POST", "/api/webhooks", made, 200, `"lastSentAt":"0001-01-01T00:00:00Z"`}})
+	stored := func() (h store.Webhook) {
+		s.App.Store.Read(func(st *store.State) { h = st.Webhooks[0] })
+		return h
+	}
+	test := "/api/webhooks/" + stored().ID + "/test"
+	run(t, []step{{owner, "POST", test, "", 200, ""}})
+	first := stored().LastSentAt
+	if first.IsZero() {
+		t.Fatal("the first message's time wasn't written")
+	}
+	time.Sleep(20 * time.Millisecond)
+	run(t, []step{{owner, "POST", test, "", 200, ""}})
+	if !stored().LastSentAt.Equal(first) {
+		t.Fatal("latchadmin.json was rewritten for the second message's time")
+	}
+	var list struct {
+		Webhooks []struct {
+			LastSentAt time.Time `json:"lastSentAt"`
+		} `json:"webhooks"`
+	}
+	_, body := owner("GET", "/api/webhooks", "")
+	if err := json.Unmarshal(body, &list); err != nil || len(list.Webhooks) != 1 || !list.Webhooks[0].LastSentAt.After(first) {
+		t.Fatalf("list = %s (%v), first message at %v", body, err, first)
+	}
+	// Saving the webhook answers with it too.
+	_, body = owner("PATCH", "/api/webhooks/"+stored().ID, strings.Replace(made, "Staff", "Team", 1))
+	var saved struct {
+		LastSentAt time.Time `json:"lastSentAt"`
+	}
+	if err := json.Unmarshal(body, &saved); err != nil || !saved.LastSentAt.Equal(list.Webhooks[0].LastSentAt) {
+		t.Fatalf("saved = %s (%v)", body, err)
+	}
 }

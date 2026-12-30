@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"sync"
@@ -152,7 +153,7 @@ func (a *App) queue(e notify.Event) bool {
 	}
 }
 
-// tidyEvery is how often the delivery loop looks for moderation windows that ended.
+// tidyEvery is how often the delivery loop looks for moderation windows that ended and outcomes to write.
 const tidyEvery = 5 * time.Second
 
 // hookPause is the wait after each message, to stay well under Discord's per-webhook limit.
@@ -187,11 +188,13 @@ func (a *App) deliverNext(ctx context.Context, tick <-chan time.Time) {
 	}
 }
 
-// tidyNotes queues the summaries of the moderation windows that ended with events left out.
+// tidyNotes queues the summaries of the moderation windows that ended with events left out, and writes the webhooks'
+// outcomes when it's time.
 func (a *App) tidyNotes(now time.Time) {
 	for _, e := range a.budget.ended(now) {
 		a.queue(e)
 	}
+	a.saveWebhookOutcomesIfDue(now)
 }
 
 func (a *App) deliver(ctx context.Context, e notify.Event) {
@@ -297,19 +300,127 @@ func (a *App) SendWebhook(ctx context.Context, w store.Webhook, e notify.Event, 
 		post = a.PostWebhook
 	}
 	err := post(ctx, secret.MustOpen(w.URL), notify.Message(e, w.Lang, panel, public))
-	_ = a.Store.Update(func(st *store.State) error {
+	a.noteWebhook(w.ID, err, time.Now())
+	return err
+}
+
+// hookSaveEvery is how often at most the webhooks' outcomes are written to latchadmin.json while nothing about them
+// changes but the time of the last message.
+const hookSaveEvery = time.Minute
+
+// hookOutcome is how a webhook's last messages went: when the last one arrived, and the error of the last one that
+// didn't ("" after one that did).
+type hookOutcome struct {
+	sentAt time.Time
+	err    string
+}
+
+func (o hookOutcome) same(p hookOutcome) bool { return o.err == p.err && o.sentAt.Equal(p.sentAt) }
+
+// hookHub holds the outcomes latchadmin.json doesn't have yet. Every message has one, and rewriting the file for each
+// would make a busy server's moderation messages cost a disk write apiece.
+type hookHub struct {
+	mu      sync.Mutex
+	pending map[string]hookOutcome // by webhook id
+	saved   time.Time              // when outcomes were last written
+}
+
+// noteWebhook records how a message to a webhook went. It's written at once when the webhook starts or stops
+// failing, and otherwise with the next write, at most hookSaveEvery later. WebhookNow shows it meanwhile.
+func (a *App) noteWebhook(id string, sendErr error, now time.Time) {
+	var stored hookOutcome
+	found := false
+	a.Store.Read(func(st *store.State) {
+		for _, w := range st.Webhooks {
+			if w.ID == id {
+				stored, found = hookOutcome{sentAt: w.LastSentAt, err: w.LastError}, true
+			}
+		}
+	})
+	if !found {
+		return // removed meanwhile
+	}
+	a.hooks.mu.Lock()
+	was, ok := a.hooks.pending[id]
+	if !ok {
+		was = stored
+	}
+	is := hookOutcome{sentAt: now.UTC()}
+	if sendErr != nil {
+		is = hookOutcome{sentAt: was.sentAt, err: notify.Redact(sendErr.Error())}
+	}
+	if !is.same(stored) || ok {
+		if a.hooks.pending == nil {
+			a.hooks.pending = map[string]hookOutcome{}
+		}
+		a.hooks.pending[id] = is
+	}
+	due := (was.err == "") != (is.err == "") || now.Sub(a.hooks.saved) >= hookSaveEvery
+	a.hooks.mu.Unlock()
+	if due {
+		a.saveWebhookOutcomes(now)
+	}
+}
+
+// saveWebhookOutcomes writes the outcomes that wait. What can't be written waits for the next try.
+func (a *App) saveWebhookOutcomes(now time.Time) {
+	a.hooks.mu.Lock()
+	batch := maps.Clone(a.hooks.pending)
+	a.hooks.saved = now
+	a.hooks.mu.Unlock()
+	if len(batch) == 0 {
+		return
+	}
+	err := a.Store.Update(func(st *store.State) error {
 		for i := range st.Webhooks {
-			if st.Webhooks[i].ID == w.ID {
-				if err != nil {
-					st.Webhooks[i].LastError = notify.Redact(err.Error())
-				} else {
-					st.Webhooks[i].LastError, st.Webhooks[i].LastSentAt = "", time.Now().UTC()
-				}
+			if o, ok := batch[st.Webhooks[i].ID]; ok {
+				st.Webhooks[i].LastSentAt, st.Webhooks[i].LastError = o.sentAt, o.err
 			}
 		}
 		return nil
 	})
-	return err
+	if err != nil {
+		a.saved("when the Discord webhooks last sent a message", err)
+		return
+	}
+	a.hooks.mu.Lock()
+	defer a.hooks.mu.Unlock()
+	for id, o := range batch {
+		if a.hooks.pending[id].same(o) {
+			delete(a.hooks.pending, id) // nothing newer came while it was written
+		}
+	}
+}
+
+// saveWebhookOutcomesIfDue writes the waiting outcomes once hookSaveEvery has passed since the last write.
+func (a *App) saveWebhookOutcomesIfDue(now time.Time) {
+	a.hooks.mu.Lock()
+	due := len(a.hooks.pending) > 0 && now.Sub(a.hooks.saved) >= hookSaveEvery
+	a.hooks.mu.Unlock()
+	if due {
+		a.saveWebhookOutcomes(now)
+	}
+}
+
+// WebhookNow returns a webhook with the outcome of its newest message, which latchadmin.json may not have yet.
+func (a *App) WebhookNow(w store.Webhook) store.Webhook {
+	a.hooks.mu.Lock()
+	defer a.hooks.mu.Unlock()
+	if o, ok := a.hooks.pending[w.ID]; ok {
+		w.LastSentAt, w.LastError = o.sentAt, o.err
+	}
+	return w
+}
+
+// WebhookRepointed forgets a webhook's error that isn't written yet: it has a new URL, and the error was the old
+// one's. Its last message's time is kept.
+func (a *App) WebhookRepointed(id string) {
+	a.hooks.mu.Lock()
+	defer a.hooks.mu.Unlock()
+	if o, ok := a.hooks.pending[id]; ok {
+		o.err = ""
+		a.hooks.pending[id] = o
+	}
 }
 
 // once reports whether key hasn't been notified yet, and marks it.
