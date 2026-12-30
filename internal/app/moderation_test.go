@@ -131,8 +131,22 @@ func TestReportCall(t *testing.T) {
 			t.Fatalf("%+v", res)
 		}
 	}
-	if res := say(t, a, "report", accPlayer, args("again and again")); res.Code != "rateLimited" {
+	// The sixth is refused with its own code, not the server-wide one, and claimed reports still count.
+	if res := say(t, a, "report", accPlayer, args("again and again")); res.Code != "tooManyOpen" || res.Error != "You already have 5 reports waiting. You can send another when one is closed." {
 		t.Fatalf("sixth: %+v", res)
+	}
+	if _, err := a.ClaimReport("s1", byOwner, r.ID); err != nil {
+		t.Fatal(err)
+	}
+	setServer(t, a, func(sv *store.Server) { sv.NoticeLang = "tr" })
+	if res := say(t, a, "report", accPlayer, args("again and again")); res.Code != "tooManyOpen" || res.Error != "Bekleyen 5 raporun var. Biri kapatılınca yenisini gönderebilirsin." {
+		t.Fatalf("sixth, one claimed: %+v", res)
+	}
+	if _, err := a.CloseReport("s1", byOwner, r.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if res := say(t, a, "report", accPlayer, args("again and again")); !res.OK {
+		t.Fatalf("after one was closed: %+v", res)
 	}
 	// A linked admin reports like anyone.
 	joinAs(t, a, accMod, "Mod")
@@ -140,14 +154,14 @@ func TestReportCall(t *testing.T) {
 		t.Fatalf("admin's report: %+v", res)
 	}
 	// 30 per server in ten minutes; refused ones didn't count.
-	ok := 6
+	ok := 7
 	for i := range 40 {
 		acc := fmt.Sprintf("%032x", i+100)
 		joinAs(t, a, acc, "P")
 		res := say(t, a, "report", acc, args("hello there"))
 		if res.OK {
 			ok++
-		} else if res.Code != "rateLimited" {
+		} else if res.Code != "rateLimited" || !strings.Contains(res.Error, "This server got too many reports") {
 			t.Fatalf("%+v", res)
 		}
 	}
@@ -179,8 +193,9 @@ func TestReportIsSavedAtOnce(t *testing.T) {
 	if err := os.MkdirAll(file+".tmp", 0o700); err != nil {
 		t.Fatal(err)
 	}
+	setServer(t, a, func(sv *store.Server) { sv.NoticeLang = "de" })
 	res = say(t, a, "report", accPlayer, map[string]any{"text": "and again he is"})
-	if res.OK || res.Code != "failed" || strings.Contains(res.Error, "players") || strings.Contains(res.Error, a.DataDir) {
+	if res.OK || res.Code != "failed" || res.Error != gameTexts["de"]["reportFailed"] || strings.Contains(res.Error, "players") || strings.Contains(res.Error, a.DataDir) {
 		t.Fatalf("unwritable: %+v", res)
 	}
 	if list, _ := a.Reports("s1", "all"); len(list) != 1 {
@@ -557,7 +572,7 @@ func TestSyncModeration(t *testing.T) {
 			}
 		}
 	}
-	for _, k := range []string{"queueWait", "queueFull", "reportSent", "reportClaimed", "reportClosed", "reportTooShort", "reportTooMany", "reportUsage", "reportAlert"} {
+	for _, k := range []string{"queueWait", "queueFull", "reportSent", "reportClaimed", "reportClosed", "reportTooShort", "reportTooMany", "reportTooManyOpen", "reportFailed", "reportUsage", "reportAlert"} {
 		if gameTexts["en"][k] == "" {
 			t.Errorf("no text %s", k)
 		}

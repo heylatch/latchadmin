@@ -2,6 +2,7 @@ package app
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 
@@ -90,12 +91,15 @@ func (a *App) callReport(sv store.Server, accountID, name string, args CallArgs)
 	r := players.Report{ID: players.NewID("r"), AccountID: accountID, Name: name, Text: text, Nearby: cleanNearby(args.Nearby, accountID), At: now, Status: players.ReportOpen}
 	if err := a.Players.Update(sv.ID, func(b *players.Book) error { return b.AddReport(r) }); err != nil {
 		limit.Refund(sv.ID)
+		// The player reads the answer in chat, so both come in the server's language, as the sync has them. Claimed
+		// reports wait too: only a closed one makes room.
+		texts := textsFor(sv.NoticeLang)
 		if errors.Is(err, players.ErrTooManyOpen) {
-			return failed("rateLimited", "You have 5 open reports already. Wait until an admin has looked at them.")
+			return failed("tooManyOpen", fill(texts["reportTooManyOpen"], map[string]string{"count": strconv.Itoa(players.MaxOpenReports)}))
 		}
-		// The cause can name files on this machine, and the player reads the answer in chat.
+		// The cause can name files on this machine.
 		a.Logf("couldn't save a report on %s: %v", sv.Name, err)
-		return failed("failed", "Your report couldn't be sent. Try again in a moment.")
+		return failed("failed", texts["reportFailed"])
 	}
 	// The text stays out of both logs: they're open to users who may not see reports.
 	a.Players.Log(sv.ID, players.LogEntry{At: now, Source: players.SourceGame, Actor: name, ActorID: accountID, Action: "report", Detail: r.ID})
