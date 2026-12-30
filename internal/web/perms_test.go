@@ -74,6 +74,40 @@ func TestResourceOffNeedsPlayerPermissions(t *testing.T) {
 	}
 }
 
+// Turning the resource off also ends the connection queue and its reserved slots, so while the queue is on it takes
+// the permission that changing the queue takes.
+func TestResourceOffNeedsQueuePermission(t *testing.T) {
+	s := testPanel(t)
+	addUser(t, s, "x", "server.settings")
+	addUser(t, s, "join", "server.settings", "players.whitelist")
+	queue := func(on bool) {
+		t.Helper()
+		if err := s.App.Store.UpdateServer("s1", func(sv *store.Server) error { sv.Queue.On, sv.Queue.Reserved = on, 4; return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	queue(true)
+	w := asUser(t, s, "x", "PATCH", "/api/servers/s1", `{"NoticesOff":true}`)
+	if w.Code != 403 || !strings.Contains(w.Body.String(), "connection queue is on") || !strings.Contains(w.Body.String(), "Manage who can join permission") {
+		t.Fatalf("queue on, settings only: %d %s", w.Code, w.Body)
+	}
+	if sv, _ := s.App.Store.Server("s1"); sv.NoticesOff {
+		t.Fatal("the resource was turned off")
+	}
+	// Everything else on the page can still be saved.
+	if w := asUser(t, s, "x", "PATCH", "/api/servers/s1", `{"NoticesOff":false,"NoticeLang":"tr"}`); w.Code != 200 {
+		t.Fatalf("other settings: %d %s", w.Code, w.Body)
+	}
+	if w := asUser(t, s, "join", "PATCH", "/api/servers/s1", `{"NoticesOff":true}`); w.Code != 200 {
+		t.Fatalf("queue on, with the permission: %d %s", w.Code, w.Body)
+	}
+	_ = s.App.Store.UpdateServer("s1", func(sv *store.Server) error { sv.NoticesOff = false; return nil })
+	queue(false)
+	if w := asUser(t, s, "x", "PATCH", "/api/servers/s1", `{"NoticesOff":true}`); w.Code != 200 {
+		t.Fatalf("queue off: %d %s", w.Code, w.Body)
+	}
+}
+
 // The Resources tab doesn't stop, disable or remove the latchadmin resource, under any name. Restarting it is fine, and
 // a folder of that name that isn't LatchAdmin's own is an ordinary resource.
 func TestManagedResourceStays(t *testing.T) {
