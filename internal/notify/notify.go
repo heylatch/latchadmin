@@ -2,7 +2,8 @@
 //
 // Only Discord webhook URLs are accepted (discord.com / discordapp.com /api/webhooks/...), so this can't be used to
 // send data anywhere else. Messages carry the event, the server's name and figures like versions or player counts,
-// never config, keys or console output.
+// never config, keys or console output. The moderation events, which a webhook has to pick, also carry player names,
+// reasons and the text of player reports, never an account, Steam, Discord or hardware ID.
 package notify
 
 import (
@@ -28,6 +29,7 @@ var Groups = []struct {
 	{ID: "alerts", Events: []string{"alert", "server.crashLoop"}},
 	{ID: "updates", Events: []string{"game.available", "game.updated", "game.failed", "panel.available", "script.updated"}},
 	{ID: "players", Events: []string{"players.record"}},
+	{ID: "moderation", Events: []string{"player.kick", "player.warn", "player.ban", "player.unban", "player.evade", "report.new"}},
 	{ID: "latch", Events: []string{"latch.lost"}},
 }
 
@@ -66,7 +68,7 @@ func MaskURL(u string) string {
 }
 
 // Field is one detail line: Label is a phrase key ("f.exit"), Value the text (or "@phrase" / "@phrase|name=value",
-// with more "|name=value" pairs as needed).
+// with more "|name=value" pairs as needed). Text someone typed (a player name, a reason) goes in through Plain.
 type Field struct {
 	Label string
 	Value string
@@ -113,16 +115,17 @@ func phrases(lang string) map[string]string {
 // panel's public address for the "Open in panel" button.
 func Message(e Event, lang, panel, panelURL string) map[string]any {
 	tr := phrases(lang)
+	// In one pass: a name that contains a placeholder isn't filled in again.
 	fill := func(s string, bold bool) string {
 		name := esc(e.Server, 60)
 		if bold {
 			name = "**" + name + "**"
 		}
-		s = strings.ReplaceAll(s, "{server}", name)
+		pairs := []string{"{server}", name}
 		for k, v := range e.Vars {
-			s = strings.ReplaceAll(s, "{"+k+"}", esc(resolve(lang, v), 200))
+			pairs = append(pairs, "{"+k+"}", esc(resolve(lang, v), 200))
 		}
-		return s
+		return strings.NewReplacer(pairs...).Replace(s)
 	}
 	key := e.Kind
 	if e.Phrase != "" {
@@ -135,7 +138,7 @@ func Message(e Event, lang, panel, panelURL string) map[string]any {
 	var lines []string
 	for _, f := range e.Fields {
 		if v := resolve(lang, f.Value); v != "" {
-			lines = append(lines, fmt.Sprintf("**%s:** %s", tr[f.Label], esc(v, 300)))
+			lines = append(lines, fmt.Sprintf("**%s:** %s", tr[f.Label], esc(v, 400)))
 		}
 	}
 	if len(lines) > 0 {
@@ -217,8 +220,17 @@ func Redact(s string) string {
 // Text returns a phrase in a language.
 func Text(lang, key string) string { return phrases(lang)[key] }
 
+// plainMark starts a value that is shown as it is. Text from people can't hold it: control characters are dropped.
+const plainMark = "\x00"
+
+// Plain marks text someone typed, so a leading "@" isn't taken for a phrase.
+func Plain(s string) string { return plainMark + s }
+
 // resolve turns "@key" or "@key|name=value|name=value" into a phrase in the webhook's language.
 func resolve(lang, v string) string {
+	if s, ok := strings.CutPrefix(v, plainMark); ok {
+		return s
+	}
 	if !strings.HasPrefix(v, "@") {
 		return v
 	}
@@ -267,6 +279,38 @@ var texts = map[string]map[string]string{
 		"players.record.text":            "More players are online than ever before on this server.",
 		"latch.lost.title":               "Latch link stopped working",
 		"latch.lost.text":                "The account key was revoked on heylatch.app. Installed scripts keep running, but won't update until the panel is linked again from its Latch page.",
+		"player.kick.title":              "{server}: {player} was kicked",
+		"player.kick.text":               "The player was removed from the server and can join again.",
+		"player.warn.title":              "{server}: {player} was warned",
+		"player.warn.text":               "The player has to confirm the warning in the game.",
+		"player.ban.title":               "{server}: {player} was banned",
+		"player.ban.text":                "The player can't join until the ban ends or someone lifts it.",
+		"player.ban.auto.title":          "{server}: {player} was banned automatically",
+		"player.ban.auto.text":           "The player reached the number of warnings this server bans for.",
+		"player.unban.title":             "{server}: {player} was unbanned",
+		"player.unban.text":              "The ban was lifted, so the player can join again.",
+		"player.evade.title":             "{server}: {player} may be evading a ban",
+		"player.evade.text":              "The player was turned away: their game reported an ID that belongs to a ban. IDs can be faked or shared, so check before you ban this account too.",
+		"report.new.title":               "{server}: new report from {player}",
+		"report.new.text":                "A player reported something in the game. Claim it in the panel or the in-game menu.",
+		"unknownPlayer":                  "an unknown player",
+		"permanent":                      "Permanent",
+		"hour":                           "{n} hour",
+		"hours":                          "{n} hours",
+		"day":                            "{n} day",
+		"days":                           "{n} days",
+		"match.steamId":                  "Steam ID",
+		"match.discordId":                "Discord ID",
+		"match.hardwareId":               "Hardware ID",
+		"f.by":                           "By",
+		"f.reason":                       "Reason",
+		"f.length":                       "Length",
+		"f.until":                        "Until",
+		"f.banReason":                    "Reason of the ban",
+		"f.bannedPlayer":                 "Banned player",
+		"f.matched":                      "What matched",
+		"f.report":                       "Report",
+		"f.nearby":                       "Players nearby",
 		"alert.serverCpu.title":          "{server}: high CPU",
 		"alert.serverCpu.text":           "The server has used more than {limit} of one core for a while. Players may notice lag.",
 		"alert.serverCpu.ok.title":       "{server}: CPU back to normal",
@@ -383,6 +427,38 @@ var texts = map[string]map[string]string{
 		"players.record.text":            "Bu sunucuda şimdiye kadarki en yüksek çevrimiçi oyuncu sayısına ulaşıldı.",
 		"latch.lost.title":               "Latch bağlantısı çalışmıyor",
 		"latch.lost.text":                "Hesap anahtarı heylatch.app'te iptal edilmiş. Kurulu script'ler çalışmaya devam eder ama panel Latch sayfasından yeniden bağlanana kadar güncellenmez.",
+		"player.kick.title":              "{server}: {player} atıldı",
+		"player.kick.text":               "Oyuncu sunucudan çıkarıldı, yeniden girebilir.",
+		"player.warn.title":              "{server}: {player} uyarıldı",
+		"player.warn.text":               "Oyuncunun uyarıyı oyunda onaylaması gerekiyor.",
+		"player.ban.title":               "{server}: {player} yasaklandı",
+		"player.ban.text":                "Yasak bitene ya da biri kaldırana kadar oyuncu sunucuya giremez.",
+		"player.ban.auto.title":          "{server}: {player} otomatik olarak yasaklandı",
+		"player.ban.auto.text":           "Oyuncu, bu sunucunun yasaklama için belirlediği uyarı sayısına ulaştı.",
+		"player.unban.title":             "{server}: {player} için yasak kaldırıldı",
+		"player.unban.text":              "Yasak kaldırıldı, oyuncu yeniden girebilir.",
+		"player.evade.title":             "{server}: {player} yasağı aşmaya çalışıyor olabilir",
+		"player.evade.text":              "Oyuncu içeri alınmadı: oyunu, bir yasağa ait bir kimlik bildirdi. Kimlikler taklit edilebilir ya da ortak olabilir, bu hesabı da yasaklamadan önce kontrol et.",
+		"report.new.title":               "{server}: {player} yeni bir rapor gönderdi",
+		"report.new.text":                "Bir oyuncu oyundan bir şey bildirdi. Panelden ya da oyun içi menüden üstlenebilirsin.",
+		"unknownPlayer":                  "bilinmeyen bir oyuncu",
+		"permanent":                      "Kalıcı",
+		"hour":                           "{n} saat",
+		"hours":                          "{n} saat",
+		"day":                            "{n} gün",
+		"days":                           "{n} gün",
+		"match.steamId":                  "Steam kimliği",
+		"match.discordId":                "Discord kimliği",
+		"match.hardwareId":               "Donanım kimliği",
+		"f.by":                           "Yapan",
+		"f.reason":                       "Neden",
+		"f.length":                       "Süre",
+		"f.until":                        "Bitiş",
+		"f.banReason":                    "Yasağın nedeni",
+		"f.bannedPlayer":                 "Yasaklı oyuncu",
+		"f.matched":                      "Eşleşen",
+		"f.report":                       "Rapor",
+		"f.nearby":                       "Yakındaki oyuncular",
 		"alert.serverCpu.title":          "{server}: yüksek CPU",
 		"alert.serverCpu.text":           "Sunucu bir süredir bir çekirdeğin {limit} kadarından fazlasını kullanıyor. Oyuncular kasma hissedebilir.",
 		"alert.serverCpu.ok.title":       "{server}: CPU normale döndü",

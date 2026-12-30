@@ -166,3 +166,52 @@ func TestAlertMessagesUseThePhraseAndBothLanguagesHaveEveryText(t *testing.T) {
 		t.Fatalf("tr fields %q", tr[1]["content"])
 	}
 }
+
+// parts returns a message's heading and its field lines.
+func parts(e Event, lang string) (string, string) {
+	box := Message(e, lang, "Panel", "https://panel.example.com")["components"].([]map[string]any)[0]["components"].([]map[string]any)
+	fields := ""
+	if len(e.Fields) > 0 {
+		fields = box[1]["content"].(string)
+	}
+	return box[0]["content"].(string), fields
+}
+
+func TestPlainTextIsNeverLookedUpOrFormatted(t *testing.T) {
+	names := []struct{ in, want string }{
+		{"@seeConsole", "@seeConsole"}, // a phrase key
+		{"@nothing", "@nothing"},       // an unknown one would have emptied the name
+		{"@minutes|n=5", `@minutes\|n=5`},
+		{"@everyone", "@everyone"},
+		{"<@123>", `\<@123\>`},
+		{"**x** [a](https://b.c)", `\*\*x\*\* \[a\]\(https\://b\.c\)`},
+		{"{server} {by}", "{server} {by}"},
+		{"a\n# b", `a \# b`},
+	}
+	for _, n := range names {
+		e := Event{Kind: "player.kick", Server: "Main", Vars: map[string]string{"player": Plain(n.in), "by": "x"}, Fields: []Field{{Label: "f.reason", Value: Plain(n.in)}}}
+		head, fields := parts(e, "en")
+		if !strings.Contains(head, "### Main: "+n.want+" was kicked") {
+			t.Errorf("%q: head %q", n.in, head)
+		}
+		if fields != "**Reason:** "+n.want {
+			t.Errorf("%q: field %q", n.in, fields)
+		}
+	}
+	msg := Message(Event{Kind: "report.new"}, "en", "", "")
+	if am := msg["allowed_mentions"].(map[string]any); len(am["parse"].([]string)) != 0 || len(am) != 1 {
+		t.Fatalf("mentions allowed: %v", am)
+	}
+}
+
+func TestModerationTexts(t *testing.T) {
+	for _, e := range []string{"player.kick", "player.warn", "player.ban", "player.unban", "player.evade", "report.new"} {
+		if !ValidEvent(e) {
+			t.Errorf("%s can't be picked", e)
+		}
+	}
+	e := Event{Kind: "player.ban", Phrase: "player.ban.auto", Server: "Main", Vars: map[string]string{"player": "@unknownPlayer"}, Fields: []Field{{Label: "f.length", Value: "@days|n=7"}, {Label: "f.length", Value: "@permanent"}}}
+	if head, fields := parts(e, "tr"); !strings.Contains(head, "bilinmeyen bir oyuncu otomatik olarak yasaklandı") || !strings.Contains(fields, "7 gün") || !strings.Contains(fields, "Kalıcı") {
+		t.Errorf("tr: %q %q", head, fields)
+	}
+}
