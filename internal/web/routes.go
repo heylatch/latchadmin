@@ -1351,8 +1351,50 @@ func (s *Server) patchServer(w http.ResponseWriter, r *http.Request, u ctxUser) 
 	if in.Keep != nil {
 		s.App.SetKeepVersions(sv.ID, *in.Keep)
 	}
-	s.App.Store.Audit(u.Username, "server.settings", sv.Name, nil)
+	// What decides who is let in, banned or heard is written out, so the activity log shows what it was set to.
+	var detail map[string]string
+	note := func(k, v string) {
+		if detail == nil {
+			detail = map[string]string{}
+		}
+		detail[k] = v
+	}
+	if in.Reports != nil {
+		note("reports", onOff(*in.Reports))
+	}
+	if in.ReportCommand != nil {
+		note("reportCommand", *in.ReportCommand)
+	}
+	if in.Queue != nil {
+		note("queue", fmt.Sprintf("%s, %d reserved, %d in line", onOff(queue.On), queue.Reserved, queue.MaxWaiting()))
+	}
+	if in.AutoBan != nil {
+		note("autoBan", autoBanDetail(autoBan))
+	}
+	s.App.Store.Audit(u.Username, "server.settings", sv.Name, detail)
 	return s.getServer(w, r, u)
+}
+
+func onOff(on bool) string {
+	if on {
+		return "on"
+	}
+	return "off"
+}
+
+// autoBanDetail writes an automatic ban rule for the activity log: "3 warnings in 30 days, banned for 24 hours".
+func autoBanDetail(b store.AutoBan) string {
+	if b.Warnings == 0 {
+		return "off"
+	}
+	within, length := "", "for good"
+	if b.Days > 0 {
+		within = fmt.Sprintf(" in %d days", b.Days)
+	}
+	if b.Hours > 0 {
+		length = fmt.Sprintf("for %d hours", b.Hours)
+	}
+	return fmt.Sprintf("%d warnings%s, banned %s", b.Warnings, within, length)
 }
 
 // orElse is the value sent, or what's there when none was.

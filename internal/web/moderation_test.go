@@ -2,6 +2,7 @@ package web
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -85,6 +86,48 @@ func TestModerationSettings(t *testing.T) {
 		{mod, "PATCH", "/api/servers/s1", `{"queue":{"on":true,"reserved":10}}`, 400, "badReserved"},
 		{mod, "PATCH", "/api/servers/s1", `{"queue":{"on":true,"reserved":9}}`, 200, `"queue":{"on":true,"reserved":9,"max":50}`},
 	})
+}
+
+// The activity log says what the settings that let players in, ban them or take their reports were set to; other
+// settings changes stay a plain entry.
+func TestSettingsChangesAreLogged(t *testing.T) {
+	s := testPanel(t)
+	owner := session(t, s, "u1")
+	last := func() map[string]string {
+		t.Helper()
+		e := s.App.Store.AuditTail(1)[0]
+		if e.Action != "server.settings" || e.User != "owner" || e.Target != "Main" {
+			t.Fatalf("entry = %+v", e)
+		}
+		return e.Detail
+	}
+	for _, c := range []struct {
+		body string
+		want map[string]string
+	}{
+		{`{"autoStart":true}`, nil},
+		{`{"reports":true,"reportCommand":"ihbar"}`, map[string]string{"reports": "on", "reportCommand": "ihbar"}},
+		{`{"reports":false}`, map[string]string{"reports": "off"}},
+		{`{"queue":{"on":true,"reserved":4}}`, map[string]string{"queue": "on, 4 reserved, 300 in line"}},
+		{`{"queue":{"on":false,"max":50}}`, map[string]string{"queue": "off, 4 reserved, 50 in line"}},
+		{`{"autoBan":{"warnings":3,"days":30,"hours":24}}`, map[string]string{"autoBan": "3 warnings in 30 days, banned for 24 hours"}},
+		{`{"autoBan":{"days":0,"hours":0},"name":"Main"}`, map[string]string{"autoBan": "3 warnings, banned for good"}},
+		{`{"autoBan":{"warnings":0}}`, map[string]string{"autoBan": "off"}},
+	} {
+		if code, body := owner("PATCH", "/api/servers/s1", c.body); code != 200 {
+			t.Fatalf("%s: %d %s", c.body, code, body)
+		}
+		if got := last(); !maps.Equal(got, c.want) {
+			t.Errorf("%s: detail %v, want %v", c.body, got, c.want)
+		}
+	}
+	// A change that was refused leaves no entry.
+	if code, _ := owner("PATCH", "/api/servers/s1", `{"autoBan":{"warnings":99}}`); code != 400 {
+		t.Fatal(code)
+	}
+	if got := last(); !maps.Equal(got, map[string]string{"autoBan": "off"}) {
+		t.Errorf("after a refused change: %v", got)
+	}
 }
 
 func TestReportsREST(t *testing.T) {
