@@ -1,12 +1,17 @@
 // The connecting gate (Arcane MP's playerConnecting): bans and who can join (everyone, admins only or the whitelist)
-// from the last sync. A handler that throws
-// or takes longer than the admission timeout turns the player away, so everything here is caught and bounded.
+// from the last sync; whoever may join then waits in line when the server is full (queue.ts). A handler that throws
+// or takes longer than the admission timeout turns the player away, so everything here is caught and bounded. A check
+// that fails turns the player away too while bans or a join mode are in force: an error must never open the door to
+// someone who isn't let in. The queue comes after that check and is only about room: when it fails, the player goes on
+// to the game's own check, which refuses them if the server is full.
 // Once LatchAdmin turned the resource off (410), the gate keeps the last sync's bans and whitelist for the rest of
 // this run instead of letting everyone in; it only stops reporting.
 import { fill } from '../shared/protocol'
+import { pending, reject, unrejected, update, who, type Who } from './conn'
 import { fire, offlineRef } from './events'
 import { Events, log, str, type Loose } from './game'
 import * as panel from './panel'
+import * as queue from './queue'
 import * as sync from './sync'
 
 const FIRST_SYNC_WAIT_MS = 20000
@@ -35,41 +40,8 @@ function sweep(now: number) {
   for (const [k, list] of tries) if (!list.some((t) => now - t < TRIES_WINDOW_MS)) tries.delete(k)
 }
 
-function pending(c: Loose): boolean {
-  try {
-    return typeof c.isPending === 'function' ? c.isPending() !== false : true
-  } catch {
-    return true
-  }
-}
-
-// reject cuts the reason to what the game shows (512 bytes).
-function reject(c: Loose, reason: string) {
-  let r = reason
-  try {
-    const enc = new TextEncoder()
-    while (enc.encode(r).length > 500) r = r.slice(0, -8)
-  } catch {
-    r = r.slice(0, 160)
-  }
-  try {
-    c.reject(r)
-  } catch {}
-}
-
-function who(c: Loose) {
-  return {
-    accountId: str(c, 'accountId', 64).toLowerCase(),
-    name: str(c, 'nickname', 64),
-    discordName: str(c, 'discordName', 64),
-    steamId: str(c, 'steamId', 128),
-    discordId: str(c, 'discordId', 128),
-    hardwareId: str(c, 'hardwareId', 256),
-  }
-}
-
 // turnedAway raises latchadmin:rejected (the game turned them away: no admin did it).
-function turnedAway(p: ReturnType<typeof who>, fields: Record<string, unknown>) {
+function turnedAway(p: Who, fields: Record<string, unknown>) {
   fire('rejected', { source: 'game' }, offlineRef(p.accountId, p.name), { discordName: p.discordName, ...fields })
 }
 
@@ -87,9 +59,7 @@ export async function check(c: Loose): Promise<void> {
     return
   }
   if (!sync.current) {
-    try {
-      c.update(sync.text('checking'))
-    } catch {}
+    update(c, sync.text('checking'))
     const got = await sync.waitFor(FIRST_SYNC_WAIT_MS, () => !pending(c) || panel.off)
     if (!pending(c) || (panel.off && !sync.current)) return
     if (!got) {
@@ -101,6 +71,18 @@ export async function check(c: Loose): Promise<void> {
     }
   }
   const p = who(c)
+  if (!allowed(c, p)) return
+  // they may join: wait in line when the server is full (the queue is off unless the panel turned it on). They passed
+  // the bans and who can join, so a queue that fails must not turn them away.
+  try {
+    await queue.enter(c, p, () => allowed(c, p))
+  } catch (error) {
+    log(`The queue failed for a connecting player, who goes on to the game's own check: ${String(error)}`)
+  }
+}
+
+// allowed checks bans and who can join against the last sync, and turns the player away when they can't.
+function allowed(c: Loose, p: Who): boolean {
   const hit = sync.matchBan(p)
   if (hit) {
     const reason = hit.ban.reason || '-'
@@ -108,16 +90,17 @@ export async function check(c: Loose): Promise<void> {
     reject(c, msg)
     panel.report({ type: 'rejected', ...p, why: 'ban', ...(hit.by !== 'accountId' ? { banId: hit.ban.id, matchedBy: hit.by } : {}) })
     turnedAway(p, { why: 'ban', banId: hit.ban.id, matchedBy: hit.by })
-    return
+    return false
   }
   const s = sync.current!
   // the whitelist and admin rights go by the proven accountId only; linked admins always get in
-  if (!s.whitelistOn || sync.admin(p.accountId)) return
-  if (!s.adminsOnly && s.whitelist.has(p.accountId)) return
+  if (!s.whitelistOn || sync.admin(p.accountId)) return true
+  if (!s.adminsOnly && s.whitelist.has(p.accountId)) return true
   const why = s.adminsOnly ? 'adminsOnly' : 'whitelist'
   reject(c, sync.text(s.adminsOnly ? 'adminsOnly' : 'notWhitelisted'))
   panel.report({ type: 'rejected', ...p, why })
   turnedAway(p, { why })
+  return false
 }
 
 export function install() {
@@ -128,7 +111,10 @@ export function install() {
         await check(c)
       } catch (error) {
         log(`Access check failed: ${String(error)}`)
+        if (sync.inForce(panel.off) && pending(c)) reject(c, sync.text('starting'))
       }
+      // the game didn't take a rejection: a handler that throws turns the player away as well
+      if (unrejected(c)) throw new Error('latchadmin turned this player away')
     })
   } catch {}
 }

@@ -4,11 +4,13 @@
 import { BAN_HOURS_MAX, NET, RESOURCE, clip, fill, parse, type WarnCard } from '../shared/protocol'
 import * as api from './api'
 import { dropGuardsOf, fire, ref, type Origin, type PlayerRef } from './events'
-import { Chat, Events, accountOf, caps, emit, game, has, log, nameOf, playerKey, players, type GamePlayer, type Loose } from './game'
+import { Events, accountOf, caps, game, log, nameOf, playerKey, players, tell, type GamePlayer, type Loose } from './game'
 import * as gate from './gate'
 import { allow, dropSelfTools, forget, handle, pushPlayers, refFor, sendSelf, unfreeze } from './menu'
 import * as panel from './panel'
-import { deliverWarns, frozen, menuOpen, online, pendingWarns, reconcile, reportRow, selfOf, sendMe, shownWarns, track, untrack } from './state'
+import * as queue from './queue'
+import * as reports from './reports'
+import { closeMenu, deliverWarns, frozen, menuOpen, online, pendingWarns, reconcile, reportRow, selfOf, sendMe, shownWarns, track, untrack } from './state'
 import * as sync from './sync'
 
 declare const __VERSION__: string
@@ -65,6 +67,8 @@ function command(c: Loose) {
   // from the panel itself raise theirs here.
   const fromPanel = c.source === 'panel'
   if (c.type === 'kick') {
+    // one event, even when a dropped connection still lingers next to the new one
+    let raised = false
     for (const p of players() ?? []) {
       if (accountOf(p) !== accountId) continue
       const o = online.get(playerKey(p))
@@ -72,7 +76,8 @@ function command(c: Loose) {
       try {
         p.kick(clip(c.reason, 400) || undefined)
       } catch {}
-      if (!fromPanel) continue
+      if (!fromPanel || raised) continue
+      raised = true
       const b = c.ban && typeof c.ban === 'object' ? (c.ban as Loose) : null
       if (b) {
         const hours = Number(b.hours)
@@ -81,6 +86,7 @@ function command(c: Loose) {
           hours: Number.isInteger(hours) && hours >= 0 && hours <= BAN_HOURS_MAX ? hours : 0,
           until: clip(b.until, 64),
           banId: clip(b.id, 64),
+          ...(b.auto === true ? { automatic: true } : {}),
         })
       } else fire('kick', panelOrigin(c.by), target, { reason: clip(c.why, 400) || clip(c.reason, 400) })
     }
@@ -100,6 +106,15 @@ function command(c: Loose) {
     pendingWarns.set(accountId, list.slice(-5))
     for (const o of online.values()) if (o.accountId === accountId) deliverWarns(o)
     if (fromPanel) fire('warn', panelOrigin(c.by), refFor(accountId), { reason: card.reason, warnId: card.warnId })
+    return
+  }
+  if (c.type === 'tell') {
+    // a line for one player, such as "your report was closed"; nothing happens when they're gone
+    const line = clip(c.text, 400)
+    if (line) for (const o of online.values()) if (o.accountId === accountId) tell(o.p, line)
+    const reportId = clip(c.reportId, 64)
+    if (fromPanel && reportId && (c.event === 'claimed' || c.event === 'closed'))
+      fire(c.event === 'claimed' ? 'reportClaimed' : 'reportClosed', panelOrigin(c.by), refFor(accountId), { reportId })
   }
 }
 
@@ -127,10 +142,15 @@ function pushSoon() {
   }, 500)
 }
 
+// joined: the game says a player is in. Their entry may exist already (a snapshot, their client's hello or their world
+// load can come first), so what a join does goes by the entry's own mark, not by who made it.
 function joined(p: GamePlayer) {
   if (!p) return
-  const { entry, added } = track(p)
-  if (!added) return
+  const { entry } = track(p)
+  // they hold a real slot now, whatever else happened before: the queue's hold for them ends
+  queue.arrived(entry.accountId)
+  if (entry.joined) return
+  entry.joined = true
   if (entry.accountId) panel.report({ type: 'join', ...reportRow(entry) })
   const a = entry.accountId && !panel.off ? sync.admin(entry.accountId) : null
   if (a) fire('adminJoined', { source: 'game' }, ref(entry), { user: a.user, perms: [...a.perms] })
@@ -170,6 +190,8 @@ function hello(force = false) {
   if (!force && key === helloSent) return
   helloSent = key
   panel.report({ type: 'hello', game, version: VERSION, caps: c })
+  // LatchAdmin starts over with an empty line on every hello
+  queue.again()
 }
 const helloIfChanged = () => hello(false)
 
@@ -185,6 +207,7 @@ function afterSync() {
     }
     sendMe(o)
   }
+  queue.refresh()
   pushSoon()
 }
 
@@ -211,15 +234,7 @@ function poll() {
   )
 }
 
-// --- Chat: /latchadmin link CODE ---
-
-function tell(p: GamePlayer, textLine: string) {
-  try {
-    if (has(p, 'sendChat')) return p.sendChat(textLine)
-    if (Chat && typeof Chat.sendToPlayer === 'function') return Chat.sendToPlayer(p, textLine)
-  } catch {}
-  emit(p, NET.result, { req: 0, ok: true, message: textLine })
-}
+// --- Chat: /latchadmin link CODE, and the players' report command ---
 
 const CODE_RE = /^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{6}$/
 
@@ -245,6 +260,7 @@ function chatCommand(p: GamePlayer, message: unknown, command: unknown, args: un
   const cmd = String(command ?? '')
     .replace(/^\//, '')
     .toLowerCase()
+  if (reports.isCommand(cmd)) return void reports.report(p, message, args).catch((error) => log(`A report failed: ${String(error)}`))
   if (cmd !== RESOURCE) return
   let list = Array.isArray(args) ? args.map((a) => String(a)) : []
   if (!list.length && typeof message === 'string') list = message.trim().split(/\s+/).slice(1)
@@ -258,11 +274,14 @@ let stopped = false
 function cleanup() {
   if (stopped) return
   stopped = true
+  queue.release()
   for (const o of online.values()) {
     try {
       dropSelfTools(o, false)
     } catch {}
     if (frozen.has(o.key) && unfreeze(o)) sendSelf(o)
+    // the menu can't be used any more: LatchAdmin turned the resource off, or the resource stops
+    closeMenu(o, { source: panel.off ? 'panel' : 'game' })
   }
   menuOpen.clear()
 }
@@ -347,5 +366,6 @@ try {
   log(`latchadmin failed to start: ${String(error)}`)
 }
 
-// Test hook for the Node harness only (internal/bridge/testdata); never set in a game.
-if ((globalThis as Loose).__latchadminTest === true) (globalThis as Loose).__latchadmin = { show, command, sync, online, cleanup, panel, forget, api }
+// What the Node harness reaches into (src/server/test.ts). Nothing in the resource that ships calls this, so the build
+// leaves it out of dist/server.js, together with everything only the harness uses.
+export const internals = () => ({ show, command, sync, online, cleanup, panel, forget, api, queue, reports })

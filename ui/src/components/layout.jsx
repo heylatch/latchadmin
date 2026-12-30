@@ -297,7 +297,8 @@ export function Layout() {
           <UserMenu />
         </SidebarFooter>
       </Sidebar>
-      <SidebarInset>
+      {/* min-w-0: a wide table scrolls in its own box instead of stretching the page. */}
+      <SidebarInset className="min-w-0">
         <header className="flex h-14 shrink-0 items-center gap-2 border-b px-4">
           <SidebarTrigger className="-ml-1" />
           <Separator orientation="vertical" className="mr-2 data-vertical:h-4 data-vertical:self-center" />

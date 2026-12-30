@@ -1,5 +1,5 @@
 // Package store keeps the panel's state in one JSON file (latchadmin.json in the data folder), written atomically.
-// Secrets inside it are sealed with package secret. The audit log is a separate append-only JSONL file.
+// Secrets inside it are sealed with package secret. The activity log is kept apart in JSONL files.
 package store
 
 import (
@@ -12,10 +12,16 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/heylatch/latchadmin/internal/fsx"
+	"github.com/heylatch/latchadmin/internal/logfile"
 	"github.com/heylatch/latchadmin/internal/perms"
 )
 
@@ -100,6 +106,14 @@ type Server struct {
 	RestartWarnings []int  `json:"restartWarnings"`
 	NoticeLang      string `json:"noticeLang,omitempty"`
 	MenuKey         string `json:"menuKey,omitempty"`
+	// Reports lets players report something to the staff with /ReportCommand in the game chat (empty =
+	// DefaultReportCommand).
+	Reports       bool   `json:"reports"`
+	ReportCommand string `json:"reportCommand,omitempty"`
+	// Queue makes players wait in line when the server is full (Arcane MP).
+	Queue Queue `json:"queue"`
+	// AutoBan bans a player who collected enough warnings.
+	AutoBan AutoBan `json:"autoBan"`
 	// BridgeKey (sealed) lets the bridge resource ask the panel for notices. Never sent to the browser.
 	BridgeKey string `json:"bridgeKey,omitempty"`
 	// WasRunning is set while the server runs, so a panel restart (e.g. a self-update) brings it back.
@@ -112,6 +126,44 @@ type Server struct {
 	// KeepVersions is how many replaced game versions stay in backups/ to switch back to (0 = release.DefaultKeep).
 	KeepVersions int `json:"keepVersions,omitempty"`
 }
+
+// Queue is a server's connection queue. Reserved slots are kept for linked admins and the priority list; Max is how
+// many players may wait (0 = DefaultQueueMax).
+type Queue struct {
+	On       bool `json:"on"`
+	Reserved int  `json:"reserved"`
+	Max      int  `json:"max"`
+}
+
+// Queue limits.
+const (
+	DefaultQueueMax  = 300
+	MaxQueueReserved = 64
+	MaxQueueMax      = 1000
+)
+
+// MaxWaiting is how many players may wait, with the default filled in.
+func (q Queue) MaxWaiting() int {
+	if q.Max <= 0 {
+		return DefaultQueueMax
+	}
+	return q.Max
+}
+
+// AutoBan bans a player for Hours (0 = for good) once they have Warnings warnings (0 = off) within Days days (0 =
+// ever), counted since their last ban.
+type AutoBan struct {
+	Warnings int `json:"warnings"`
+	Days     int `json:"days"`
+	Hours    int `json:"hours"`
+}
+
+// Automatic ban limits.
+const (
+	MinAutoBanWarnings = 2
+	MaxAutoBanWarnings = 10
+	MaxAutoBanDays     = 365
+)
 
 // Restart is a daily restart time, local time. Days limits it to some weekdays (0 = Sunday … 6 = Saturday); empty
 // means every day.
@@ -182,7 +234,21 @@ type Settings struct {
 	CheckLatch bool `json:"checkLatch"`
 	// PublicURL is how the panel is reached from outside (https://panel.example.com), for links in notifications.
 	PublicURL string `json:"publicUrl"`
+	// Presets are ready-made reasons for warnings, kicks and bans, for every server.
+	Presets []Preset `json:"presets,omitempty"`
 }
+
+// Preset is a ready-made reason for one action ("warn", "kick" or "ban"). Hours is a ban's length (0 = permanent).
+type Preset struct {
+	ID     string `json:"id"`
+	Label  string `json:"label"`
+	Reason string `json:"reason"`
+	Action string `json:"action"`
+	Hours  int    `json:"hours"`
+}
+
+// MaxPresets is how many presets the panel keeps.
+const MaxPresets = 50
 
 // Webhook is a Discord webhook and the events it receives.
 type Webhook struct {
@@ -335,12 +401,16 @@ type State struct {
 }
 
 type Store struct {
-	mu    sync.RWMutex
-	path  string
-	audit string
-	st    State
+	mu   sync.RWMutex
+	path string
+	st   State
 	// last is what latchadmin.json holds; the next save keeps it as latchadmin.json.bak.
 	last []byte
+
+	auditMu    sync.Mutex
+	audit      string // sign-ins and changes
+	auditBusy  string // console commands, failed sign-ins and the like
+	auditLimit int64  // of each file
 }
 
 // parseState reads a state file. An empty file (or "null") is damaged too: it would start the panel with no users.
@@ -357,7 +427,7 @@ func parseState(b []byte) (State, error) {
 // written) is replaced by latchadmin.json.bak, the copy from before the last change, and kept as
 // latchadmin.json.damaged.
 func Open(dataDir string) (*Store, error) {
-	s := &Store{path: filepath.Join(dataDir, "latchadmin.json"), audit: filepath.Join(dataDir, "audit.jsonl")}
+	s := &Store{path: filepath.Join(dataDir, "latchadmin.json"), audit: filepath.Join(dataDir, "audit.jsonl"), auditBusy: filepath.Join(dataDir, "audit-busy.jsonl"), auditLimit: logfile.DefaultLimit}
 	b, err := os.ReadFile(s.path)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
@@ -559,6 +629,23 @@ func (sv Server) Menu() string {
 	return sv.MenuKey
 }
 
+// DefaultReportCommand is the chat command for player reports when a server has none set.
+const DefaultReportCommand = "report"
+
+var reportCommandRe = regexp.MustCompile(`^[a-z0-9_-]{2,20}$`)
+
+// ValidReportCommand reports whether c can be the chat command for player reports: 2 to 20 of a-z, 0-9, _ and -, and
+// not the resource's own /latchadmin.
+func ValidReportCommand(c string) bool { return reportCommandRe.MatchString(c) && c != "latchadmin" }
+
+// ReportCmd is the chat command for player reports, with the default filled in.
+func (sv Server) ReportCmd() string {
+	if !ValidReportCommand(sv.ReportCommand) {
+		return DefaultReportCommand
+	}
+	return sv.ReportCommand
+}
+
 // DefaultEmptyWait is how many hours work waits for a server to empty when the server has no setting.
 const DefaultEmptyWait = 2
 
@@ -616,48 +703,143 @@ type AuditEntry struct {
 	Detail map[string]string `json:"detail,omitempty"`
 }
 
-// Audit appends to the audit log. Failures are ignored (the action already happened).
-func (s *Store) Audit(user, action, target string, detail map[string]string) {
-	b, _ := json.Marshal(AuditEntry{At: time.Now().UTC(), User: user, Action: action, Target: target, Detail: detail})
-	f, err := os.OpenFile(s.audit, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		return
-	}
-	defer f.Close()
-	_, _ = f.Write(append(b, '\n'))
+// The activity log is two files, so that actions anyone can repeat quickly never push out the ones that show who
+// changed what: audit.jsonl holds sign-ins and changes, audit-busy.jsonl console commands, failed sign-ins and the
+// like. Together they take at most 70 MB: 5 files of 10 MB for the first (.1 to .4 are the older ones), 2 of 10 MB for
+// the second. (Up to 77 MB when another program keeps them from being moved.)
+const (
+	auditKeep     = 4
+	auditBusyKeep = 1
+)
+
+// auditBusy are the actions that go to audit-busy.jsonl: many in a short time, or set off without an account. What
+// isn't listed goes to audit.jsonl.
+var auditBusy = map[string]bool{
+	"login.failed": true, "reauth.failed": true, "console.command": true,
+	"server.announce": true, "server.start": true, "server.stop": true, "server.restart": true,
+	"server.restartOnce": true, "server.restartOnceRemove": true, "server.skipRestart": true, "server.skipRestartOff": true,
+	"server.restartSkipped": true, "server.waitApply": true, "server.waitCancel": true,
+	"resource.start": true, "resource.stop": true, "resource.restart": true, "resource.ensure": true,
 }
 
-// AuditTail returns up to n most recent entries, newest first.
-func (s *Store) AuditTail(n int) []AuditEntry {
-	b, err := os.ReadFile(s.audit)
-	if err != nil {
-		return nil
+// busy reports whether an action goes to audit-busy.jsonl. Kicks, bans, whitelist and priority entries, notes and
+// reports do: each server's own player log has them too, and a report comes from a player, not from a panel user.
+func busy(action string) bool {
+	if auditBusy[action] || action == "report" {
+		return true
 	}
-	var out []AuditEntry
-	lines := splitLines(b)
-	for i := len(lines) - 1; i >= 0 && len(out) < n; i-- {
-		var e AuditEntry
-		if json.Unmarshal(lines[i], &e) == nil {
-			out = append(out, e)
+	for _, p := range []string{"player.", "whitelist.", "priority.", "note.", "report."} {
+		if strings.HasPrefix(action, p) {
+			return true
 		}
 	}
-	return out
+	return false
 }
 
-func splitLines(b []byte) [][]byte {
-	var out [][]byte
-	start := 0
-	for i, c := range b {
-		if c == '\n' {
-			if i > start {
-				out = append(out, b[start:i])
+// The longest texts an entry keeps, and the longest line. A console command (up to 1000 bytes) always fits whole,
+// also with every character written out by tidy.
+const (
+	maxAuditText   = 200
+	maxAuditDetail = 5000
+	maxAuditLine   = 12 << 10
+)
+
+// blank are characters that look like nothing although Unicode counts them as visible.
+const blank = "\u034f\u115f\u1160\u17b4\u17b5\u2800\u3164\uffa0"
+
+func visible(r rune) bool {
+	return unicode.IsGraphic(r) && !unicode.IsSpace(r) && !strings.ContainsRune(blank, r) && !unicode.Is(unicode.Variation_Selector, r)
+}
+
+// tidy makes a text safe to read in the log: nothing in it can hide the rest. Long runs of blanks become their count,
+// characters that show nothing or reorder the text are written out, and a text that is cut ends with "…". The joiners
+// and variation selectors emoji and some scripts need stay where they belong: one at a time, after a visible
+// character, and a joiner also before one.
+func tidy(s string, max int) string {
+	s = strings.TrimSpace(s)
+	var b strings.Builder
+	afterVisible, afterSelector := false, false
+	for len(s) > 0 && b.Len() <= max {
+		rest := strings.TrimLeftFunc(s, unicode.IsSpace)
+		if rest != s {
+			run := s[:len(s)-len(rest)]
+			if n := utf8.RuneCountInString(run); n > 8 {
+				fmt.Fprintf(&b, " [%d spaces] ", n)
+			} else {
+				b.WriteString(strings.Repeat(" ", n))
 			}
-			start = i + 1
+			s, afterVisible, afterSelector = rest, false, false
+			continue
+		}
+		r, n := utf8.DecodeRuneInString(s)
+		s = s[n:]
+		next, _ := utf8.DecodeRuneInString(s)
+		selector := afterVisible && unicode.Is(unicode.Variation_Selector, r)
+		joiner := (r == '\u200c' || r == '\u200d') && (afterVisible || afterSelector) && s != "" && visible(next)
+		if visible(r) || selector || joiner {
+			b.WriteRune(r)
+		} else {
+			fmt.Fprintf(&b, "\\u{%x}", r)
+		}
+		afterVisible, afterSelector = visible(r), selector
+	}
+	out := b.String()
+	if len(out) <= max {
+		return out
+	}
+	return strings.ToValidUTF8(out[:max], "") + "…"
+}
+
+// auditLine is an entry as it is written: with its texts tidied, and shortened further until the line fits.
+func auditLine(e AuditEntry) []byte {
+	for max := maxAuditDetail; ; max /= 2 {
+		t := AuditEntry{At: e.At, User: tidy(e.User, maxAuditText), Action: e.Action, Target: tidy(e.Target, maxAuditText)}
+		if e.Detail != nil && max > 16 {
+			t.Detail = make(map[string]string, len(e.Detail))
+			for k, v := range e.Detail {
+				t.Detail[k] = tidy(v, max)
+			}
+		}
+		var b bytes.Buffer
+		enc := json.NewEncoder(&b)
+		enc.SetEscapeHTML(false) // it would make some characters six times as long
+		_ = enc.Encode(t)
+		if b.Len() <= maxAuditLine || t.Detail == nil {
+			return bytes.TrimSpace(b.Bytes())
 		}
 	}
-	if start < len(b) {
-		out = append(out, b[start:])
+}
+
+// Audit appends to the activity log. Failures are ignored (the action already happened).
+func (s *Store) Audit(user, action, target string, detail map[string]string) {
+	s.auditMu.Lock()
+	defer s.auditMu.Unlock()
+	line := auditLine(AuditEntry{At: time.Now().UTC(), User: user, Action: action, Target: target, Detail: detail})
+	if busy(action) {
+		_ = logfile.Append(s.auditBusy, line, s.auditLimit, auditBusyKeep)
+	} else {
+		_ = logfile.Append(s.audit, line, s.auditLimit, auditKeep)
 	}
+}
+
+// AuditTail returns the most recent entries, newest first: up to n of each file, so changes still show after a flood
+// of commands or failed sign-ins.
+func (s *Store) AuditTail(n int) []AuditEntry {
+	s.auditMu.Lock()
+	defer s.auditMu.Unlock()
+	var out []AuditEntry
+	for _, p := range []string{s.audit, s.auditBusy} {
+		got := 0
+		logfile.Back(p, func(line []byte) bool {
+			var e AuditEntry
+			if json.Unmarshal(line, &e) == nil {
+				out = append(out, e)
+				got++
+			}
+			return got < n
+		})
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].At.After(out[j].At) })
 	return out
 }
 

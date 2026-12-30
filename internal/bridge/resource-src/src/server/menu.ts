@@ -25,7 +25,8 @@ import {
 import { check as checkGuards, fire, offlineRef, ref, type Origin, type PlayerRef } from './events'
 import { World, areaOf, byAccount, caps, emit, has, log, playerKey, position, worldState, type GamePlayer, type Loose } from './game'
 import * as panel from './panel'
-import { HOLD_OWNER, frozen, menuOpen, online, playerRows, scriptTools, selfOf, type Online, type Tool } from './state'
+import { newClaim, remember, reporterOf } from './reports'
+import { HOLD_OWNER, closeMenu, frozen, menuOpen, online, playerRows, scriptTools, selfOf, type Online, type Tool } from './state'
 import * as sync from './sync'
 
 export class Refusal extends Error {}
@@ -261,7 +262,9 @@ export async function setTool(origin: Origin, tool: Tool, t: Online, on: boolean
     markScript(origin, t, tool, on)
     return false
   }
-  await guarded(tool, origin, ref(t), { on })
+  // guards are asked before something is switched on, never before it goes off: a guard must not be able to keep a
+  // tool on
+  if (on) await guarded(tool, origin, ref(t), { on })
   still(t)
   if (!applyTool(t, tool, on)) return false
   markScript(origin, t, tool, on)
@@ -331,8 +334,7 @@ export async function freeze(origin: Origin, t: Online, on: boolean): Promise<bo
   need('freeze')
   if (!on) {
     if (!frozen.has(t.key)) return false
-    await guarded('freeze', origin, ref(t), { on: false })
-    still(t)
+    // letting someone go is never a guard's to refuse
     if (!unfreeze(t)) return false
     logAction(origin, 'unfreeze', t)
     pushPlayers()
@@ -461,6 +463,13 @@ export async function kick(origin: Origin, t: Online, reason: string) {
 export async function warn(origin: Origin, target: PlayerRef, reason: string) {
   const d = await viaPanel(origin, 'warn', { accountId: target.accountId, reason }, 'warn', target, { reason })
   fire('warn', origin, target, { reason, warnId: clip(d.warnId, 64) })
+  if (d.banned !== true) return { banned: false, until: '' }
+  // the server's rule for repeated warnings: LatchAdmin banned them with this one
+  const until = clip(d.until, 64)
+  const left = Date.parse(until) - Date.now()
+  const hours = Number.isFinite(left) ? Math.min(BAN_HOURS_MAX, Math.max(1, Math.round(left / 3600000))) : 0
+  fire('ban', origin, target, { reason: clip(d.banReason, 300) || reason, hours, until, banId: clip(d.banId, 64), automatic: true })
+  return { banned: true, until }
 }
 
 export async function ban(origin: Origin, target: PlayerRef, reason: string, hours: number, idents: Array<{ kind: string; value: string }>) {
@@ -496,6 +505,41 @@ export async function whitelistRemove(origin: Origin, accountId: string) {
   fire('whitelistRemoved', origin, target)
 }
 
+// aboutReport raises a report's event for the player who sent it: named by LatchAdmin's answer, or known from the
+// list the menu loaded.
+function aboutReport(event: string, origin: Origin, reportId: string, d: Loose) {
+  const r = d.report && typeof d.report === 'object' ? (d.report as Loose) : d
+  remember(reportId, r.accountId, r.name)
+  if (event === 'reportClaimed' && !newClaim(reportId, r.claimedAt)) return
+  const by = reporterOf(reportId)
+  fire(event, origin, by ? refFor(by.accountId, by.name) : null, { reportId })
+}
+
+// The game refuses a message over 1 MiB, so a long list is cut to what fits: at most `max` rows and `bytes` as JSON.
+// LatchAdmin keeps up to 300 reports of up to 4 KB each, which can be more than that.
+export const REPORTS_MAX = 200
+export const REPORTS_BYTES = 800 * 1024
+export const TOO_BIG = 'That answer is too large to show here. Open it in the LatchAdmin panel.'
+
+// Counted the way that gives more, as UTF-8 or as two bytes a character: the game doesn't say which it goes by.
+const enc = typeof TextEncoder === 'function' ? new TextEncoder() : null
+const jsonBytes = (v: unknown) => {
+  const json = JSON.stringify(v) ?? ''
+  return enc ? Math.max(enc.encode(json).length, json.length * 2) : json.length * 3
+}
+
+function fitting<T>(rows: T[], max: number, bytes: number): T[] {
+  const out: T[] = []
+  let size = 0
+  for (const r of rows) {
+    if (out.length >= max) break
+    size += jsonBytes(r) + 1
+    if (size > bytes) break
+    out.push(r)
+  }
+  return out
+}
+
 // --- Operations ---
 
 type Op = (ctx: Ctx) => Promise<Partial<ActResult>> | Partial<ActResult>
@@ -504,6 +548,12 @@ function reasonArg(ctx: Ctx): string {
   const reason = clip(ctx.args.reason, LIMITS.reason)
   if (!reason) refuse('Write a reason.')
   return reason
+}
+
+function reportArg(ctx: Ctx): string {
+  const id = clip(ctx.args.reportId, 64)
+  if (!id) refuse('Pick a report.')
+  return id
 }
 
 const ops: Record<string, Op> = {
@@ -515,7 +565,7 @@ const ops: Record<string, Op> = {
     return { data: menuData(ctx.o, ctx.perms) }
   },
   close: (ctx) => {
-    if (menuOpen.delete(ctx.o.key)) fire('menuClosed', ctx.origin, ref(ctx.o))
+    closeMenu(ctx.o, ctx.origin)
     return {}
   },
   players: (ctx) => ({ data: menuData(ctx.o, ctx.perms) }),
@@ -623,7 +673,8 @@ const ops: Record<string, Op> = {
   },
   warn: async (ctx) => {
     const t = onlineTarget(ctx)
-    await warn(ctx.origin, ref(t), reasonArg(ctx))
+    const r = await warn(ctx.origin, ref(t), reasonArg(ctx))
+    if (r.banned) return { message: `${t.name} warned, and banned by this server's rule for repeated warnings.`, data: r }
     return { message: `${t.name} warned.` }
   },
   ban: async (ctx) => {
@@ -666,6 +717,45 @@ const ops: Record<string, Op> = {
     await viaPanel(ctx.origin, 'request.deny', { accountId: accountArg(ctx) }, null, null, {})
     return { message: 'Request denied.' }
   },
+  reports: async (ctx) => {
+    const status = ctx.args.status === 'open' || ctx.args.status === 'closed' ? ctx.args.status : 'all'
+    const d = await viaPanel(ctx.origin, 'reports', { status }, null, null, {})
+    const rows = (Array.isArray(d) ? d : Array.isArray(d.reports) ? d.reports : []) as Loose[]
+    for (const r of rows) {
+      if (!r || typeof r !== 'object') continue
+      remember(r.id, r.accountId, r.name)
+      if (typeof r.id === 'string') newClaim(r.id, r.claimedAt)
+    }
+    // LatchAdmin lists the ones to handle first, newest first, then the closed ones: what doesn't fit is the oldest
+    const reports = fitting(rows, REPORTS_MAX, REPORTS_BYTES)
+    return { data: { reports, more: rows.length - reports.length } }
+  },
+  'report.claim': async (ctx) => {
+    const reportId = reportArg(ctx)
+    aboutReport('reportClaimed', ctx.origin, reportId, await viaPanel(ctx.origin, 'report.claim', { reportId }, null, null, {}))
+    return { message: 'The report is yours.' }
+  },
+  'report.close': async (ctx) => {
+    const reportId = reportArg(ctx)
+    const outcome = clip(ctx.args.outcome, LIMITS.outcome)
+    aboutReport('reportClosed', ctx.origin, reportId, await viaPanel(ctx.origin, 'report.close', { reportId, outcome }, null, null, {}))
+    return { message: 'Report closed.' }
+  },
+  'report.reopen': async (ctx) => {
+    await viaPanel(ctx.origin, 'report.reopen', { reportId: reportArg(ctx) }, null, null, {})
+    return { message: 'Report opened again.' }
+  },
+  'note.add': async (ctx) => {
+    const text = clip(ctx.args.text, LIMITS.note)
+    if (!text) refuse('Write a note.')
+    return { message: 'Note added.', data: await viaPanel(ctx.origin, 'note.add', { accountId: accountArg(ctx), text }, null, null, {}) }
+  },
+  'note.remove': async (ctx) => {
+    const noteId = clip(ctx.args.noteId, 64)
+    if (!noteId) refuse('Pick a note.')
+    await viaPanel(ctx.origin, 'note.remove', { noteId }, null, null, {})
+    return { message: 'Note deleted.' }
+  },
   lists: async (ctx) => ({ data: await viaPanel(ctx.origin, 'lists', {}, null, null, {}) }),
   history: async (ctx) => ({ data: await viaPanel(ctx.origin, 'history', { accountId: accountArg(ctx) }, null, null, {}) }),
 }
@@ -673,7 +763,12 @@ const ops: Record<string, Op> = {
 export async function handle(p: GamePlayer, raw: unknown) {
   const msg = parse<ActRequest>(raw)
   if (!msg || typeof msg !== 'object' || typeof msg.op !== 'string' || typeof msg.req !== 'number') return
-  const reply = (r: Partial<ActResult>) => emit(p, NET.result, { req: msg.req, ok: false, ...r })
+  const reply = (r: Partial<ActResult>) => {
+    if (emit(p, NET.result, { req: msg.req, ok: false, ...r })) return
+    // the game didn't take the answer (too large, most likely): the menu hears that instead of waiting for nothing
+    log(`The answer to ${msg.op} couldn't be sent to ${o?.name ?? 'a player'}.`)
+    emit(p, NET.result, { req: msg.req, ok: false, error: TOO_BIG })
+  }
   const o = online.get(playerKey(p))
   if (!o || !o.accountId) return
   if (!allow(o.key)) return reply({ error: 'Slow down a little.' })

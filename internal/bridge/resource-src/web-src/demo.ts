@@ -1,7 +1,7 @@
-// Sample data for a plain browser: open web/index.html with ?demo=players, detail, me, server, whitelist, bans, log,
-// warn, notices or toasts. Nothing here reaches a game.
+// Sample data for a plain browser: open web/index.html with ?demo=players, detail, reports, close, alert, alerts, me,
+// server, whitelist, bans, log, warn, notices or toasts. Nothing here reaches a game.
 import { SEASONS, WEATHERS, type ActResult, type OnlinePlayer, type PageState } from '../src/shared/protocol'
-import { initial, panelState, pushCard, pushNotice, resolveResult, setDemoHandler, toast } from './bridge'
+import { initial, panelState, pushAlert, pushCard, pushNotice, resolveResult, setDemoHandler, toast } from './bridge'
 import { hoursText } from './format'
 
 const hex = (seed: number) => {
@@ -54,7 +54,31 @@ const lists = {
   ],
 }
 
+const reports: Array<Record<string, unknown>> = [
+  {
+    id: 'r5',
+    accountId: hex(4),
+    name: 'Duncan Reyes',
+    text: 'Someone keeps blocking the bridge to the village and knocks everyone off who walks past.',
+    nearby: [
+      { accountId: hex(5), name: 'Elsie Park', distance: 6 },
+      { accountId: hex(3), name: 'Clara Mendes', distance: 14 },
+      { accountId: hex(41), name: 'Rowan Thackeray', distance: 38 },
+    ],
+    at: iso(now - 2 * min),
+    status: 'open',
+  },
+  { id: 'r4', accountId: hex(5), name: 'Elsie Park', text: 'I fell through the floor near the clock tower and can not get out.', nearby: [], at: iso(now - 6 * min), status: 'claimed', claimedBy: 'ada', claimedAt: iso(now - 5 * min) },
+  { id: 'r3', accountId: hex(43), name: 'Tomas Lindqvist', text: 'Insults in the common room chat after I asked them to stop.', nearby: [{ accountId: hex(2), name: 'Bram Holloway', distance: 3 }], at: iso(now - 24 * min), status: 'claimed', claimedBy: 'deniz', claimedAt: iso(now - 20 * min) },
+  { id: 'r2', accountId: hex(2), name: 'Bram Holloway', text: 'Item duplication at the market stall', nearby: [], at: iso(now - 26 * 60 * min), status: 'closed', closedBy: 'deniz', closedAt: iso(now - 25 * 60 * min), outcome: 'Could not reproduce it, watching the stall.' },
+  { id: 'r1', accountId: hex(44), name: 'Wren Abbott', text: 'My friend can not join, it says the server is full.', nearby: [], at: iso(now - 50 * 60 * min), status: 'closed', closedBy: 'ada', closedAt: iso(now - 49 * 60 * min) },
+]
+
 const history = {
+  notes: [
+    { id: 'n2', accountId: hex(2), text: 'Asked to help with the summer event. Reliable, knows the map well.', by: 'deniz', at: iso(now - 4 * 1440 * min) },
+    { id: 'n1', accountId: hex(2), text: 'Talked about the voice chat rules, took it well.', by: 'ada', at: iso(now - 9 * 1440 * min) },
+  ],
   seen: { accountId: hex(2), name: 'Bram Holloway', names: ['Bram Holloway', 'Bram H'], discordName: 'bramh', firstAt: iso(now - 60 * 1440 * min), lastAt: iso(now), sessions: 48, playtimeSec: 61 * 3600 + 20 * 60 },
   warnings: [{ id: 'w1', reason: 'Stay in character in public areas', by: 'ada', at: iso(now - 9 * 1440 * min), seenAt: iso(now - 9 * 1440 * min) }],
   bans: [],
@@ -70,18 +94,28 @@ export function runDemo() {
   document.body.style.background = 'radial-gradient(circle at 30% 40%, #46513f 0%, #20281f 45%, #0c0f0d 100%)'
   const mode = (/[?&]demo=([\w-]+)/.exec(location.search) || [])[1] || 'players'
   const state: PageState = {
-    open: mode !== 'warn' && mode !== 'notices',
+    open: mode !== 'warn' && mode !== 'notices' && mode !== 'alert' && mode !== 'alerts',
     user: 'ada',
-    perms: ['players.view', 'players.whitelist', 'players.kick', 'players.ban', 'ingame.self', 'ingame.players', 'ingame.world', 'console.write'],
+    perms: ['players.view', 'players.whitelist', 'players.kick', 'players.ban', 'players.reports', 'ingame.self', 'ingame.players', 'ingame.world', 'console.write'],
     caps: { connecting: true, kick: true, teleport: true, godmode: true, noclip: true, freeze: true, invisible: true, heal: true, revive: true, weather: true, time: true, season: true, waypoint: true, menu: true },
     client: { view: true, noclip: true, waypoint: true },
     keys: { menu: 'F10', close: 'Esc' },
     players,
     self: { noclip: mode === 'me', godmode: mode === 'me', invisible: false, speed: 5 },
     world: { weather: 'Overcast_01', hour: 18, minute: 40, season: 2 },
+    reports: { on: true, command: 'report' },
+    presets: [
+      { id: 'p1', label: 'Out of character', reason: 'Staying out of character in public areas', action: 'warn', hours: 0 },
+      { id: 'p2', label: 'Insults', reason: 'Insulting other players', action: 'warn', hours: 0 },
+      { id: 'p3', label: 'Idle at the spawn', reason: 'Idle for a long time while others wait to join', action: 'kick', hours: 0 },
+      { id: 'p4', label: 'Cheating', reason: 'Cheating or using a modified client', action: 'ban', hours: 0 },
+      { id: 'p5', label: 'Griefing, 3 days', reason: 'Ruining events for other players on purpose', action: 'ban', hours: 72 },
+    ],
     me: hex(1),
   }
   if (['players', 'me', 'server', 'whitelist', 'bans', 'log'].includes(mode)) initial.tab = mode
+  if (mode === 'reports' || mode === 'close') initial.tab = 'reports'
+  if (mode === 'close') initial.closing = 'r4'
   if (mode === 'detail') {
     initial.tab = 'players'
     initial.detail = hex(2)
@@ -104,7 +138,25 @@ export function runDemo() {
       case 'lists':
         return { ok: true, data: lists }
       case 'history':
-        return { ok: true, data: history }
+        return { ok: true, data: { ...history, notes: [...history.notes] } }
+      case 'reports':
+        return { ok: true, data: { reports: reports.map((r) => ({ ...r })) } }
+      case 'report.claim':
+      case 'report.close':
+      case 'report.reopen': {
+        const r = reports.find((x) => x.id === args.reportId)
+        if (!r) return { ok: false, error: 'Not found: it may have been removed meanwhile.' }
+        if (op === 'report.claim') Object.assign(r, { status: 'claimed', claimedBy: st.user, claimedAt: iso(Date.now()) })
+        if (op === 'report.close') Object.assign(r, { status: 'closed', closedBy: st.user, closedAt: iso(Date.now()), outcome: String(args.outcome ?? '') })
+        if (op === 'report.reopen') Object.assign(r, { status: 'open', claimedBy: '', closedBy: '', outcome: '' })
+        return { ok: true, message: op === 'report.claim' ? 'The report is yours.' : op === 'report.close' ? 'Report closed.' : 'Report opened again.' }
+      }
+      case 'note.add':
+        history.notes.unshift({ id: `n${Date.now()}`, accountId: String(args.accountId), text: String(args.text), by: st.user, at: iso(Date.now()) })
+        return { ok: true, message: 'Note added.' }
+      case 'note.remove':
+        history.notes = history.notes.filter((n) => n.id !== args.noteId)
+        return { ok: true, message: 'Note deleted.' }
       case 'noclip':
       case 'godmode':
       case 'invisible': {
@@ -207,6 +259,14 @@ export function runDemo() {
     }
     show()
     setInterval(show, 9000)
+  }
+  if (mode === 'alert' || mode === 'reports')
+    pushAlert({ kind: 'report', id: 'r5', title: 'New report from Duncan Reyes', text: 'Someone keeps blocking the bridge to the village and knocks everyone off who walks past.' })
+  // a wave of reports with the menu closed: two short cards and a count, whatever the names and texts are
+  if (mode === 'alerts') {
+    pushAlert({ kind: 'report', id: 'r6', title: 'New report from Maximilian_Featherstonehaugh_the_Third_of_Ravenclaw_Tower_12', text: 'A'.repeat(300) })
+    pushAlert({ kind: 'report', id: 'r7', title: 'New report from Duncan Reyes', text: 'Someone keeps blocking the bridge to the village and knocks everyone off who walks past. It has been going on for ten minutes now.' })
+    for (const id of ['r8', 'r9', 'r10']) pushAlert({ kind: 'report', id, title: 'New report from Elsie Park', text: 'Still stuck under the clock tower.' })
   }
   if (mode === 'warn') pushCard({ warnId: 'w2', label: 'Warning', title: 'Warning from ada', reason: 'Please keep voice chat in character inside the castle. This is your first warning.', ack: 'I understand' })
 }

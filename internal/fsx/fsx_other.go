@@ -53,3 +53,6 @@ func folderOf(err error) string {
 }
 
 func clearReadOnly(string) {}
+
+// Private restricts a folder to the panel's user on Windows, where file modes don't do it.
+func Private(string) error { return nil }

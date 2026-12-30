@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -16,10 +15,11 @@ import (
 	"time"
 
 	"github.com/heylatch/latchadmin/internal/fsx"
+	"github.com/heylatch/latchadmin/internal/logfile"
 )
 
 // DefaultLogLimit is the size at which a server's player log moves to .1 and a new one starts.
-const DefaultLogLimit = 10 << 20
+const DefaultLogLimit = logfile.DefaultLimit
 
 // saveDelay is how long a change to the players seen waits before it's written, so a busy server doesn't rewrite its
 // book on every join and leave. Admin actions are written at once.
@@ -351,7 +351,6 @@ func (s *Store) Log(id string, e LogEntry) {
 	if err != nil {
 		return
 	}
-	raw = append(raw, '\n')
 	limit := s.LogLimit
 	if limit <= 0 {
 		limit = DefaultLogLimit
@@ -364,16 +363,7 @@ func (s *Store) Log(id string, e LogEntry) {
 	if err := os.MkdirAll(filepath.Dir(bk.logPath), 0o700); err != nil {
 		return
 	}
-	if fi, err := os.Stat(bk.logPath); err == nil && fi.Size()+int64(len(raw)) > limit {
-		_ = os.Remove(bk.logPath + ".1")
-		_ = fsx.Rename(bk.logPath, bk.logPath+".1")
-	}
-	f, err := os.OpenFile(bk.logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		return
-	}
-	_, err = f.Write(raw)
-	_ = f.Close()
+	err = logfile.Append(bk.logPath, raw, limit, 1)
 	if err == nil && bk.ringLoaded {
 		bk.ring = append(bk.ring, e)
 		if len(bk.ring) > logRing {
@@ -434,79 +424,27 @@ func (s *Store) LogTail(id string, q LogQuery) []LogEntry {
 		return out
 	}
 	out = out[:0]
-	for _, p := range []string{bk.logPath, bk.logPath + ".1"} {
-		stopped := scanBack(p, func(line []byte) bool {
-			var e LogEntry
-			if json.Unmarshal(line, &e) != nil || !q.match(e) {
-				return true
-			}
-			out = append(out, e)
-			return len(out) < q.Limit
-		})
-		if stopped {
-			break
+	logfile.Back(bk.logPath, func(line []byte) bool {
+		var e LogEntry
+		if json.Unmarshal(line, &e) != nil || !q.match(e) {
+			return true
 		}
-	}
+		out = append(out, e)
+		return len(out) < q.Limit
+	})
 	return out
 }
 
 // loadRing fills the ring from the end of the log files. Called once per book, with logMu held.
 func (bk *book) loadRing() {
 	var got []LogEntry // newest first
-	full := false
-	for _, p := range []string{bk.logPath, bk.logPath + ".1"} {
-		full = scanBack(p, func(line []byte) bool {
-			var e LogEntry
-			if json.Unmarshal(line, &e) == nil {
-				got = append(got, e)
-			}
-			return len(got) < logRing
-		})
-		if full {
-			break
+	full := logfile.Back(bk.logPath, func(line []byte) bool {
+		var e LogEntry
+		if json.Unmarshal(line, &e) == nil {
+			got = append(got, e)
 		}
-	}
+		return len(got) < logRing
+	})
 	slices.Reverse(got)
 	bk.ring, bk.ringLoaded, bk.ringAll = got, true, !full
-}
-
-// scanBack hands the lines of a file to fn from the last to the first, reading it from the end in chunks. It stops
-// when fn returns false and reports whether it did. Only the part of the file there when it starts is read.
-func scanBack(path string, fn func(line []byte) bool) bool {
-	f, err := os.Open(path)
-	if err != nil {
-		return false
-	}
-	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil {
-		return false
-	}
-	const chunk = 64 << 10
-	buf := make([]byte, chunk)
-	var carry []byte // the start of a line cut by the chunk before
-	for end := fi.Size(); end > 0; {
-		n := min(int64(chunk), end)
-		start := end - n
-		if _, err := f.ReadAt(buf[:n], start); err != nil && !errors.Is(err, io.EOF) {
-			return false
-		}
-		data := append(append([]byte(nil), buf[:n]...), carry...)
-		lines := bytes.Split(data, []byte("\n"))
-		first := 0
-		carry = nil
-		if start > 0 {
-			carry, first = lines[0], 1
-		}
-		for i := len(lines) - 1; i >= first; i-- {
-			if len(bytes.TrimSpace(lines[i])) == 0 {
-				continue
-			}
-			if !fn(lines[i]) {
-				return true
-			}
-		}
-		end = start
-	}
-	return false
 }

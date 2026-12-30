@@ -33,8 +33,15 @@ export function formatRelative(v) {
   return rtf.format(Math.round(diff / 86400), "day")
 }
 
-// unit formats a number with a short, localized unit ("3 h", "3 Std.", "3 ч").
-const unit = (n, u) => new Intl.NumberFormat(locale(), { style: "unit", unit: u, unitDisplay: "narrow" }).format(n)
+// The narrowest unit names are one letter in Turkish, and the letters mislead: minutes are "d" (read as days) and
+// hours "s" (read as seconds). Those languages get the short names instead ("9 dk.", "2 sa. 0 dk.").
+const NARROW_MISLEADS = ["tr"]
+
+// unit formats a number with a short, localized unit ("3h", "3 Std.", "3 ч").
+function unit(n, u) {
+  const unitDisplay = NARROW_MISLEADS.includes(locale().slice(0, 2)) ? "short" : "narrow"
+  return new Intl.NumberFormat(locale(), { style: "unit", unit: u, unitDisplay }).format(n)
+}
 
 // formatDuration is the time since `from`, in its two largest units ("2d 4h", "3h 12m", "5m").
 export function formatDuration(from) {
@@ -61,6 +68,12 @@ export function formatSeconds(sec) {
   if (d) return `${unit(d, "day")} ${unit(h, "hour")}`
   if (h) return `${unit(h, "hour")} ${unit(m, "minute")}`
   return unit(m, "minute")
+}
+
+// formatHours is a length given in hours, written out: whole days as days ("7 days", "36 hours").
+export function formatHours(hours) {
+  const [n, u] = hours % 24 === 0 ? [hours / 24, "day"] : [hours, "hour"]
+  return new Intl.NumberFormat(locale(), { style: "unit", unit: u, unitDisplay: "long" }).format(n)
 }
 
 export const isZeroTime = (v) => !v || String(v).startsWith("0001")

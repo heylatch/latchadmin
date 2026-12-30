@@ -163,20 +163,20 @@ func userView(u store.User) map[string]any {
 var usernameRe = regexp.MustCompile(`^[A-Za-z0-9_.-]{3,32}$`)
 
 func (s *Server) setup(w http.ResponseWriter, r *http.Request, _ ctxUser) error {
-	var in struct{ PIN, Username, Password string }
-	if err := decode(r, &in); err != nil {
-		return err
-	}
 	if !s.App.NeedsSetup() {
 		return fail(409, "done", "Setup is already finished. Sign in.")
 	}
 	ip := clientIP(r)
 	// The lock never applies on the machine itself, so a stranger can't keep the owner out of setup.
-	if s.setupFails.Load() >= maxSetupFails && !isLocal(ip) {
+	if s.setupFails.Load() >= maxSetupFails && !isLocal(r) {
 		return fail(423, "setupLocked", "Setup is locked after too many wrong PINs. Open the panel on this machine (localhost), or restart LatchAdmin.")
 	}
 	if ok, _ := s.setups.Take(limitKey(ip)); !ok {
 		return fail(429, "rateLimited", "Too many tries. Wait a few minutes.")
+	}
+	var in struct{ PIN, Username, Password string }
+	if err := decode(r, &in); err != nil {
+		return err
 	}
 	ok, rotated := s.App.PIN.Check(in.PIN)
 	if !ok {
@@ -217,19 +217,23 @@ func (s *Server) setup(w http.ResponseWriter, r *http.Request, _ ctxUser) error 
 }
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request, _ ctxUser) error {
+	ip := clientIP(r)
+	// Every attempt is counted before the request is read or the password hashed; a successful one is refunded below.
+	ipKey := limitKey(ip)
+	if ok, wait := s.logins.Take(ipKey); !ok {
+		return fail(429, "rateLimited", fmt.Sprintf("Too many failed sign-ins. Try again in %d minutes.", int(wait.Minutes())+1))
+	}
 	var in struct{ Username, Password, Code string }
 	if err := decode(r, &in); err != nil {
 		return err
 	}
-	ip := clientIP(r)
-	// Every attempt is counted before the password is hashed; a successful one is refunded below.
-	ipKey, nameKey := limitKey(ip), strings.ToLower(strings.TrimSpace(in.Username))
-	if ok, wait := s.logins.Take(ipKey); !ok {
-		return fail(429, "rateLimited", fmt.Sprintf("Too many failed sign-ins. Try again in %d minutes.", int(wait.Minutes())+1))
+	if !usernameRe.MatchString(in.Username) {
+		return fail(401, "badLogin", "Wrong username or password.") // nobody can have this name: nothing to count or log
 	}
+	nameKey := strings.ToLower(in.Username)
 	// Per account, but not on the machine itself: a stranger hammering a username can't lock its owner out of
 	// http://localhost:40120 (or an SSH tunnel).
-	if !isLocal(ip) {
+	if !isLocal(r) {
 		if ok, wait := s.names.Take(nameKey); !ok {
 			return fail(429, "rateLimited", fmt.Sprintf("Too many failed sign-ins for this account. Try again in %d minutes, or sign in on the machine itself.", int(wait.Minutes())+1))
 		}
@@ -281,7 +285,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request, _ ctxUser) error 
 		}
 	}
 	s.logins.Refund(ipKey)
-	if !isLocal(ip) {
+	if !isLocal(r) {
 		s.names.Refund(nameKey)
 	}
 	s.App.Store.Audit(u.Username, "login", "", map[string]string{"ip": ip})
@@ -309,14 +313,26 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request, u ctxUser) error
 	return nil
 }
 
+// takeCheck counts a try at a signed-in user's own password or code. The caller refunds it when it was right.
+func (s *Server) takeCheck(u ctxUser) error {
+	if ok, wait := s.checks.Take(u.ID); !ok {
+		return fail(429, "rateLimited", fmt.Sprintf("Too many wrong passwords. Try again in %d minutes.", int(wait.Minutes())+1))
+	}
+	return nil
+}
+
 func (s *Server) changePassword(w http.ResponseWriter, r *http.Request, u ctxUser) error {
 	var in struct{ Current, Next string }
 	if err := decode(r, &in); err != nil {
 		return err
 	}
+	if err := s.takeCheck(u); err != nil {
+		return err
+	}
 	if !auth.CheckPassword(u.PasswordHash, in.Current) {
 		return fail(400, "badPassword", "Your current password is wrong.")
 	}
+	s.checks.Refund(u.ID)
 	if err := auth.ValidPassword(in.Next); err != nil {
 		return fail(400, "badPassword", "New password: "+err.Error()+".")
 	}
@@ -339,14 +355,19 @@ func (s *Server) reauth(u ctxUser, password, code string) error {
 	if password == "" {
 		return fail(400, "passwordRequired", "Enter your password.")
 	}
+	if err := s.takeCheck(u); err != nil {
+		return err
+	}
 	if !auth.CheckPassword(u.PasswordHash, password) {
 		s.App.Store.Audit(u.Username, "reauth.failed", "", nil)
 		return fail(400, "badPassword", "Your password is wrong.")
 	}
 	if u.TOTPSecret == "" {
+		s.checks.Refund(u.ID)
 		return nil
 	}
 	if strings.TrimSpace(code) == "" {
+		s.checks.Refund(u.ID) // nothing was guessed
 		return fail(400, "codeRequired", "Enter the code from your authenticator app.")
 	}
 	sec, err := secret.Open(u.TOTPSecret)
@@ -357,6 +378,7 @@ func (s *Server) reauth(u ctxUser, password, code string) error {
 	if !ok {
 		return fail(400, "badCode", "That code is wrong, expired or already used.")
 	}
+	s.checks.Refund(u.ID)
 	return s.App.Store.Update(func(st *store.State) error {
 		for i := range st.Users {
 			if st.Users[i].ID == u.ID {
@@ -431,9 +453,13 @@ func (s *Server) totpDisable(w http.ResponseWriter, r *http.Request, u ctxUser) 
 	if err := decode(r, &in); err != nil {
 		return err
 	}
+	if err := s.takeCheck(u); err != nil {
+		return err
+	}
 	if !auth.CheckPassword(u.PasswordHash, in.Password) {
 		return fail(400, "badPassword", "Wrong password.")
 	}
+	s.checks.Refund(u.ID)
 	if err := s.setUser(u.ID, func(x *store.User) { x.TOTPSecret = "" }); err != nil {
 		return err
 	}
@@ -705,6 +731,7 @@ func (s *Server) panel(w http.ResponseWriter, r *http.Request, u ctxUser) error 
 	if !allServers(u) {
 		pu.Wait = nil // it counts busy servers and players on every server, also ones this user can't see
 	}
+	settings.Presets = nil // GET /api/presets has them, for the users who need them
 	writeJSON(w, 200, map[string]any{
 		"version": buildinfo.Version, "settings": settings, "instanceId": instance, "update": pu,
 		"versions": map[string]any{"source": source, "checkedAt": checked, "error": verr},
@@ -892,6 +919,15 @@ type serverView struct {
 	Waiting *app.EmptyWait `json:"waiting,omitempty"`
 	// InGame is what the latchadmin resource's in-game side looks like right now.
 	InGame inGameView `json:"ingame"`
+	// Notice is set only in the answer to a settings change that was saved with something to know about it.
+	Notice *settingsNotice `json:"notice,omitempty"`
+}
+
+// settingsNotice tells whoever saved a server's settings what the panel couldn't check. Code "reservedUnchecked": the
+// queue's reserved slots were saved while the server's slots are unknown, and are cut to fit once they are.
+type settingsNotice struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
 }
 
 // inGameView sums up a server's in-game features for the server page. Caps is null until the running resource has
@@ -904,6 +940,8 @@ type inGameView struct {
 	JoinMode    players.JoinMode `json:"joinMode"`
 	ActiveBans  int              `json:"activeBans"`
 	OnlineCount int              `json:"onlineCount"`
+	// Reports says whether players can report, and how many reports wait (0 for users who may not see them).
+	Reports app.ReportsInfo `json:"reports"`
 	// Error is set when the server's player list can't be read (players/<id>.json damaged).
 	Error string `json:"error,omitempty"`
 }
@@ -977,10 +1015,13 @@ func (s *Server) view(sv store.Server, set []string) serverView {
 	}
 	v.Waiting = s.App.Waiting(sv.ID)
 	info := s.App.GameInfoOf(sv.ID)
-	v.InGame = inGameView{MenuKey: sv.Menu(), Caps: info.Caps, Game: info.Game, Version: info.Version, OnlineCount: s.App.OnlineCount(sv.ID)}
+	v.InGame = inGameView{MenuKey: sv.Menu(), Caps: info.Caps, Game: info.Game, Version: info.Version, OnlineCount: s.App.OnlineCount(sv.ID), Reports: app.ReportsInfo{On: sv.Reports}}
 	if err := s.App.Players.Read(sv.ID, func(b *players.Book) {
 		v.InGame.JoinMode = b.Whitelist.Mode()
 		v.InGame.ActiveBans = len(b.ActiveBans(time.Now()))
+		if app.CanReports(set) {
+			v.InGame.Reports.Open = b.OpenReports()
+		}
 	}); err != nil {
 		v.InGame.Error = sentence(err.Error())
 	}
@@ -995,6 +1036,8 @@ func (s *Server) view(sv store.Server, set []string) serverView {
 		}
 	}
 	v.MenuKey = sv.Menu()
+	v.ReportCommand = sv.ReportCmd()
+	v.Queue.Max = sv.Queue.MaxWaiting()
 	v.Commands = s.App.Proc(sv.ID).Commands()
 	v.TokenSet = app.TokenSet(sv.Dir)
 	if j := s.App.Jobs.Active(sv.ID); j != nil {
@@ -1114,6 +1157,15 @@ func (s *Server) patchServer(w http.ResponseWriter, r *http.Request, u ctxUser) 
 		Warnings    *[]int
 		NoticeLang  *string
 		MenuKey     *string // F1 to F12
+		// Player reports from the game, and the chat command for them (without the slash).
+		Reports       *bool
+		ReportCommand *string
+		// Queue and AutoBan: what's left out stays as it is.
+		Queue *struct {
+			On            *bool
+			Reserved, Max *int
+		}
+		AutoBan *struct{ Warnings, Days, Hours *int }
 	}
 	if err := decode(r, &in); err != nil {
 		return err
@@ -1154,9 +1206,22 @@ func (s *Server) patchServer(w http.ResponseWriter, r *http.Request, u ctxUser) 
 	if in.GameUpdate != nil && *in.GameUpdate != "manual" && *in.GameUpdate != "restart" && *in.GameUpdate != "empty" {
 		return badRequest(errors.New("unknown game update policy"))
 	}
+	if in.NoticesOff != nil && *in.NoticesOff && !sv.NoticesOff {
+		if err := s.mayOpenDoor(u, sv); err != nil {
+			return err
+		}
+	}
 	// Fewer kept versions deletes backups, so it needs the game updates permission too, not only server settings.
 	if in.Keep != nil && !perms.Has(u.Permissions, "updates.game") {
 		return fail(403, "forbidden", "Changing how many versions are kept needs the Game updates permission.")
+	}
+	// The rule bans players on its own, so setting it takes the right to ban.
+	if in.AutoBan != nil && !perms.Has(u.Permissions, "players.ban") {
+		return fail(403, "forbidden", "Changing automatic bans needs the Ban players permission.")
+	}
+	// The queue decides who gets in first, like the join mode and the priority list.
+	if in.Queue != nil && !perms.Has(u.Permissions, "players.whitelist") {
+		return fail(403, "forbidden", "Changing the connection queue needs the Manage who can join permission.")
 	}
 	if in.Keep != nil && (*in.Keep < release.MinKeep || *in.Keep > release.MaxKeep) {
 		return fail(400, "badKeep", fmt.Sprintf("Keep %d to %d versions.", release.MinKeep, release.MaxKeep))
@@ -1184,6 +1249,40 @@ func (s *Server) patchServer(w http.ResponseWriter, r *http.Request, u ctxUser) 
 	}
 	if in.MenuKey != nil && !store.ValidMenuKey(*in.MenuKey) {
 		return fail(400, "badMenuKey", "The admin menu key must be one of F1 to F12.")
+	}
+	if in.ReportCommand != nil && !store.ValidReportCommand(*in.ReportCommand) {
+		return fail(400, "badReportCommand", "The report command must be 2 to 20 characters: a-z, 0-9, _ or -, without the slash, and not latchadmin.")
+	}
+	queue, autoBan := sv.Queue, sv.AutoBan
+	var notice *settingsNotice
+	if q := in.Queue; q != nil {
+		queue = store.Queue{On: orElse(q.On, queue.On), Reserved: orElse(q.Reserved, queue.Reserved), Max: orElse(q.Max, queue.Max)}
+		if queue.Reserved < 0 || queue.Reserved > store.MaxQueueReserved {
+			return fail(400, "badReserved", fmt.Sprintf("Reserved slots must be between 0 and %d.", store.MaxQueueReserved))
+		}
+		if queue.Max < 0 || queue.Max > store.MaxQueueMax {
+			return fail(400, "badQueueMax", fmt.Sprintf("Players in the queue must be between 0 (the default, %d) and %d.", store.DefaultQueueMax, store.MaxQueueMax))
+		}
+		// Turning the queue off always works, also when the slots went down meanwhile.
+		if slots, checked := s.App.Slots(sv), queue.On || queue.Reserved != sv.Queue.Reserved; checked && slots > 0 && queue.Reserved >= slots {
+			return fail(400, "badReserved", fmt.Sprintf("Reserved slots must be below the server's %d slots.", slots))
+		} else if checked && slots == 0 && queue.Reserved > 0 {
+			// Nothing to check against yet (server.json has no maxplayers and the server hasn't said): the sync cuts
+			// the number once the slots are known, and whoever saved it hears that now.
+			notice = &settingsNotice{Code: "reservedUnchecked", Message: fmt.Sprintf("The server's slots aren't known yet, so the %d reserved slots couldn't be checked against them. If the server has that many slots or fewer, the reserved ones are cut to fit: one slot always stays open to everyone.", queue.Reserved)}
+		}
+	}
+	if b := in.AutoBan; b != nil {
+		autoBan = store.AutoBan{Warnings: orElse(b.Warnings, autoBan.Warnings), Days: orElse(b.Days, autoBan.Days), Hours: orElse(b.Hours, autoBan.Hours)}
+		if autoBan.Warnings != 0 && (autoBan.Warnings < store.MinAutoBanWarnings || autoBan.Warnings > store.MaxAutoBanWarnings) {
+			return fail(400, "badAutoBan", fmt.Sprintf("Automatic bans need %d to %d warnings, or 0 to turn them off.", store.MinAutoBanWarnings, store.MaxAutoBanWarnings))
+		}
+		if autoBan.Days < 0 || autoBan.Days > store.MaxAutoBanDays {
+			return fail(400, "badAutoBan", fmt.Sprintf("Warnings count for 1 to %d days, or 0 for ever.", store.MaxAutoBanDays))
+		}
+		if autoBan.Hours < 0 || autoBan.Hours > players.MaxHours {
+			return fail(400, "badAutoBan", fmt.Sprintf("A ban lasts 1 to %d hours, or 0 for a permanent ban.", players.MaxHours))
+		}
 	}
 	// The server reads its port from server.json: change it there first, so the panel and the server agree (as
 	// saving server.json updates the panel's copy).
@@ -1246,6 +1345,18 @@ func (s *Server) patchServer(w http.ResponseWriter, r *http.Request, u ctxUser) 
 		if in.MenuKey != nil {
 			x.MenuKey = *in.MenuKey
 		}
+		if in.Reports != nil {
+			x.Reports = *in.Reports
+		}
+		if in.ReportCommand != nil {
+			x.ReportCommand = *in.ReportCommand
+		}
+		if in.Queue != nil {
+			x.Queue = queue
+		}
+		if in.AutoBan != nil {
+			x.AutoBan = autoBan
+		}
 		return nil
 	}); err != nil {
 		return err
@@ -1258,8 +1369,85 @@ func (s *Server) patchServer(w http.ResponseWriter, r *http.Request, u ctxUser) 
 	if in.Keep != nil {
 		s.App.SetKeepVersions(sv.ID, *in.Keep)
 	}
-	s.App.Store.Audit(u.Username, "server.settings", sv.Name, nil)
-	return s.getServer(w, r, u)
+	// What decides who is let in, banned or heard is written out, so the activity log shows what it was set to.
+	var detail map[string]string
+	note := func(k, v string) {
+		if detail == nil {
+			detail = map[string]string{}
+		}
+		detail[k] = v
+	}
+	if in.Reports != nil {
+		note("reports", onOff(*in.Reports))
+	}
+	if in.ReportCommand != nil {
+		note("reportCommand", *in.ReportCommand)
+	}
+	if in.Queue != nil {
+		note("queue", fmt.Sprintf("%s, %d reserved, %d in line", onOff(queue.On), queue.Reserved, queue.MaxWaiting()))
+	}
+	if in.AutoBan != nil {
+		note("autoBan", autoBanDetail(autoBan))
+	}
+	s.App.Store.Audit(u.Username, "server.settings", sv.Name, detail)
+	if sv, err = s.server(r); err != nil {
+		return err
+	}
+	v := s.view(sv, u.Permissions)
+	v.Notice = notice
+	writeJSON(w, 200, v)
+	return nil
+}
+
+func onOff(on bool) string {
+	if on {
+		return "on"
+	}
+	return "off"
+}
+
+// autoBanDetail writes an automatic ban rule for the activity log: "3 warnings in 30 days, banned for 24 hours".
+func autoBanDetail(b store.AutoBan) string {
+	if b.Warnings == 0 {
+		return "off"
+	}
+	within, length := "", "for good"
+	if b.Days > 0 {
+		within = fmt.Sprintf(" in %d days", b.Days)
+	}
+	if b.Hours > 0 {
+		length = fmt.Sprintf("for %d hours", b.Hours)
+	}
+	return fmt.Sprintf("%d warnings%s, banned %s", b.Warnings, within, length)
+}
+
+// orElse is the value sent, or what's there when none was.
+func orElse[T any](sent *T, current T) T {
+	if sent == nil {
+		return current
+	}
+	return *sent
+}
+
+// mayOpenDoor refuses to turn the latchadmin resource off for someone who couldn't lift the bans, let everyone join
+// or change the queue themselves: nothing else checks or runs any of them. When the player list can't be read, both
+// permissions are needed.
+func (s *Server) mayOpenDoor(u ctxUser, sv store.Server) error {
+	bans, joins := true, true
+	_ = s.App.Players.Read(sv.ID, func(b *players.Book) {
+		bans = len(b.ActiveBans(time.Now())) > 0
+		joins = b.Whitelist.Mode() != players.JoinEveryone
+	})
+	if bans && !perms.Has(u.Permissions, "players.ban") {
+		return fail(403, "forbidden", "This server has active bans, and only the latchadmin resource checks them. Turning it off also needs the Ban players permission.")
+	}
+	if joins && !perms.Has(u.Permissions, "players.whitelist") {
+		return fail(403, "forbidden", "Not everyone may join this server, and only the latchadmin resource checks that. Turning it off also needs the Manage who can join permission.")
+	}
+	if sv.Queue.On && !perms.Has(u.Permissions, "players.whitelist") {
+		return fail(403, "forbidden", "This server's connection queue is on, and only the latchadmin resource runs it. Turning it off also needs the Manage who can join permission.")
+	}
+	return nil
 }
 
 // cleanRestarts checks daily restart times: at most 12, "HH:MM", weekdays 0 (Sunday) to 6. A time given twice is
@@ -1492,10 +1680,14 @@ func (s *Server) command(w http.ResponseWriter, r *http.Request, u ctxUser) erro
 	if err != nil {
 		return err
 	}
-	if err := s.App.Proc(sv.ID).Send(in.Command); err != nil {
+	command, err := supervisor.CleanCommand(in.Command)
+	if err != nil {
 		return badRequest(err)
 	}
-	s.App.Store.Audit(u.Username, "console.command", sv.Name, map[string]string{"command": in.Command})
+	if err := s.App.Proc(sv.ID).Send(command); err != nil {
+		return badRequest(err)
+	}
+	s.App.Store.Audit(u.Username, "console.command", sv.Name, map[string]string{"command": command})
 	writeJSON(w, 200, map[string]bool{"ok": true})
 	return nil
 }
@@ -1610,6 +1802,9 @@ func (s *Server) listResources(w http.ResponseWriter, r *http.Request, _ ctxUser
 	if list == nil {
 		list = []resources.Resource{}
 	}
+	for i, x := range list {
+		list[i].Managed = app.ManagedResource(sv.Dir, x.Folder) || app.ManagedResource(sv.Dir, x.Name)
+	}
 	writeJSON(w, 200, list)
 	return nil
 }
@@ -1622,6 +1817,7 @@ func (s *Server) uploadResource(w http.ResponseWriter, r *http.Request, u ctxUse
 	if err := s.App.Idle(sv.ID); err != nil {
 		return badRequest(err)
 	}
+	timeBody(w, r, 0) // up to 512 MB over any line
 	r.Body = http.MaxBytesReader(w, r.Body, 512<<20)
 	file, hdr, err := r.FormFile("file")
 	if err != nil {
@@ -1658,9 +1854,15 @@ func (s *Server) resourceAction(w http.ResponseWriter, r *http.Request, u ctxUse
 	if err := s.App.Idle(sv.ID); err != nil {
 		return badRequest(err)
 	}
+	name, ok := resourceName(sv.Dir, folder)
+	if !ok {
+		return errNotFound
+	}
+	if (action == "stop" || action == "disable") && (app.ManagedResource(sv.Dir, folder) || app.ManagedResource(sv.Dir, name)) {
+		return badRequest(app.ErrManagedResource)
+	}
 	p := s.App.Proc(sv.ID)
 	running := p.Status().State == supervisor.Running
-	name := resourceName(sv.Dir, folder)
 	switch action {
 	case "enable":
 		if err := resources.SetEnabled(sv.Dir, folder, true); err != nil {
@@ -1689,16 +1891,16 @@ func (s *Server) resourceAction(w http.ResponseWriter, r *http.Request, u ctxUse
 	return nil
 }
 
-// resourceName is the name the server knows a resource by: its package.json name, else its folder.
-func resourceName(dir, folder string) string {
-	if list, err := resources.List(dir); err == nil {
-		for _, res := range list {
-			if res.Folder == folder && res.Name != "" {
-				return res.Name
-			}
+// resourceName is the name the server knows a resource by: its package.json name, else its folder. ok is false when the
+// server has no such resource.
+func resourceName(dir, folder string) (name string, ok bool) {
+	list, _ := resources.List(dir)
+	for _, res := range list {
+		if res.Folder == folder {
+			return cmp.Or(res.Name, folder), true
 		}
 	}
-	return folder
+	return "", false
 }
 
 func (s *Server) removeResource(w http.ResponseWriter, r *http.Request, u ctxUser) error {
@@ -1712,6 +1914,9 @@ func (s *Server) removeResource(w http.ResponseWriter, r *http.Request, u ctxUse
 	}
 	if err := s.App.Idle(sv.ID); err != nil {
 		return badRequest(err)
+	}
+	if _, ok := resourceName(sv.Dir, folder); !ok {
+		return errNotFound
 	}
 	dst, err := s.App.RemoveResource(sv.ID, sv.Dir, folder)
 	if err != nil {
@@ -1883,12 +2088,15 @@ func (s *Server) listData(w http.ResponseWriter, r *http.Request, _ ctxUser) err
 	return nil
 }
 
-func (s *Server) getData(w http.ResponseWriter, r *http.Request, _ ctxUser) error {
+func (s *Server) getData(w http.ResponseWriter, r *http.Request, u ctxUser) error {
 	sv, err := s.server(r)
 	if err != nil {
 		return err
 	}
-	raw, err := app.ReadDataFile(sv.Dir, r.PathValue("file"))
+	raw, err := app.ReadDataFile(sv.Dir, r.PathValue("file"), !perms.Has(u.Permissions, "config.edit"))
+	if errors.Is(err, app.ErrHiddenFile) {
+		return badRequest(err)
+	}
 	if err != nil {
 		return errNotFound
 	}
@@ -2047,7 +2255,10 @@ func (s *Server) scriptInstall(w http.ResponseWriter, r *http.Request, u ctxUser
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
 	defer cancel()
-	res, err := s.App.InstallScript(ctx, r.PathValue("id"), r.PathValue("script"), u.Username, in.Restart)
+	res, err := s.App.InstallScript(ctx, r.PathValue("id"), r.PathValue("script"), u.Username, in.Restart, perms.Has(u.Permissions, "resources.manage"))
+	if errors.Is(err, app.ErrNotOnServer) {
+		return fail(403, "forbidden", "This script isn't on the server yet. Installing a new one also needs the Manage resources permission.")
+	}
 	if err != nil {
 		return badRequest(err)
 	}
@@ -2178,6 +2389,7 @@ func (s *Server) announce(w http.ResponseWriter, r *http.Request, u ctxUser) err
 	if in.ShowName {
 		author = u.Username
 	}
+	in.Title, in.Text = app.CleanNotice(in.Title, in.Text) // the logs show what the players see
 	connected, err := s.App.Announce(sv.ID, in.Title, in.Text, author)
 	if err != nil {
 		return badRequest(err)
@@ -2299,11 +2511,12 @@ func (s *Server) listWebhooks(w http.ResponseWriter, r *http.Request, u ctxUser)
 	s.App.Store.Read(func(st *store.State) {
 		for _, h := range st.Webhooks {
 			if inScope(u, h.Servers, true) {
-				out = append(out, webhookView(h))
+				// The newest outcome is kept in memory for up to a minute before it's written.
+				out = append(out, webhookView(s.App.WebhookNow(h)))
 			}
 		}
 	})
-	writeJSON(w, 200, map[string]any{"webhooks": out, "groups": notify.Groups})
+	writeJSON(w, 200, map[string]any{"webhooks": out, "groups": notify.Groups, "eventPerms": notify.EventPerms})
 	return nil
 }
 
@@ -2337,10 +2550,21 @@ func (s *Server) saveWebhook(w http.ResponseWriter, r *http.Request, u ctxUser) 
 	if len(events) == 0 {
 		return fail(400, "noEvents", "Choose at least one event.")
 	}
+	// A new webhook; one that exists is checked below, against what it sends already.
+	if id == "" {
+		if err := eventsAllowed(u, events, nil); err != nil {
+			return err
+		}
+	}
 	// Same rule as granting server access: "all servers" needs all-server access, and only servers you can see.
 	servers, err := s.grantableServers(u, len(in.Servers) == 0, in.Servers)
 	if err != nil {
 		return err
+	}
+	// Servers that don't exist are dropped from the list, and an empty list means every server: a list of only such
+	// servers would turn into one for all of them.
+	if len(in.Servers) > 0 && len(servers) == 0 {
+		return fail(400, "noServers", "None of the chosen servers exists anymore. Choose at least one, or all servers.")
 	}
 	var sealed string
 	if in.URL != "" || id == "" {
@@ -2365,6 +2589,18 @@ func (s *Server) saveWebhook(w http.ResponseWriter, r *http.Request, u ctxUser) 
 		for i := range st.Webhooks {
 			if st.Webhooks[i].ID == id && inScope(u, st.Webhooks[i].Servers, true) {
 				h := &st.Webhooks[i]
+				// Moderation messages the user may not see stay only while they keep going where they went: the
+				// same channel, about the same servers. So such a webhook can still be renamed or turned off, but
+				// not pointed somewhere else or widened. Turning it on is sending them again, and always takes the
+				// permissions: a webhook whose servers were all removed is left off with an empty list, which
+				// stands for every server.
+				var kept []string
+				if (in.URL == "" || strings.TrimSpace(in.URL) == secret.MustOpen(h.URL)) && sameSet(h.Servers, servers) && (h.Enabled || !in.Enabled) {
+					kept = h.Events
+				}
+				if err := eventsAllowed(u, events, kept); err != nil {
+					return err
+				}
 				h.Name, h.Lang, h.Events, h.Servers, h.Enabled = in.Name, in.Lang, events, servers, in.Enabled
 				if sealed != "" {
 					h.URL, h.LastError = sealed, ""
@@ -2378,9 +2614,54 @@ func (s *Server) saveWebhook(w http.ResponseWriter, r *http.Request, u ctxUser) 
 	if err != nil {
 		return err
 	}
+	if sealed != "" {
+		s.App.WebhookRepointed(saved.ID)
+	}
 	s.App.Store.Audit(u.Username, "webhook.save", saved.Name, map[string]string{"events": strings.Join(events, ",")})
-	writeJSON(w, 200, webhookView(saved))
+	writeJSON(w, 200, webhookView(s.App.WebhookNow(saved)))
 	return nil
+}
+
+// permLabels are the names of the permissions the moderation events need, as the Users page shows them.
+var permLabels = map[string]string{"players.view": "See players", "players.reports": "Handle reports"}
+
+// eventsAllowed refuses moderation events whose messages the user may not see in the panel, except the ones in kept
+// (what the webhook sends already, to the same place). The error names the permissions that are missing.
+func eventsAllowed(u ctxUser, events, kept []string) error {
+	var missing []string
+	for _, e := range events {
+		p := notify.EventPerms[e]
+		if p == "" || perms.Has(u.Permissions, p) || slices.Contains(kept, e) {
+			continue
+		}
+		label := permLabels[p]
+		if label == "" {
+			label = p
+		}
+		if !slices.Contains(missing, label) {
+			missing = append(missing, label)
+		}
+	}
+	switch len(missing) {
+	case 0:
+		return nil
+	case 1:
+		return fail(403, "eventForbidden", "This webhook's moderation messages need the "+missing[0]+" permission: a webhook can only send what you may see in the panel yourself.")
+	}
+	return fail(403, "eventForbidden", "This webhook's moderation messages need the "+strings.Join(missing[:len(missing)-1], ", ")+" and "+missing[len(missing)-1]+" permissions: a webhook can only send what you may see in the panel yourself.")
+}
+
+// sameSet reports whether two lists hold the same values, in any order.
+func sameSet(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for _, x := range a {
+		if !slices.Contains(b, x) {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Server) deleteWebhook(w http.ResponseWriter, r *http.Request, u ctxUser) error {

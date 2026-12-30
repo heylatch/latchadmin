@@ -1,6 +1,6 @@
 // What this game offers. MafiaHub games share the resource format but not the API: Arcane MP is fully typed and
 // tested by hand; Kingdoms Connected and Mafia 2 Online are only feature-detected. Nothing here may throw.
-import { ACCOUNT_RE, type Caps } from '../shared/protocol'
+import { ACCOUNT_RE, NET, type Caps } from '../shared/protocol'
 
 // Loose view of a game object: every member is checked before use.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -126,6 +126,15 @@ export function emit(p: GamePlayer, event: string, payload: unknown): boolean {
   }
 }
 
+// tell shows a player one line in chat; a game without chat lines gets a toast on the page.
+export function tell(p: GamePlayer, line: string) {
+  try {
+    if (has(p, 'sendChat')) return void p.sendChat(line)
+    if (has(G.Chat, 'sendToPlayer')) return void G.Chat.sendToPlayer(p, line)
+  } catch {}
+  emit(p, NET.result, { req: 0, ok: true, message: line })
+}
+
 export function position(p: GamePlayer): { x: number; y: number; z: number } | null {
   const pos = read(p, 'position') as Loose | undefined
   if (!pos) return null
@@ -214,4 +223,3 @@ export function worldState(): { weather: string; hour: number; minute: number; s
 export const Events = G.Events as Loose | undefined
 export const World = G.World as Loose | undefined
 export const Exports = G.Exports as Loose | undefined
-export const Chat = G.Chat as Loose | undefined

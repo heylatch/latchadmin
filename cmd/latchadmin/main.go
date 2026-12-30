@@ -60,6 +60,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("Can't listen on %s: %v (is LatchAdmin already running?)", addr, err)
 	}
+	ln = web.LimitConns(ln)
 	scheme := "http"
 	if *cert != "" {
 		scheme = "https"
@@ -103,7 +104,8 @@ func main() {
 
 	// Long-lived requests (the console's live stream) end when the panel shuts down, instead of holding Shutdown up.
 	streams, endStreams := context.WithCancel(context.Background())
-	hs := &http.Server{Handler: srv, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second,
+	// Bodies have deadlines of their own (package web): a ReadTimeout here would cut uploads and live streams off.
+	hs := &http.Server{Handler: srv, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second, MaxHeaderBytes: 64 << 10,
 		BaseContext: func(net.Listener) context.Context { return streams }}
 	hs.RegisterOnShutdown(endStreams)
 	go func() {

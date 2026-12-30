@@ -1,6 +1,6 @@
 // The panel's last sync: menu key, whitelist, bans, linked admins with their in-game permissions, and texts in the
 // server's notice language. Everything in-game is decided from this copy; it survives a panel that's briefly away.
-import { ACCOUNT_RE, PERMS, type Perm } from '../shared/protocol'
+import { ACCOUNT_RE, BAN_HOURS_MAX, LIMITS, PERMS, PRESETS_MAX, clip, type Perm, type Preset, type PresetAction, type ReportsInfo } from '../shared/protocol'
 
 export interface SyncBan {
   id: string
@@ -32,6 +32,26 @@ export const DEFAULT_TEXTS: Record<string, string> = {
   warnLabel: 'Warning',
   warnFrom: 'Warning from {by}',
   warnAck: 'I understand',
+  queueWait: "You're {position} of {total} in line. Keep this window open.",
+  queueFull: 'The server and its queue are full. Try again in a few minutes.',
+  reportSent: 'Your report was sent to the admins.',
+  reportClaimed: '{by} is looking at your report.',
+  reportClosed: 'Your report was closed. Thanks for telling us.',
+  reportTooShort: 'Write a little more, so the admins know what happened.',
+  reportTooMany: 'Too many reports. Wait a few minutes.',
+  reportTooManyOpen: 'You already have {count} reports waiting. You can send another when one is closed.',
+  reportFailed: "Your report couldn't be sent. Try again in a moment.",
+  reportUsage: 'Use /{command} and what happened, for example who and where.',
+  reportAlert: 'New report from {name}',
+}
+
+// The connection queue: how many slots the server has, how many are kept for admins and the priority list.
+export interface QueueSync {
+  on: boolean
+  slots: number // 0 = unknown: no queue
+  reserved: number
+  max: number // waiting at most (admins and the priority list don't count)
+  priority: Set<string>
 }
 
 export interface Sync {
@@ -42,6 +62,9 @@ export interface Sync {
   whitelist: Set<string>
   bans: SyncBan[]
   admins: Map<string, Admin>
+  queue: QueueSync
+  reports: ReportsInfo
+  presets: Preset[]
   texts: Record<string, string>
 }
 
@@ -53,6 +76,43 @@ const MENU_KEY_RE = /^F([1-9]|1[0-2])$/i
 function ids(v: unknown): Set<string> {
   const out = new Set<string>()
   if (Array.isArray(v)) for (const id of v) if (typeof id === 'string' && ACCOUNT_RE.test(id.toLowerCase())) out.add(id.toLowerCase())
+  return out
+}
+
+const obj = (v: unknown) => (v && typeof v === 'object' ? v : {}) as Record<string, unknown>
+const whole = (v: unknown, min: number, max: number, otherwise: number) => (typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max ? v : otherwise)
+
+export const QUEUE_MAX_DEFAULT = 300
+function parseQueue(v: unknown): QueueSync {
+  const q = obj(v)
+  const slots = whole(q.slots, 0, 100000, 0)
+  return {
+    on: q.on === true,
+    slots,
+    // at least one slot stays open to everyone, whatever the settings say
+    reserved: Math.min(whole(q.reserved, 0, 100000, 0), Math.max(0, slots - 1)),
+    max: whole(q.max, 1, 100000, QUEUE_MAX_DEFAULT),
+    priority: ids(q.priority),
+  }
+}
+
+export const REPORT_COMMAND_RE = /^[a-z0-9_-]{2,20}$/
+function parseReports(v: unknown): ReportsInfo {
+  const r = obj(v)
+  const command = s(r.command, 32).toLowerCase()
+  return { on: r.on === true, command: REPORT_COMMAND_RE.test(command) && command !== 'latchadmin' ? command : 'report' }
+}
+
+function parsePresets(v: unknown): Preset[] {
+  const out: Preset[] = []
+  for (const x of Array.isArray(v) ? v : []) {
+    const p = obj(x)
+    const label = clip(p.label, 40)
+    const reason = clip(p.reason, LIMITS.reason)
+    if (!label || !reason || !['warn', 'kick', 'ban'].includes(p.action as string)) continue
+    out.push({ id: clip(p.id, 64), label, reason, action: p.action as PresetAction, hours: p.action === 'ban' ? whole(p.hours, 0, BAN_HOURS_MAX, 0) : 0 })
+    if (out.length >= PRESETS_MAX) break
+  }
   return out
 }
 
@@ -102,6 +162,9 @@ export function parseSync(raw: unknown): Sync | null {
     whitelist,
     bans,
     admins,
+    queue: parseQueue(r.queue),
+    reports: parseReports(r.reports),
+    presets: parsePresets(r.presets),
     texts,
   }
 }
@@ -134,6 +197,11 @@ export function waitFor(ms: number, stop?: () => boolean): Promise<boolean> {
     }, 500)
   })
 }
+
+// inForce reports whether the gate turns anyone away right now (bans or a join mode). It reads only plain fields, so
+// it still answers when a check itself failed. Before the first sync nobody knows yet, and the gate holds players then
+// unless the resource is off.
+export const inForce = (off: boolean) => (current ? current.whitelistOn || current.bans.length > 0 : !off)
 
 export const text = (key: string) => (current ? current.texts[key] : undefined) ?? DEFAULT_TEXTS[key] ?? key
 

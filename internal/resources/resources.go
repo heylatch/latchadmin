@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/heylatch/latchadmin/internal/archive"
 	"github.com/heylatch/latchadmin/internal/fsx"
@@ -42,13 +43,15 @@ type Resource struct {
 	Author       string   `json:"author,omitempty"`
 	Dependencies []string `json:"dependencies,omitempty"`
 	// Runs is false when package.json has no "mafiahub" block (the server loads nothing from it).
-	Runs  bool   `json:"runs"`
-	Latch *Latch `json:"latch,omitempty"`
+	Runs bool `json:"runs"`
+	// Managed is set by the panel for its own resource, which isn't stopped, disabled or removed here.
+	Managed bool   `json:"managed,omitempty"`
+	Latch   *Latch `json:"latch,omitempty"`
 }
 
-// ValidFolder rejects names that could point outside resources/.
+// ValidFolder rejects names that could point outside resources/, and names that read differently from what they are.
 func ValidFolder(name string) bool {
-	return name != "" && name != "." && name != ".." && !strings.HasPrefix(name, ".") && !strings.ContainsAny(name, `/\:*?"<>|`+"\x00") && len(name) <= 100
+	return name == strings.TrimSpace(name) && !strings.ContainsFunc(name, unicode.IsControl) && name != "" && name != "." && name != ".." && !strings.HasPrefix(name, ".") && !strings.ContainsAny(name, `/\:*?"<>|`+"\x00") && len(name) <= 100
 }
 
 // List returns enabled and disabled resources, sorted by folder name.

@@ -144,6 +144,14 @@ const ACTIONS: Record<string, string> = {
   weather: 'changed the weather',
   season: 'changed the season',
   time: 'changed the time',
+  report: 'sent a report',
+  'report.claim': 'took the report from',
+  'report.close': 'closed the report from',
+  'report.reopen': 'opened again the report from',
+  'note.add': 'wrote a note about',
+  'note.remove': 'deleted a note about',
+  'priority.add': 'gave queue priority to',
+  'priority.remove': 'took queue priority from',
   link: 'linked their game account',
 }
 export const actionWords = (a: string) => ACTIONS[a] ?? a

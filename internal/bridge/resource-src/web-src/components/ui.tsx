@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { Component, useEffect, useRef, useState, type ReactNode } from 'react'
+import { crashed } from '../bridge'
 
 // Lucide-style strokes, 24 grid, drawn with currentColor.
 const CLOUD = 'M4 14.9A7 7 0 1 1 15.7 8h1.8a4.5 4.5 0 0 1 2.5 8.24'
@@ -255,6 +256,19 @@ const PATHS: Record<string, ReactNode> = {
       <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
     </>
   ),
+  flag: <path d="M4 22V4a1 1 0 0 1 .4-.8A6 6 0 0 1 8 2c3 0 5 2 7.33 2q2 0 3.07-.8A1 1 0 0 1 20 4v10a1 1 0 0 1-.4.8A6 6 0 0 1 16 16c-3 0-5-2-8-2a6 6 0 0 0-4 1.53" />,
+  hand: (
+    <>
+      <path d="M18 11V6a2 2 0 0 0-4 0M14 10V4a2 2 0 0 0-4 0v2M10 10.5V6a2 2 0 0 0-4 0v8" />
+      <path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15" />
+    </>
+  ),
+  note: (
+    <>
+      <path d="M16 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8z" />
+      <path d="M15 3v4a2 2 0 0 0 2 2h4M7 13h8M7 17h5" />
+    </>
+  ),
   history: (
     <>
       <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
@@ -481,6 +495,26 @@ export function CopyButton({ value, label }: { value: string; label: string }) {
       <Icon name={done ? 'check' : 'copy'} />
     </button>
   )
+}
+
+// Boundary keeps a part that fails to draw from taking the rest of the page with it, and tells the client script
+// which part it was. That gives back what the part held (the menu closes, a warning card lets go of the controls): the
+// player is never left with a blank, focused view. The part is tried again when `retry` changes (the menu opening or
+// closing).
+export class Boundary extends Component<{ part: string; children: ReactNode; retry?: unknown }, { failed: boolean }> {
+  state = { failed: false }
+  static getDerivedStateFromError() {
+    return { failed: true }
+  }
+  componentDidCatch(error: unknown) {
+    crashed(this.props.part, error)
+  }
+  componentDidUpdate(before: { retry?: unknown }) {
+    if (this.state.failed && before.retry !== this.props.retry) this.setState({ failed: false })
+  }
+  render() {
+    return this.state.failed ? null : this.props.children
+  }
 }
 
 // A button that asks once more: the first click arms it for 3 s, the second runs it.

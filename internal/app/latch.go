@@ -296,10 +296,15 @@ func policyOf(sv store.Server, scriptID string) string {
 	return store.ScriptManual
 }
 
-// InstallScript installs or updates a Library script on a server. With restart, a running server reloads it.
+// ErrNotOnServer refuses an update of a script that isn't on the server.
+var ErrNotOnServer = errors.New("this script isn't on the server yet")
+
+// InstallScript installs or updates a Library script on a server. With restart, a running server reloads it. Without
+// add it only updates: a script that isn't on the server (by the script id in its latch.json) is refused, because
+// putting new code on the server is more than keeping the code that is there up to date.
 // It runs as the server's job, so it waits for nothing and nothing cuts it off: another install or update on the
 // server refuses it (errBusy), and a panel update waits until it's done.
-func (a *App) InstallScript(ctx context.Context, serverID, scriptID, user string, restart bool) (latch.InstallResult, error) {
+func (a *App) InstallScript(ctx context.Context, serverID, scriptID, user string, restart, add bool) (latch.InstallResult, error) {
 	key := a.key()
 	if key == "" {
 		return latch.InstallResult{}, errors.New("link a Latch account first")
@@ -314,6 +319,10 @@ func (a *App) InstallScript(ctx context.Context, serverID, scriptID, user string
 	if _, jerr := a.Jobs.Start("script.install", serverID, func(_ context.Context, j *Job) (any, error) {
 		defer close(done)
 		j.Set("install", 0, 0)
+		if _, there := latch.Installed(sv.Dir)[scriptID]; !there && !add {
+			err = ErrNotOnServer
+			return nil, err
+		}
 		res, err = a.installScript(ctx, key, sv, scriptID, user, restart)
 		return res, err
 	}); jerr != nil {
@@ -449,7 +458,7 @@ func (a *App) autoScripts(ctx context.Context) {
 			if a.Jobs.Active(sv.ID) != nil {
 				continue // an install or update runs on the server: the next round tries again
 			}
-			res, err := a.InstallScript(ctx, sv.ID, it.Script.ID, "auto-update", pol == store.ScriptNow)
+			res, err := a.InstallScript(ctx, sv.ID, it.Script.ID, "auto-update", pol == store.ScriptNow, false)
 			if err == nil && !res.UpToDate {
 				applies := "@appliesRestart"
 				switch {

@@ -4,12 +4,14 @@
 // The menu here is only what the player sees: the server checks every request again.
 import {
   CLIENT_EVENTS,
+  FROM_SERVER_MAX,
   NET,
   PAGE,
   RESOURCE,
   SPEED_LEVELS,
   parse,
   type ActResult,
+  type Alert,
   type Caps,
   type ClientCaps,
   type MePayload,
@@ -62,6 +64,8 @@ const fn = (obj: unknown, method: string) => {
     return false
   }
 }
+// what the server sends: a full player list or a long whitelist is far bigger than anything a client sends
+const fromServer = <T,>(raw: unknown) => parse<T>(raw, FROM_SERVER_MAX)
 const toServer = (event: string, payload: unknown) => step('send', () => G.Events.emitServer(event, JSON.stringify(payload)))
 
 // local raises an event for the other client scripts on this client (Events.on), never over the network. A listener
@@ -97,11 +101,13 @@ const state: PageState = {
   players: [],
   self: { noclip: false, godmode: false, invisible: false, speed: Math.ceil(SPEED_LEVELS / 2) },
   world: null,
+  reports: { on: false, command: 'report' },
+  presets: [],
   me: '',
 }
-// warning cards sent to the page, and the ones it has drawn: only a drawn card holds the controls, so a page that
-// never loads can't leave the player stuck
-const cards = new Set<string>()
+// warning cards sent to the page (with their text, for when the page can't show them), and the ones it has drawn: only
+// a drawn card holds the controls, so a page that never loads can't leave the player stuck
+const cards = new Map<string, string>()
 const drawn = new Set<string>()
 
 // --- The view: created on first need, shown while anything is on it ---
@@ -113,6 +119,12 @@ const backlog: Array<[string, unknown]> = []
 const warnBacklog: WarnCard[] = []
 // a page that isn't up this long after a warning came: the game's own notification carries the text instead
 const PAGE_WAIT_MS = 15000
+// and one that isn't up this long after the menu key: the menu closes again, with a notification
+const MENU_WAIT_MS = 5000
+// What the page was sent to put on screen (notices, warnings, alerts, toasts), counted. The page counts what it got and
+// says so with its "idle", so an idle from before the newest one arrived doesn't hide the view under it.
+const CONTENT: readonly string[] = [PAGE.notice, PAGE.warn, PAGE.alert, PAGE.toast]
+let contentSent = 0
 
 function ensureView(): boolean {
   if (view >= 0) return true
@@ -150,8 +162,13 @@ function toPage(event: string, payload: unknown) {
     if (backlog.length > 20) backlog.shift()
     return
   }
-  step('page emit', () => G.Web.emit(view, event, payload))
+  step('page emit', () => {
+    G.Web.emit(view, event, payload)
+    if (CONTENT.includes(event)) contentSent++
+  })
 }
+
+const notify = (text: string) => step('notify', () => fn(G.Game, 'notify') && G.Game.notify(text))
 
 const push = () => {
   state.open = open
@@ -163,8 +180,10 @@ const push = () => {
 let locked = false
 let menuRelease: ReturnType<typeof setTimeout> | null = null
 
+// The menu holds them only once the page is up, a warning only once its card is drawn: whatever goes wrong with the
+// page, the player is never left with held controls and nothing on screen.
 function updateFocus() {
-  const want = view >= 0 && (open || drawn.size > 0)
+  const want = view >= 0 && ((open && pageReady) || drawn.size > 0)
   if (want === locked) return
   locked = want
   if (view >= 0) step('focus', () => G.Web.focusView(view, want))
@@ -201,22 +220,43 @@ function pageAct(op: string, args: Record<string, unknown>, id: number) {
   act(op, args, id)
 }
 
+const CANT_OPEN = '[LatchAdmin] The admin menu could not be opened.'
+let menuWait: ReturnType<typeof setTimeout> | null = null
+
 function openMenu() {
   if (!me.admin || open) return
-  if (!ensureView()) return step('notify', () => G.Game.notify('[LatchAdmin] The admin menu could not be opened.'))
+  if (!ensureView()) return notify(CANT_OPEN)
   open = true
   showView()
   updateFocus()
   push()
   act('open', undefined, OPEN_REQ)
+  if (pageReady) return
+  // the page is still loading: focus and controls wait for its "ready". One that never comes closes the menu again.
+  if (menuWait) clearTimeout(menuWait)
+  menuWait = setTimeout(
+    () =>
+      step('menu wait', () => {
+        menuWait = null
+        if (!open || pageReady) return
+        closeMenu()
+        notify(CANT_OPEN)
+      }),
+    MENU_WAIT_MS,
+  )
 }
 
 function closeMenu() {
   if (!open) return
   open = false
+  if (menuWait) clearTimeout(menuWait)
+  menuWait = null
   updateFocus()
   push()
   act('close', undefined, CLOSE_REQ)
+  // A page that is up says when nothing is left on it. One that isn't can't: the view goes now, unless something else
+  // still waits for it.
+  if (!pageReady && view >= 0 && cards.size === 0 && !backlog.some(([event]) => CONTENT.includes(event))) step('hide view', () => G.Web.hideView(view))
 }
 
 // the same key press can reach both the game binding and the page; the second one is ignored
@@ -257,7 +297,8 @@ function onPage(msg: { action?: unknown; payload?: unknown } | undefined) {
       push()
       for (const [event, payload] of queued) toPage(event, payload)
       for (const card of warns) toPage(PAGE.warn, card)
-      return
+      // a menu opened while the page was loading takes focus and the controls now
+      return updateFocus()
     }
     case 'cardShown': {
       // the page drew the card: now it may hold the controls until it's acknowledged
@@ -267,8 +308,32 @@ function onPage(msg: { action?: unknown; payload?: unknown } | undefined) {
       return updateFocus()
     }
     case 'idle':
+      // the page counted less than it was sent: something new is on its way to it, and its next idle follows that
+      if (typeof p.seen === 'number' && p.seen < contentSent) return
       if (!open && cards.size === 0 && view >= 0) step('hide view', () => G.Web.hideView(view))
       return
+    case 'crashed': {
+      // A part of the page failed to draw (the menu, the warning cards, or all of it). What that part held is given
+      // back, and what it can't show any more goes to the game's own notifications.
+      const part = typeof p.part === 'string' ? p.part : 'page'
+      log(`The page failed to draw (${part}): ${String(p.error ?? '').slice(0, 200)}`)
+      if (part === 'cards' || part === 'page') {
+        for (const text of cards.values()) notify(text)
+        cards.clear()
+        drawn.clear()
+      }
+      if (part === 'menu' || part === 'page') {
+        const was = open
+        closeMenu()
+        if (was) notify('[LatchAdmin] The admin menu hit an error and was closed.')
+      }
+      updateFocus()
+      if (part !== 'page') return
+      // nothing of the page is left: from here on the game's own notifications carry notices and warnings
+      if (view >= 0) step('hide view', () => G.Web.hideView(view))
+      view = -2
+      return
+    }
     case 'close':
       if (Date.now() - toggledAt < 300) return
       toggledAt = Date.now()
@@ -487,27 +552,43 @@ function applySelf(s: SelfState) {
 
 function notice(raw: unknown) {
   // the server sends a JSON string; older bridges and some games hand over an object
-  const n = parse<Notice>(raw)
+  const n = fromServer<Notice>(raw)
   if (!n || typeof n !== 'object') return
   if (!ensureView()) {
     // no web view on this client: the game's own notification, when there is one
-    step('notify', () => fn(G.Game, 'notify') && G.Game.notify(String(n.title || '') + (n.text ? ' - ' + n.text : '')))
+    notify(String(n.title || '') + (n.text ? ' - ' + n.text : ''))
     return
   }
   showView()
   toPage(PAGE.notice, n)
 }
 
-function warn(raw: unknown) {
-  const c = parse<WarnCard>(raw)
-  if (!c || typeof c.warnId !== 'string' || !c.warnId) return
-  local(CLIENT_EVENTS.warned, { warnId: c.warnId, title: String(c.title ?? ''), reason: String(c.reason ?? '') })
+// alert shows an admin something new (a player report) over the game, with the menu open or not. It only shows the
+// view: no focus, no held controls, so it can come in the middle of anything.
+function alert(raw: unknown) {
+  const a = fromServer<Alert>(raw)
+  if (!a || typeof a !== 'object') return
+  const card: Alert = { kind: String(a.kind ?? ''), id: String(a.id ?? ''), title: String(a.title ?? ''), text: String(a.text ?? '') }
+  if (!card.title && !card.text) return
   if (!ensureView()) {
-    // without a page the card can't be acknowledged; the text still reaches the player
-    step('notify', () => fn(G.Game, 'notify') && G.Game.notify(`${c.title}: ${c.reason}`))
+    notify(card.title + (card.text ? ' - ' + card.text : ''))
     return
   }
-  cards.add(c.warnId)
+  showView()
+  toPage(PAGE.alert, card)
+}
+
+function warn(raw: unknown) {
+  const c = fromServer<WarnCard>(raw)
+  if (!c || typeof c.warnId !== 'string' || !c.warnId) return
+  local(CLIENT_EVENTS.warned, { warnId: c.warnId, title: String(c.title ?? ''), reason: String(c.reason ?? '') })
+  const line = `${String(c.title ?? '')}: ${String(c.reason ?? '')}`
+  if (!ensureView()) {
+    // without a page the card can't be acknowledged; the text still reaches the player
+    notify(line)
+    return
+  }
+  cards.set(c.warnId, line)
   showView()
   toPage(PAGE.warn, c)
   // the controls are held only once the page says it drew the card (cardShown)
@@ -516,7 +597,7 @@ function warn(raw: unknown) {
       () =>
         step('warn fallback', () => {
           if (pageReady || !cards.has(c.warnId)) return
-          if (fn(G.Game, 'notify')) G.Game.notify(`${c.title}: ${c.reason}`)
+          notify(line)
         }),
       PAGE_WAIT_MS,
     )
@@ -525,7 +606,7 @@ function warn(raw: unknown) {
 // --- Server ---
 
 function onMe(raw: unknown) {
-  const m = parse<MePayload>(raw)
+  const m = fromServer<MePayload>(raw)
   if (!m || typeof m !== 'object') return
   me = m
   if (!m.admin) {
@@ -533,18 +614,22 @@ function onMe(raw: unknown) {
     state.user = ''
     state.perms = []
     state.caps = NO_CAPS
+    state.reports = { on: false, command: 'report' }
+    state.presets = []
     if (flying) stopFlight(true)
     return push()
   }
   state.user = typeof m.user === 'string' ? m.user : ''
   state.perms = Array.isArray(m.perms) ? (m.perms as Perm[]) : []
   state.caps = { ...NO_CAPS, ...(m.caps ?? {}) }
+  state.reports = m.reports && typeof m.reports === 'object' ? m.reports : { on: false, command: 'report' }
+  state.presets = Array.isArray(m.presets) ? m.presets : []
   bindMenuKey(typeof m.menuKey === 'string' && m.menuKey ? m.menuKey : 'F10')
   push()
 }
 
 function onData(raw: unknown) {
-  const d = parse<MenuData>(raw)
+  const d = fromServer<MenuData>(raw)
   if (!d || typeof d !== 'object') return
   if (Array.isArray(d.players)) state.players = d.players
   if (d.world !== undefined) state.world = d.world
@@ -553,7 +638,7 @@ function onData(raw: unknown) {
 }
 
 function onResult(raw: unknown) {
-  const r = parse<ActResult>(raw)
+  const r = fromServer<ActResult>(raw)
   if (!r || typeof r.req !== 'number') return
   if (r.req === OPEN_REQ) return r.ok ? onData(r.data) : toPage(PAGE.toast, { tone: 'error', text: r.error || "The menu couldn't load." })
   if (r.req === SPEED_REQ || r.req === CLOSE_REQ) return
@@ -562,7 +647,7 @@ function onResult(raw: unknown) {
     if (view >= 0 || ensureView()) {
       showView()
       toPage(PAGE.toast, { tone: r.ok ? 'success' : 'error', text: String(r.message || r.error || '') })
-    } else step('notify', () => fn(G.Game, 'notify') && G.Game.notify(String(r.message || r.error || '')))
+    } else notify(String(r.message || r.error || ''))
     return
   }
   // only an answer to something the page asked goes to the page
@@ -589,6 +674,7 @@ function main() {
     )
   on(NET.notice, notice)
   on(NET.warn, warn)
+  on(NET.alert, alert)
   on(NET.me, onMe)
   on(NET.data, onData)
   on(NET.result, onResult)
@@ -611,6 +697,7 @@ function main() {
         applyProtection()
       }
       open = false
+      if (menuWait) clearTimeout(menuWait)
       cards.clear()
       drawn.clear()
       updateFocus()

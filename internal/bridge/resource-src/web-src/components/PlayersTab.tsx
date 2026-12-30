@@ -1,13 +1,13 @@
 import { useEffect, useState } from 'react'
-import { IDENT_KINDS, LIMITS, hasPerm, type Ident, type OnlinePlayer, type PageState } from '../../src/shared/protocol'
+import { IDENT_KINDS, LIMITS, hasPerm, type Ident, type OnlinePlayer, type PageState, type Preset } from '../../src/shared/protocol'
 import { act, run } from '../bridge'
 import { BAN_LENGTHS, MAX_BAN_HOURS, ago, dateTime, duration, fa, fn, fs, hoursText, shortId, span, when, type Obj } from '../format'
 import { Avatar, Callout, Checkbox, ConfirmButton, CopyButton, Counter, Empty, Icon, Section, Spinner, useBusy } from './ui'
 
-export function PlayersTab({ state, detail, setDetail }: { state: PageState; detail: string | null; setDetail: (id: string | null) => void }) {
+export function PlayersTab({ state, detail, setDetail, backLabel }: { state: PageState; detail: string | null; setDetail: (id: string | null) => void; backLabel: string }) {
   const [q, setQ] = useState('')
   const p = detail ? state.players.find((x) => x.accountId === detail) : undefined
-  if (detail) return <PlayerDetail state={state} accountId={detail} player={p} back={() => setDetail(null)} />
+  if (detail) return <PlayerDetail state={state} accountId={detail} player={p} back={() => setDetail(null)} backLabel={backLabel} />
   const needle = q.trim().toLowerCase()
   const list = needle
     ? state.players.filter((x) => x.name.toLowerCase().includes(needle) || x.discordName.toLowerCase().includes(needle) || x.accountId.startsWith(needle))
@@ -46,7 +46,11 @@ export function PlayersTab({ state, detail, setDetail }: { state: PageState; det
               <button type="button" className="row-btn" onClick={() => setDetail(x.accountId)}>
                 <Avatar name={x.name} />
                 <span className="row-main">
-                  <span className="row-title">{x.name}</span>
+                  <span className="row-title">
+                    <span className="cut" title={x.name}>
+                      {x.name}
+                    </span>
+                  </span>
                   <span className="row-sub">
                     {x.discordName ? <span>{x.discordName}</span> : <span className="mono">{shortId(x.accountId)}</span>}
                     <span className="sep" />
@@ -88,7 +92,56 @@ function Tile({ icon, label, onClick, disabled, busy, note }: { icon: string; la
   )
 }
 
-function PlayerDetail({ state, accountId, player, back }: { state: PageState; accountId: string; player: OnlinePlayer | undefined; back: () => void }) {
+const PRESET_ICON: Record<Preset['action'], string> = { warn: 'alert', kick: 'user-x', ban: 'gavel' }
+const PRESETS_FIRST = 6
+
+// The button a preset is for, as it's labelled below.
+const PRESET_BUTTON: Record<Preset['action'], string> = { warn: 'Warn', kick: 'Kick', ban: 'Ban' }
+
+// Ready-made reasons as chips. Picking one only fills the form: a line says which button it's for, and that button
+// stands out (.suggested).
+function Presets({ list, picked, disabled, onPick }: { list: Preset[]; picked: string; disabled: boolean; onPick: (p: Preset) => void }) {
+  const [all, setAll] = useState(false)
+  if (!list.length) return null
+  const chosen = list.find((p) => p.id === picked)
+  // the picked one stays in sight when it's among the folded ones
+  const shown = all || list.length <= PRESETS_FIRST + 1 || (chosen && list.indexOf(chosen) >= PRESETS_FIRST) ? list : list.slice(0, PRESETS_FIRST)
+  return (
+    <div className="field">
+      <span className="label" id="presets">
+        Presets
+      </span>
+      <div className="chips" role="group" aria-labelledby="presets">
+        {shown.map((p) => (
+          <button
+            key={p.id}
+            type="button"
+            className={picked === p.id ? 'chip preset on' : 'chip preset'}
+            aria-pressed={picked === p.id}
+            disabled={disabled}
+            title={`For a ${p.action === 'warn' ? 'warning' : p.action}: ${p.reason}`}
+            onClick={() => onPick(p)}
+          >
+            <Icon name={PRESET_ICON[p.action]} />
+            <span className="cut">{p.label}</span>
+          </button>
+        ))}
+        {shown.length < list.length ? (
+          <button type="button" className="chip" onClick={() => setAll(true)}>
+            {list.length - shown.length} more
+          </button>
+        ) : null}
+      </div>
+      {chosen ? (
+        <span className="hint" role="status">
+          {chosen.action === 'ban' ? 'Reason and ban length filled in.' : 'Reason filled in.'} Nothing happens until you press <strong>{PRESET_BUTTON[chosen.action]}</strong>.
+        </span>
+      ) : null}
+    </div>
+  )
+}
+
+function PlayerDetail({ state, accountId, player, back, backLabel }: { state: PageState; accountId: string; player: OnlinePlayer | undefined; back: () => void; backLabel: string }) {
   const perms = state.perms
   const c = state.caps
   const [busy, go] = useBusy()
@@ -99,6 +152,7 @@ function PlayerDetail({ state, accountId, player, back }: { state: PageState; ac
   const [history, setHistory] = useState<Obj | null>(null)
   const [historyError, setHistoryError] = useState('')
   const [picked, setPicked] = useState<Record<string, boolean>>({})
+  const [preset, setPreset] = useState('')
   const self = accountId === state.me
   const online = !!player
   const name = player?.name ?? 'Player'
@@ -110,6 +164,8 @@ function PlayerDetail({ state, accountId, player, back }: { state: PageState; ac
     setHistory(null)
     setHistoryError('')
     setPicked({})
+    setReason('')
+    setPreset('')
     // players.ban alone gets the identifiers for the ban form
     if (!hasPerm(perms, 'players.history')) return
     let alive = true
@@ -133,6 +189,21 @@ function PlayerDetail({ state, accountId, player, back }: { state: PageState; ac
       const r = await run(op, { accountId, ...args })
       if (r.ok && after) after()
     })
+  // picking a preset fills the reason and, for a ban, its length; the admin still presses the button
+  const pick = (p: Preset) => {
+    setPreset(p.id)
+    setReason(p.reason)
+    if (p.action !== 'ban') return
+    const chip = BAN_LENGTHS.some((b) => b.hours === p.hours)
+    setCustom(!chip)
+    if (chip) setHours(p.hours)
+    else setCustomHours(String(p.hours))
+  }
+  // notes changed: read them again, keeping what's on screen until the answer comes
+  const reloadNotes = async () => {
+    const r = await act('history', { accountId })
+    if (r.ok && r.data && typeof r.data === 'object') setHistory(r.data as Obj)
+  }
   const movePerm = hasPerm(perms, 'ingame.players')
   const why = reason.trim()
   const chosen = idents.filter((i) => picked[i.kind]).map((i) => ({ kind: i.kind, value: i.value }))
@@ -141,13 +212,25 @@ function PlayerDetail({ state, accountId, player, back }: { state: PageState; ac
   const banHours = custom ? customN : hours
   const banReady = !!why && (!custom || customOk)
   const note = shielded ? 'Protected' : undefined
+  const warn = () =>
+    go('warn', async () => {
+      const r = await run('warn', { accountId, reason: why })
+      if (!r.ok) return
+      setReason('')
+      setPreset('')
+      // the server's rule for repeated warnings banned them: they're leaving
+      if ((r.data as Obj | undefined)?.banned === true) return back()
+      if (hasPerm(perms, 'players.view')) await reloadNotes()
+    })
   const lock = !!busy || shielded
+  // the button the picked preset is for stands out
+  const suggested = state.presets.find((p) => p.id === preset)?.action
 
   return (
     <div className="stack detail">
       <div className="detail-nav">
         <button type="button" className="ghost small back-btn" onClick={back}>
-          <Icon name="back" /> All players
+          <Icon name="back" /> {backLabel}
         </button>
       </div>
 
@@ -223,23 +306,28 @@ function PlayerDetail({ state, accountId, player, back }: { state: PageState; ac
 
       {(hasPerm(perms, 'players.kick') || hasPerm(perms, 'players.ban')) && online && !self ? (
         <Section title="Moderation" icon="gavel">
+          <Presets list={state.presets} picked={preset} disabled={shielded} onPick={pick} />
           <div className="field">
             <div className="field-head">
               <label htmlFor="reason">Reason</label>
               <Counter value={reason.length} max={LIMITS.reason} />
             </div>
-            <textarea id="reason" rows={3} maxLength={LIMITS.reason} value={reason} placeholder="What happened" disabled={shielded} onChange={(e) => setReason(e.target.value)} />
+            <textarea id="reason" rows={3} maxLength={LIMITS.reason} value={reason} placeholder="What happened" disabled={shielded} onChange={(e) => {
+                setReason(e.target.value)
+                setPreset('')
+              }}
+            />
             <span className="hint">The player sees this. Needed for a warning, kick or ban.</span>
           </div>
           {hasPerm(perms, 'players.kick') ? (
             <div className="actions">
-              <button type="button" className="grow" disabled={!!busy || !why || shielded} onClick={() => doing('warn', 'warn', { reason: why }, () => setReason(''))}>
+              <button type="button" className={suggested === 'warn' ? 'grow suggested' : 'grow'} disabled={!!busy || !why || shielded} onClick={warn}>
                 {busy === 'warn' ? <Spinner /> : <Icon name="alert" />}
                 Warn
               </button>
               {c.kick ? (
                 <ConfirmButton
-                  className="danger grow"
+                  className={suggested === 'kick' ? 'danger grow suggested' : 'danger grow'}
                   confirm={
                     <>
                       <Icon name="user-x" />
@@ -322,7 +410,7 @@ function PlayerDetail({ state, accountId, player, back }: { state: PageState; ac
                 </fieldset>
               ) : null}
               <ConfirmButton
-                className="danger solid wide"
+                className={suggested === 'ban' ? 'danger solid wide suggested' : 'danger solid wide'}
                 confirm={
                   <>
                     <Icon name="gavel" />
@@ -349,6 +437,10 @@ function PlayerDetail({ state, accountId, player, back }: { state: PageState; ac
         </Section>
       ) : null}
 
+      {hasPerm(perms, 'players.view') || hasPerm(perms, 'players.kick') ? (
+        <Notes state={state} accountId={accountId} history={history} failed={!!historyError} shielded={shielded} reload={reloadNotes} />
+      ) : null}
+
       {hasPerm(perms, 'players.view') ? (
         <Section title="History" icon="history">
           {historyError ? (
@@ -365,6 +457,87 @@ function PlayerDetail({ state, accountId, player, back }: { state: PageState; ac
         </Section>
       ) : null}
     </div>
+  )
+}
+
+// Staff notes: read with players.view, written with players.kick; your own can go, anyone's with players.ban, unless
+// they're about a protected player (LatchAdmin refuses that, so the button isn't offered).
+function Notes({ state, accountId, history, failed, shielded, reload }: { state: PageState; accountId: string; history: Obj | null; failed: boolean; shielded: boolean; reload: () => Promise<void> }) {
+  const [busy, go] = useBusy()
+  const [text, setText] = useState('')
+  const canRead = hasPerm(state.perms, 'players.view')
+  const canWrite = hasPerm(state.perms, 'players.kick')
+  const canDeleteAny = hasPerm(state.perms, 'players.ban')
+  const notes = fa(history, 'notes') as Obj[]
+  const ready = history !== null
+  const doing = (key: string, op: string, args: Record<string, unknown>, after?: () => void) =>
+    go(key, async () => {
+      const r = await run(op, args)
+      if (!r.ok) return
+      if (after) after()
+      if (canRead) await reload()
+    })
+  return (
+    <Section title="Notes" icon="note" aside={canRead && ready ? <span className="count">{notes.length}</span> : undefined}>
+      {canRead ? (
+        !ready ? (
+          failed ? (
+            <div className="none">The notes couldn't load.</div>
+          ) : (
+            <div className="loading">
+              <Spinner /> Loading notes…
+            </div>
+          )
+        ) : notes.length ? (
+          <ul className="notes">
+            {notes.map((n) => {
+              const id = fs(n, 'id')
+              const at = when(fs(n, 'at'))
+              const mine = fs(n, 'by') === state.user
+              return (
+                <li key={id}>
+                  <span className="note-body">
+                    <span className="note-text">{fs(n, 'text')}</span>
+                    <span className="hint" title={dateTime(at)}>
+                      {mine ? 'You' : fs(n, 'by')} · {ago(at)}
+                    </span>
+                  </span>
+                  {(mine && canWrite) || (canDeleteAny && !shielded) ? (
+                    <ConfirmButton
+                      className="icon-btn danger-icon"
+                      label="Delete this note"
+                      confirm={<span className="confirm-text">Delete?</span>}
+                      disabled={!!busy}
+                      onConfirm={() => doing(`d${id}`, 'note.remove', { noteId: id })}
+                    >
+                      <Icon name="trash" />
+                    </ConfirmButton>
+                  ) : null}
+                </li>
+              )
+            })}
+          </ul>
+        ) : (
+          <div className="none">No notes yet.</div>
+        )
+      ) : null}
+      {canWrite && !shielded ? (
+        <div className="note-form">
+          <div className="field-head">
+            <label htmlFor="note">Add a note</label>
+            <Counter value={text.length} max={LIMITS.note} />
+          </div>
+          <textarea id="note" rows={2} maxLength={LIMITS.note} value={text} placeholder="What other staff should know" onChange={(e) => setText(e.target.value)} />
+          <div className="note-actions">
+            <span className="hint">Only staff see notes, never the player.</span>
+            <button type="button" className="small" disabled={!!busy || !text.trim()} onClick={() => doing('add', 'note.add', { accountId, text: text.trim() }, () => setText(''))}>
+              {busy === 'add' ? <Spinner /> : <Icon name="plus" />}
+              Add
+            </button>
+          </div>
+        </div>
+      ) : null}
+    </Section>
   )
 }
 

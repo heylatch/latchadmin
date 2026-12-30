@@ -54,8 +54,13 @@ type App struct {
 	// lastRefresh is when each server was last asked for its player count and resource table.
 	refreshMu   sync.Mutex
 	lastRefresh map[string]time.Time
+	// notes are the Discord events waiting to be sent; modNotes the moderation ones, sent when notes is empty.
 	notes       chan notify.Event
-	boardMu     sync.Mutex // one status board update at a time, so a board never gets two messages
+	modNotes    chan notify.Event
+	budget      modBudget      // how many moderation events each server may still post
+	hookPause   *time.Duration // tests shorten the wait between Discord messages
+	hooks       hookHub        // how the webhooks' last messages went, until latchadmin.json has it
+	boardMu     sync.Mutex     // one status board update at a time, so a board never gets two messages
 	resmon      resmonStore
 	notices     noticeHub
 	game        gameHub // players online, the resource's capabilities, commands and link codes
@@ -71,11 +76,18 @@ type App struct {
 	Restart func(exe string)
 	// PanelPort is the port the web panel listens on (a game server can't use it). Set by main.
 	PanelPort int
+	// PostWebhook sends a message to a Discord webhook URL; notify.Send when nil. Tests replace it.
+	PostWebhook func(ctx context.Context, webhook string, msg map[string]any) error
 }
 
 func New(dataDir string) (*App, error) {
+	_, err := os.Stat(dataDir)
+	fresh := errors.Is(err, os.ErrNotExist)
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return nil, err
+	}
+	if fresh {
+		protectData(dataDir, nil) // before anything is written into it
 	}
 	if err := secret.Init(dataDir); err != nil {
 		return nil, err
@@ -84,7 +96,10 @@ func New(dataDir string) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
-	a := &App{Store: st, DataDir: dataDir, procs: map[string]*supervisor.Proc{}, Jobs: newJobs(), Logf: log.Printf, Metrics: metrics.Open(filepath.Join(dataDir, "metrics.json.gz")), notes: make(chan notify.Event, 200), started: time.Now(),
+	if !fresh {
+		protectData(dataDir, st.Servers())
+	}
+	a := &App{Store: st, DataDir: dataDir, procs: map[string]*supervisor.Proc{}, Jobs: newJobs(), Logf: log.Printf, Metrics: metrics.Open(filepath.Join(dataDir, "metrics.json.gz")), notes: make(chan notify.Event, 200), modNotes: make(chan notify.Event, 200), started: time.Now(),
 		Players: players.Open(filepath.Join(dataDir, "players"))}
 	// A removed server's player files stay removed, whatever its resource still reports.
 	a.Players.Known = st.HasServer
@@ -171,6 +186,7 @@ func (a *App) spec(id string) (supervisor.Spec, error) {
 	if err != nil {
 		return supervisor.Spec{}, err
 	}
+	a.readSlots(sv)
 	env := append(buildEnv(sv), a.prepareBridge(sv)...)
 	return supervisor.Spec{Exe: exe, Dir: sv.Dir, Env: env, Port: sv.Port}, nil
 }
@@ -366,6 +382,7 @@ func (a *App) Shutdown() {
 	a.Jobs.Wait(10 * time.Minute)
 	wg.Wait()
 	a.boardsOffline()
+	a.saveWebhookOutcomes(time.Now())
 	_ = a.Metrics.Save()
 	if a.Players != nil {
 		a.Players.Flush()
@@ -483,6 +500,7 @@ func (a *App) DeleteServer(id string) error {
 	a.resmon.forget(id)
 	a.notices.forget(id)
 	a.game.forget(id)
+	a.budget.forget(id)
 	if a.Players != nil {
 		a.Players.Forget(id)
 	}

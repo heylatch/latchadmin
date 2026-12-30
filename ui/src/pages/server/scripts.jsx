@@ -162,7 +162,7 @@ export default function ScriptsTab({ server }) {
                         <TableCell className="text-right">
                           {!usable ? (
                             <span className="text-sm text-muted-foreground">{t(it.status === "revoked" ? "scripts.revoked" : "scripts.unpublished")}</span>
-                          ) : can("updates.scripts") && (!here.installed || outdated) ? (
+                          ) : can("updates.scripts") && (here.installed ? outdated : can("resources.manage")) ? (
                             <Button size="sm" variant={outdated ? "default" : "outline"} disabled={busy === it.script.id} onClick={() => install(row, running && outdated)}>
                               {busy === it.script.id && <Spinner />}
                               {outdated ? t("scripts.update") : t("scripts.install")}

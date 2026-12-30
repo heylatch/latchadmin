@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/heylatch/latchadmin/internal/windeps"
 )
@@ -551,11 +552,21 @@ func (p *Proc) Restarting() bool {
 	return p.restarting
 }
 
+// CleanCommand is a console command as Send passes it to the server: one line without blanks around it and without
+// control characters. Log what it returns, not what was typed.
+func CleanCommand(command string) (string, error) {
+	command = strings.TrimSpace(command)
+	if command == "" || len(command) > 1000 || strings.ContainsFunc(command, func(r rune) bool { return r != '\t' && unicode.IsControl(r) }) {
+		return "", errors.New("invalid command")
+	}
+	return command, nil
+}
+
 // Send writes one console command to the server.
 func (p *Proc) Send(command string) error {
-	command = strings.TrimSpace(command)
-	if command == "" || strings.ContainsAny(command, "\r\n\x00") || len(command) > 1000 {
-		return errors.New("invalid command")
+	command, err := CleanCommand(command)
+	if err != nil {
+		return err
 	}
 	p.mu.Lock()
 	stdin := p.stdin
@@ -564,7 +575,7 @@ func (p *Proc) Send(command string) error {
 		return errors.New("server is not running")
 	}
 	p.emit(Line{Text: "> " + command, Src: "panel"})
-	_, err := io.WriteString(stdin, command+"\n")
+	_, err = io.WriteString(stdin, command+"\n")
 	return err
 }
 

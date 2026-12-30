@@ -2,12 +2,14 @@ package app
 
 import (
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
 
+	"github.com/heylatch/latchadmin/internal/fsx"
 	"github.com/heylatch/latchadmin/internal/store"
 )
 
@@ -107,4 +109,21 @@ func (a *App) folderClash(dir string) error {
 		}
 	}
 	return nil
+}
+
+// protectData restricts the data folder to the panel's user and administrators (on Windows; elsewhere its mode does).
+// The panel starts all the same when that doesn't work.
+func protectData(dir string, servers []store.Server) {
+	var err error
+	for _, sv := range servers {
+		if overlap(sv.Dir, lineage(sv.Dir), dir, false) {
+			err = errors.New("a game server is inside it")
+		}
+	}
+	if err == nil {
+		err = fsx.Private(dir)
+	}
+	if err != nil {
+		log.Printf("the data folder %s couldn't be fully restricted to this Windows account, so other accounts on this machine may be able to open it: %v", dir, err)
+	}
 }

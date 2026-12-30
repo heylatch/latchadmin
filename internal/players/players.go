@@ -1,5 +1,5 @@
 // Package players keeps what the panel knows about a server's players: the whitelist and its requests, bans,
-// warnings and everyone seen on the server. Each server has one JSON file (<dir>/<serverID>.json), written like the
+// warnings, reports, staff notes, the queue's priority list and everyone seen on the server. Each server has one JSON file (<dir>/<serverID>.json), written like the
 // panel's own state: to a temporary file, flushed to disk and renamed over it, with the copy from before the last
 // change kept as .bak. Joins, leaves and admin actions go to a log next to it (<serverID>-log.jsonl), rotated to .1
 // at 10 MB.
@@ -50,13 +50,19 @@ var ErrNotFound = errors.New("not found")
 // Book is everything kept for one server.
 type Book struct {
 	Whitelist Whitelist        `json:"whitelist"`
-	Requests  []Request        `json:"requests"` // newest first
-	Bans      []Ban            `json:"bans"`     // oldest first
-	Warnings  []Warning        `json:"warnings"` // oldest first
-	Players   map[string]*Seen `json:"players"`  // by accountId
+	Requests  []Request        `json:"requests"`           // newest first
+	Bans      []Ban            `json:"bans"`               // oldest first
+	Warnings  []Warning        `json:"warnings"`           // oldest first
+	Players   map[string]*Seen `json:"players"`            // by accountId
+	Reports   []Report         `json:"reports,omitempty"`  // oldest first
+	Notes     []Note           `json:"notes,omitempty"`    // oldest first
+	Priority  []Entry          `json:"priority,omitempty"` // who goes ahead in the connection queue
 	// Idents remembers which accounts reported each identifier ("steamId:7656…"), so a value another account also
 	// reported (a faked one, or a shared machine) isn't trusted for a ban.
 	Idents map[string]*IdentSeen `json:"idents,omitempty"`
+	// BanResets is when an account was last banned by a ban the full list has dropped since, for the accounts that
+	// still have a warning from before it: an automatic ban doesn't count those warnings again.
+	BanResets map[string]time.Time `json:"banResets,omitempty"`
 }
 
 // IdentSeen is one reported identifier in the index: the accounts that reported it (at most a few) and when it was
@@ -105,7 +111,7 @@ func (w *Whitelist) SetMode(m JoinMode) {
 	w.On, w.AdminsOnly = m != JoinEveryone, m == JoinAdmins
 }
 
-// Entry is one account on the whitelist.
+// Entry is one account on the whitelist or the queue's priority list.
 type Entry struct {
 	AccountID string    `json:"accountId"`
 	Name      string    `json:"name"`
@@ -200,7 +206,8 @@ type Ident struct {
 }
 
 // Ban keeps an account (and the other identifiers it had) off the server until Until, or for good when Until is
-// zero. A lifted ban stays in the list with LiftedBy and LiftedAt.
+// zero. A lifted ban stays in the list with LiftedBy and LiftedAt. Auto marks a ban the server's warning rule made:
+// By is then whoever gave the warning that reached it, not someone who chose to ban.
 type Ban struct {
 	ID        string `json:"id"`
 	AccountID string `json:"accountId"`
@@ -212,6 +219,7 @@ type Ban struct {
 	Until    time.Time `json:"until,omitzero"`
 	LiftedBy string    `json:"liftedBy,omitempty"`
 	LiftedAt time.Time `json:"liftedAt,omitzero"`
+	Auto     bool      `json:"auto,omitempty"`
 }
 
 // Active reports whether the ban still keeps the player out at now.
@@ -297,7 +305,7 @@ func CleanIdent(s string) string {
 	return strings.ToLower(s)
 }
 
-// NewID returns a short random id with a prefix ("b" for bans, "w" for warnings).
+// NewID returns a short random id with a prefix ("b" for bans, "w" for warnings, "r" for reports, "n" for notes).
 func NewID(prefix string) string {
 	b := make([]byte, 5)
 	_, _ = rand.Read(b)
@@ -420,6 +428,7 @@ func (b *Book) Deny(accountID string) (Request, error) {
 // ---------- bans ----------
 
 // AddBan stores a ban. Earlier active bans of the same account are lifted by it, so one account has one active ban.
+// Past maxBans the oldest ban that ended is dropped; the warnings it reset stay reset (see BanResets).
 func (b *Book) AddBan(ban Ban, now time.Time) {
 	for i := range b.Bans {
 		if x := &b.Bans[i]; x.AccountID == ban.AccountID && x.Active(now) {
@@ -432,6 +441,7 @@ func (b *Book) AddBan(ban Ban, now time.Time) {
 		if i < 0 {
 			break
 		}
+		b.keepReset(b.Bans[i])
 		b.Bans = slices.Delete(b.Bans, i, i+1)
 	}
 }
@@ -712,6 +722,11 @@ func (b *Book) NameOf(accountID string) string {
 	}
 	if r, ok := b.Request(accountID); ok {
 		return r.Name
+	}
+	for _, e := range b.Priority {
+		if e.AccountID == accountID {
+			return e.Name
+		}
 	}
 	return ""
 }

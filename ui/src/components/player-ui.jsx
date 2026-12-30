@@ -1,7 +1,8 @@
-import { useState } from "react"
+import { useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
-import { ChevronDownIcon, CopyIcon, GavelIcon, HandIcon, LogOutIcon, ShieldCheckIcon, ShieldMinusIcon, TriangleAlertIcon } from "lucide-react"
+import { ChevronDownIcon, CopyIcon, GavelIcon, HandIcon, InfoIcon, LogOutIcon, PlusIcon, ShieldCheckIcon, ShieldMinusIcon, Trash2Icon, TriangleAlertIcon } from "lucide-react"
+import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -17,8 +18,8 @@ import { ConfirmDialog, ErrorNote, Query } from "@/components/common"
 import { useApi } from "@/hooks/use-api"
 import { api } from "@/lib/api"
 import { copyText } from "@/lib/clipboard"
-import { formatDateTime, formatRelative, formatSeconds, isZeroTime } from "@/lib/format"
-import { useCan } from "@/lib/session"
+import { formatDateTime, formatHours, formatRelative, formatSeconds, isZeroTime } from "@/lib/format"
+import { useCan, useSession } from "@/lib/session"
 import { cn } from "@/lib/utils"
 
 // An Arcane MP account ID is 32 hex characters (the panel lowercases it).
@@ -26,6 +27,7 @@ export const ACCOUNT_RE = /^[0-9a-fA-F]{32}$/
 export const MAX_REASON = 200
 export const MAX_NOTE = 200
 export const MAX_NAME = 64
+const MAX_PLAYER_NOTE = 500
 const MAX_HOURS = 8760
 
 // The identifiers a ban can match besides the account ID. All of them are reported by the player's game client.
@@ -91,6 +93,19 @@ export function Covers({ ban }) {
   )
 }
 
+// AutoBadge marks a ban the server's warning rule made, so it doesn't read as the admin's own decision.
+export function AutoBadge() {
+  const { t } = useTranslation()
+  return (
+    <Badge variant="outline" className="font-normal" title={t("players.bans.autoHelp")}>
+      {t("players.bans.auto")}
+    </Badge>
+  )
+}
+
+// bannedBy says who banned and when. An automatic ban names the admin whose warning set it off.
+export const bannedBy = (t, ban) => t(ban.auto ? "players.bans.autoBy" : "players.detail.byAt", { by: ban.by || "?", when: formatDateTime(ban.at) })
+
 export function banEnd(t, ban) {
   if (isZeroTime(ban.until)) return t("players.bans.permanent")
   return t("players.bans.untilDate", { when: formatDateTime(ban.until) })
@@ -105,28 +120,81 @@ const DURATIONS = [
   { v: "custom", label: "players.dlg.dCustom" },
 ]
 
-// ActionDialog asks for the reason (and for bans, the length) of a kick, warning or ban. With no player given, a ban
-// asks for the account ID and name too (banning someone who isn't online).
-export function ActionDialog({ server, kind, player, onClose, onDone }) {
+// A ban's length as the form holds it: one of DURATIONS, or "custom" with the hours typed. lengthOf makes it from a
+// number of hours, lengthHours turns it back (NaN when what was typed isn't a valid length).
+export const lengthOf = (hours) => (DURATIONS.some((d) => d.v === String(hours)) ? { duration: String(hours), hours: "48" } : { duration: "custom", hours: String(hours) })
+
+export function lengthHours({ duration, hours }) {
+  if (duration !== "custom") return Number(duration)
+  const n = Number(hours)
+  return Number.isInteger(n) && n >= 1 && n <= MAX_HOURS ? n : NaN
+}
+
+export const lengthText = (t, hours) => (hours === 0 ? t("players.bans.permanent") : formatHours(hours))
+
+// LengthField picks how long a ban lasts. With showUntil it also says when a ban given now would end.
+export function LengthField({ id, label, value, onChange, showUntil }) {
+  const { t } = useTranslation()
+  const hours = lengthHours(value)
+  let help = null
+  if (hours === 0) help = t("players.dlg.permHelp")
+  else if (hours > 0) help = showUntil ? t("players.dlg.untilHelp", { when: formatDateTime(new Date(Date.now() + hours * 3600000)) }) : null
+  else help = t("players.dlg.hoursHelp", { max: MAX_HOURS })
+  return (
+    <Field>
+      <FieldLabel id={id}>{label}</FieldLabel>
+      <ToggleGroup type="single" variant="outline" size="sm" value={value.duration} onValueChange={(v) => v && onChange({ ...value, duration: v })} aria-labelledby={id} className="flex-wrap justify-start">
+        {DURATIONS.map((d) => (
+          <ToggleGroupItem key={d.v} value={d.v} className="data-[state=on]:border-foreground data-[state=on]:bg-foreground data-[state=on]:text-background">
+            {t(d.label)}
+          </ToggleGroupItem>
+        ))}
+      </ToggleGroup>
+      {value.duration === "custom" && (
+        <div className="flex items-center gap-2">
+          <Input type="number" inputMode="numeric" min={1} max={MAX_HOURS} step={1} value={value.hours} onChange={(e) => onChange({ ...value, hours: e.target.value })} className="h-8 w-28" aria-label={t("players.dlg.hours")} />
+          <span className="text-sm text-muted-foreground">{t("players.dlg.hours")}</span>
+        </div>
+      )}
+      {help && <FieldDescription>{help}</FieldDescription>}
+    </Field>
+  )
+}
+
+// ActionDialog asks for the reason (and for bans, the length) of a kick, warning or ban. Presets for that action fill
+// both in; the admin still confirms. With no player given, a ban asks for the account ID and name too (banning someone
+// who isn't online).
+export function ActionDialog({ server, kind, player, presets, onClose, onDone }) {
   const { t } = useTranslation()
   const free = !player
   // The player's known identifiers (player.idents, from the panel): trusted ones start ticked, the rest are the
   // admin's call. Nothing else is added to the ban.
   const known = (player?.idents ?? []).filter((i) => ID_LABELS[i.kind] && i.value)
   const [picked, setPicked] = useState(() => Object.fromEntries(known.map((i) => [i.kind, Boolean(i.trusted)])))
-  const [form, setForm] = useState({ accountId: "", name: "", reason: "", duration: "24", hours: "48", steamId: "", discordId: "", hardwareId: "" })
+  const [form, setForm] = useState({ accountId: "", name: "", reason: "", steamId: "", discordId: "", hardwareId: "" })
+  const [length, setLength] = useState(() => lengthOf(24))
   const [pending, setPending] = useState(false)
   const [error, setError] = useState(null)
+  // Where typing starts: the reason, or the account ID when banning someone who isn't in a list. Left to itself the
+  // dialog would start on its first button, a preset.
+  const first = useRef(null)
+  // The server's automatic ban rule, said before a warning is sent: this one may be the warning that bans.
+  const rule = kind === "warn" && server.autoBan?.warnings > 0 ? server.autoBan : null
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }))
   const accountId = free ? form.accountId.trim().toLowerCase() : player.accountId
   const name = free ? form.name.trim() : player.name
-  const hours = form.duration === "custom" ? Number(form.hours) : Number(form.duration)
-  const hoursOk = Number.isInteger(hours) && hours >= 0 && hours <= MAX_HOURS && (form.duration !== "custom" || hours >= 1)
+  const hours = lengthHours(length)
+  const choices = (presets ?? []).filter((p) => p.action === kind)
+  const chosen = (p) => form.reason === p.reason && (kind !== "ban" || hours === p.hours)
+  function pick(p) {
+    set("reason", p.reason)
+    if (kind === "ban") setLength(lengthOf(p.hours))
+  }
   // The identifiers the ban covers: the ticked known ones and whatever was typed under "Other identifiers". A ban
   // takes one value per kind.
   const idents = [...known.filter((i) => picked[i.kind]).map((i) => ({ kind: i.kind, value: i.value })), ...EXTRA_IDS.filter((x) => form[x.key].trim()).map((x) => ({ kind: x.key, value: form[x.key].trim() }))]
   const clash = idents.some((a, i) => idents.some((b, j) => j > i && a.kind === b.kind && a.value !== b.value))
-  const valid = ACCOUNT_RE.test(accountId) && form.reason.trim() && (kind !== "ban" || (hoursOk && !clash))
+  const valid = ACCOUNT_RE.test(accountId) && form.reason.trim() && (kind !== "ban" || (!Number.isNaN(hours) && !clash))
   const shown = name || shortId(accountId)
 
   async function submit(e) {
@@ -141,6 +209,8 @@ export function ActionDialog({ server, kind, player, onClose, onDone }) {
         // A warning for someone who isn't online waits for their next join.
         const res = await api.warnPlayer(server.id, accountId, reason)
         if (res?.delivered === false) done = t("players.dlg.warnQueued", { name: shown })
+        // The server's automatic ban rule may have banned the player for it.
+        if (res?.banned) done = isZeroTime(res.until) ? t("players.dlg.warnBannedPerm", { name: shown }) : t("players.dlg.warnBanned", { name: shown, when: formatDateTime(res.until) })
       } else {
         // the same value ticked and typed counts once
         const unique = idents.filter((a, i) => idents.findIndex((b) => b.kind === a.kind) === i)
@@ -156,10 +226,14 @@ export function ActionDialog({ server, kind, player, onClose, onDone }) {
     }
   }
 
-  const until = kind === "ban" && hoursOk && hours > 0 ? new Date(Date.now() + hours * 3600000) : null
   return (
     <Dialog open onOpenChange={(o) => !o && !pending && onClose()}>
-      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
+      <DialogContent
+        className="max-h-[90dvh] overflow-y-auto sm:max-w-lg"
+        onOpenAutoFocus={(e) => {
+          e.preventDefault()
+          first.current?.focus()
+        }}>
         <form onSubmit={submit} className="grid gap-5">
           <DialogHeader>
             <DialogTitle>{free ? t("players.dlg.banNew") : t(`players.dlg.${kind}Title`, { name: shown })}</DialogTitle>
@@ -170,7 +244,7 @@ export function ActionDialog({ server, kind, player, onClose, onDone }) {
               <div className="grid gap-4 sm:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
                 <Field>
                   <FieldLabel htmlFor="pa-acc">{t("players.accountId")}</FieldLabel>
-                  <Input id="pa-acc" value={form.accountId} onChange={(e) => set("accountId", e.target.value)} className="font-mono" spellCheck={false} autoComplete="off" maxLength={32} required autoFocus aria-invalid={form.accountId !== "" && !ACCOUNT_RE.test(form.accountId.trim())} />
+                  <Input id="pa-acc" ref={first} value={form.accountId} onChange={(e) => set("accountId", e.target.value)} className="font-mono" spellCheck={false} autoComplete="off" maxLength={32} required aria-invalid={form.accountId !== "" && !ACCOUNT_RE.test(form.accountId.trim())} />
                 </Field>
                 <Field>
                   <FieldLabel htmlFor="pa-name">{t("players.name")}</FieldLabel>
@@ -179,30 +253,31 @@ export function ActionDialog({ server, kind, player, onClose, onDone }) {
                 <FieldDescription className="sm:col-span-2">{t("players.accountIdHelp")}</FieldDescription>
               </div>
             )}
-            <Field>
-              <FieldLabel htmlFor="pa-reason">{t("players.dlg.reason")}</FieldLabel>
-              <Textarea id="pa-reason" value={form.reason} onChange={(e) => set("reason", e.target.value)} maxLength={MAX_REASON} rows={2} required autoFocus={!free} placeholder={t(`players.dlg.${kind}Placeholder`)} />
-              <FieldDescription>{t(`players.dlg.${kind}ReasonHelp`)}</FieldDescription>
-            </Field>
-            {kind === "ban" && (
+            {choices.length > 0 && (
               <Field>
-                <FieldLabel id="pa-dur">{t("players.dlg.duration")}</FieldLabel>
-                <ToggleGroup type="single" variant="outline" size="sm" value={form.duration} onValueChange={(v) => v && set("duration", v)} aria-labelledby="pa-dur" className="flex-wrap justify-start">
-                  {DURATIONS.map((d) => (
-                    <ToggleGroupItem key={d.v} value={d.v} className="data-[state=on]:border-foreground data-[state=on]:bg-foreground data-[state=on]:text-background">
-                      {t(d.label)}
-                    </ToggleGroupItem>
+                <FieldLabel id="pa-presets">{t("players.dlg.presets")}</FieldLabel>
+                <div role="group" aria-labelledby="pa-presets" className="flex max-h-32 flex-wrap gap-2 overflow-y-auto">
+                  {choices.map((p) => (
+                    <Button key={p.id} type="button" size="sm" variant="outline" aria-pressed={chosen(p)} title={p.reason} onClick={() => pick(p)} className="max-w-full aria-pressed:border-foreground aria-pressed:bg-muted">
+                      <span className="truncate">{p.label}</span>
+                      {kind === "ban" && <span className="font-normal text-muted-foreground">{lengthText(t, p.hours)}</span>}
+                    </Button>
                   ))}
-                </ToggleGroup>
-                {form.duration === "custom" && (
-                  <div className="flex items-center gap-2">
-                    <Input type="number" inputMode="numeric" min={1} max={MAX_HOURS} step={1} value={form.hours} onChange={(e) => set("hours", e.target.value)} className="h-8 w-28" aria-label={t("players.dlg.hours")} />
-                    <span className="text-sm text-muted-foreground">{t("players.dlg.hours")}</span>
-                  </div>
-                )}
-                <FieldDescription>{hours === 0 && hoursOk ? t("players.dlg.permHelp") : until ? t("players.dlg.untilHelp", { when: formatDateTime(until) }) : t("players.dlg.hoursHelp", { max: MAX_HOURS })}</FieldDescription>
+                </div>
               </Field>
             )}
+            <Field>
+              <FieldLabel htmlFor="pa-reason">{t("players.dlg.reason")}</FieldLabel>
+              <Textarea id="pa-reason" ref={free ? undefined : first} value={form.reason} onChange={(e) => set("reason", e.target.value)} maxLength={MAX_REASON} rows={2} required placeholder={t(`players.dlg.${kind}Placeholder`)} />
+              <FieldDescription>{t(`players.dlg.${kind}ReasonHelp`)}</FieldDescription>
+            </Field>
+            {rule && (
+              <Alert>
+                <InfoIcon aria-hidden="true" />
+                <AlertDescription>{rule.days > 0 ? t("players.dlg.autoBanWithin", { warnings: rule.warnings, count: rule.days }) : t("players.dlg.autoBanEver", { warnings: rule.warnings })}</AlertDescription>
+              </Alert>
+            )}
+            {kind === "ban" && <LengthField id="pa-dur" label={t("players.dlg.duration")} value={length} onChange={setLength} showUntil />}
             {kind === "ban" && known.length > 0 && (
               <Field>
                 <FieldLabel id="pa-ids">{t("players.idents.title")}</FieldLabel>
@@ -267,9 +342,17 @@ export function ActionDialog({ server, kind, player, onClose, onDone }) {
   )
 }
 
-// WhitelistDialog adds a player to the whitelist; with a player given, only the note is asked for.
-export function WhitelistDialog({ server, player, onClose, onDone }) {
+// The lists a player can be put on: where their texts are and how to add someone.
+const LISTS = {
+  whitelist: { ns: "players.wl", add: api.addWhitelist },
+  priority: { ns: "players.prio", add: api.addPriority },
+}
+
+// ListDialog adds a player to the whitelist or the queue's priority list; with a player given, only the note is asked
+// for.
+export function ListDialog({ server, list, player, onClose, onDone }) {
   const { t } = useTranslation()
+  const { ns, add } = LISTS[list]
   const [form, setForm] = useState({ accountId: player?.accountId ?? "", name: player?.name ?? "", note: "" })
   const [pending, setPending] = useState(false)
   const [error, setError] = useState(null)
@@ -281,8 +364,8 @@ export function WhitelistDialog({ server, player, onClose, onDone }) {
     setPending(true)
     setError(null)
     try {
-      await api.addWhitelist(server.id, { accountId, name: form.name.trim(), note: form.note.trim() })
-      toast.success(t("players.wl.added", { name: form.name.trim() || shortId(accountId) }))
+      await add(server.id, { accountId, name: form.name.trim(), note: form.note.trim() })
+      toast.success(t(`${ns}.added`, { name: form.name.trim() || shortId(accountId) }))
       onDone?.()
       onClose()
     } catch (err) {
@@ -297,8 +380,8 @@ export function WhitelistDialog({ server, player, onClose, onDone }) {
       <DialogContent className="sm:max-w-lg">
         <form onSubmit={submit} className="grid gap-5">
           <DialogHeader>
-            <DialogTitle>{player ? t("players.wl.addTitleFor", { name: player.name || shortId(player.accountId) }) : t("players.wl.addTitle")}</DialogTitle>
-            <DialogDescription>{t("players.wl.addText")}</DialogDescription>
+            <DialogTitle>{player ? t(`${ns}.addTitleFor`, { name: player.name || shortId(player.accountId) }) : t(`${ns}.addTitle`)}</DialogTitle>
+            <DialogDescription>{t(`${ns}.addText`)}</DialogDescription>
           </DialogHeader>
           <FieldGroup>
             {!player && (
@@ -319,7 +402,7 @@ export function WhitelistDialog({ server, player, onClose, onDone }) {
                 {t("players.wl.note")}
                 <span className="font-normal text-muted-foreground">{t("players.dlg.optional")}</span>
               </FieldLabel>
-              <Input id="wl-note" value={form.note} onChange={(e) => set("note", e.target.value)} maxLength={MAX_NOTE} placeholder={t("players.wl.notePlaceholder")} autoFocus={Boolean(player)} />
+              <Input id="wl-note" value={form.note} onChange={(e) => set("note", e.target.value)} maxLength={MAX_NOTE} placeholder={t(`${ns}.notePlaceholder`)} autoFocus={Boolean(player)} />
             </Field>
             <ErrorNote error={error} />
           </FieldGroup>
@@ -356,6 +439,17 @@ export function matchedBy(entry) {
 
 const ID_LABEL = { steamId: "players.ids.steam", discordId: "players.ids.discord", hardwareId: "players.ids.hardware" }
 
+// The panel writes a ban's log detail as "<hours>h: <reason>", or "permanent: <reason>", with ", automatic" after the
+// length when the server's warning rule made the ban. banDetail reads that; null for anything else (another action,
+// or an entry in a shape this page doesn't know).
+const BAN_DETAIL = /^(?:(\d+)h|permanent)(, automatic)?: ([\s\S]*)$/
+
+export function banDetail(entry) {
+  if (entry.action !== "ban" || typeof entry.detail !== "string") return null
+  const m = BAN_DETAIL.exec(entry.detail)
+  return m && { hours: Number(m[1] ?? 0), auto: Boolean(m[2]), reason: m[3] }
+}
+
 // LogAction renders what a log entry did; an attempt by a banned player to get in with another account stands out.
 export function LogAction({ entry }) {
   const { t } = useTranslation()
@@ -373,14 +467,25 @@ export function LogAction({ entry }) {
     )
   }
   if (entry.action === "rejected" && REJECT_WHY.includes(entry.detail)) return <span>{t(`players.log.rejected.${entry.detail}`)}</span>
+  if (banDetail(entry)?.auto)
+    return (
+      <span className="inline-flex flex-wrap items-center gap-1.5">
+        {t("players.log.actions.ban")}
+        <AutoBadge />
+      </span>
+    )
   return <span>{t(`players.log.actions.${key}`, { defaultValue: entry.action })}</span>
 }
 
 const REJECT_WHY = ["whitelist", "adminsOnly", "ban", "starting"]
 
-// shownDetail is the detail worth a column of its own: not what LogAction already says.
-export function shownDetail(entry) {
+// shownDetail is the detail worth a column of its own: not what LogAction already says, and not a report's bare id.
+// A ban's length is written out ("7 days: Cheating"); a detail it can't read is shown as it is.
+export function shownDetail(t, entry) {
+  if (entry.action === "report" || entry.action.startsWith("report.")) return ""
   if (entry.action === "ban.evade" || (entry.action === "rejected" && REJECT_WHY.includes(entry.detail))) return ""
+  const ban = banDetail(entry)
+  if (ban) return t("players.log.banDetail", { length: lengthText(t, ban.hours), reason: ban.reason })
   return logDetail(entry.detail)
 }
 
@@ -408,23 +513,135 @@ function Stat({ label, children }) {
   )
 }
 
+// Notes are what staff wrote down about a player; players never see them. The note being written (draft: null while
+// there is none) is kept by the sheet, which asks before closing would lose it.
+function Notes({ server, accountId, notes, draft, setDraft, draftRef, onChanged }) {
+  const { t } = useTranslation()
+  const can = useCan()
+  const { user } = useSession()
+  const writing = draft !== null
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState(null)
+  const [removing, setRemoving] = useState(null)
+  const canWrite = can("players.kick")
+  const canRemove = (n) => can("players.ban") || (canWrite && n.by === user.username)
+
+  function stop() {
+    setDraft(null)
+    setError(null)
+  }
+
+  async function save(e) {
+    e.preventDefault()
+    setPending(true)
+    setError(null)
+    try {
+      await api.addNote(server.id, accountId, draft.trim())
+      toast.success(t("players.notes.saved"))
+      stop()
+      onChanged()
+    } catch (err) {
+      setError(err)
+    } finally {
+      setPending(false)
+    }
+  }
+
+  return (
+    <section className="space-y-2">
+      <div className="flex min-h-7 items-center justify-between gap-3">
+        <h3 className="text-sm font-medium">{t("players.notes.title", { n: notes.length })}</h3>
+        {canWrite && !writing && (
+          <Button size="xs" variant="outline" onClick={() => setDraft("")}>
+            <PlusIcon aria-hidden="true" />
+            {t("players.notes.add")}
+          </Button>
+        )}
+      </div>
+      {writing && (
+        <form onSubmit={save} className="space-y-2">
+          <Textarea ref={draftRef} value={draft} onChange={(e) => setDraft(e.target.value)} maxLength={MAX_PLAYER_NOTE} rows={3} autoFocus aria-label={t("players.notes.label")} aria-describedby="note-help" />
+          <ErrorNote error={error} />
+          <div className="flex items-center justify-end gap-2">
+            <p id="note-help" className="mr-auto text-xs text-muted-foreground">
+              {t("players.notes.help")}
+            </p>
+            <Button type="button" size="sm" variant="ghost" onClick={stop} disabled={pending}>
+              {t("common.cancel")}
+            </Button>
+            <Button type="submit" size="sm" disabled={pending || !draft.trim()}>
+              {pending && <Spinner />}
+              {t("common.save")}
+            </Button>
+          </div>
+        </form>
+      )}
+      {notes.length ? (
+        <ul className="divide-y rounded-lg border">
+          {notes.map((n) => (
+            <li key={n.id} className="flex items-start gap-2 px-3 py-2">
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <p className="text-sm wrap-anywhere whitespace-pre-wrap">{n.text}</p>
+                <p className="text-xs text-muted-foreground">{t("players.detail.byAt", { by: n.by, when: formatDateTime(n.at) })}</p>
+              </div>
+              {canRemove(n) && (
+                <Button size="icon-xs" variant="ghost" onClick={() => setRemoving(n)} aria-label={t("players.notes.remove")}>
+                  <Trash2Icon aria-hidden="true" />
+                </Button>
+              )}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        !writing && <p className="text-sm text-muted-foreground">{t("players.notes.empty")}</p>
+      )}
+      <ConfirmDialog
+        open={Boolean(removing)}
+        onOpenChange={(o) => !o && setRemoving(null)}
+        title={t("players.notes.removeTitle")}
+        description={t("players.notes.removeText")}
+        confirmLabel={t("players.notes.remove")}
+        destructive
+        onConfirm={async () => {
+          await api.removeNote(server.id, accountId, removing.id)
+          toast.success(t("players.notes.removed"))
+          onChanged()
+        }}
+      />
+    </section>
+  )
+}
+
 // PlayerSheet: everything the panel knows about one player, with the actions the user may take.
 export function PlayerSheet({ server, player, caps, onClose, onAction, onChanged }) {
   const { t } = useTranslation()
   const can = useCan()
   // 404: the panel knows nothing about this account yet (e.g. only typed into a ban).
   const query = useApi(
-    () => api.player(server.id, player.accountId).catch((err) => (err.status === 404 ? { accountId: player.accountId, seen: null, online: null, whitelisted: false, warnings: [], bans: [], log: [] } : Promise.reject(err))),
+    () => api.player(server.id, player.accountId).catch((err) => (err.status === 404 ? { accountId: player.accountId, seen: null, online: null, whitelisted: false, warnings: [], bans: [], notes: [], log: [] } : Promise.reject(err))),
     [server.id, player.accountId],
     { poll: 10000 },
   )
   const [unlisting, setUnlisting] = useState(false)
   const [lifting, setLifting] = useState(null)
+  // The note being written, and what the user did that would lose it: "note" (Escape, which gives up the note only)
+  // or "sheet" (the close button or a click outside, which close the sheet as well). Both ask first.
+  const [draft, setDraft] = useState(null)
+  const [leaving, setLeaving] = useState(null)
+  const draftRef = useRef(null)
+  const unsaved = Boolean(draft?.trim())
   const reload = () => (query.reload(), onChanged?.())
 
   return (
-    <Sheet open onOpenChange={(o) => !o && onClose()}>
-      <SheetContent className="w-full gap-0 overflow-y-auto sm:max-w-lg">
+    <Sheet open onOpenChange={(o) => !o && (unsaved ? setLeaving("sheet") : onClose())}>
+      {/* Full width on a phone; the sheet's own w-3/4 is written for its side, so plain w-full loses to it. */}
+      <SheetContent
+        className="gap-0 overflow-y-auto data-[side=right]:w-full"
+        onEscapeKeyDown={(e) => {
+          if (!unsaved) return
+          e.preventDefault()
+          setLeaving("note")
+        }}>
         <SheetHeader className="border-b">
           <SheetTitle className="pr-8 break-words">{query.data?.seen?.name || player.name || shortId(player.accountId)}</SheetTitle>
           <SheetDescription asChild>
@@ -492,6 +709,7 @@ export function PlayerSheet({ server, player, caps, onClose, onAction, onChanged
                   ) : (
                     <p className="text-sm text-muted-foreground">{t("players.detail.neverSeen")}</p>
                   )}
+                  <Notes server={server} accountId={player.accountId} notes={d.notes ?? []} draft={draft} setDraft={setDraft} draftRef={draftRef} onChanged={reload} />
                   <section className="space-y-2">
                     <h3 className="text-sm font-medium">{t("players.detail.ids")}</h3>
                     <dl className="divide-y rounded-lg border text-sm">
@@ -555,8 +773,11 @@ export function PlayerSheet({ server, player, caps, onClose, onAction, onChanged
                                 </Badge>
                               )}
                             </div>
-                            <p className="text-xs text-muted-foreground">
-                              {t("players.detail.byAt", { by: b.by, when: formatDateTime(b.at) })} · {pastLine(t, b)}
+                            <p className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-muted-foreground">
+                              {b.auto && <AutoBadge />}
+                              <span>
+                                {bannedBy(t, b)} · {pastLine(t, b)}
+                              </span>
                             </p>
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <Covers ban={b} />
@@ -585,7 +806,11 @@ export function PlayerSheet({ server, player, caps, onClose, onAction, onChanged
                             <Actor entry={e} />
                             <LogAction entry={e} />
                             {e.target && e.target !== e.actor && <span className="text-muted-foreground">· {e.target}</span>}
-                            {shownDetail(e) && <span className="w-full truncate text-xs text-muted-foreground">{shownDetail(e)}</span>}
+                            {shownDetail(t, e) && (
+                              <span className="w-full truncate text-xs text-muted-foreground" title={shownDetail(t, e)}>
+                                {shownDetail(t, e)}
+                              </span>
+                            )}
                           </li>
                         ))}
                       </ul>
@@ -611,6 +836,25 @@ export function PlayerSheet({ server, player, caps, onClose, onAction, onChanged
           }}
         />
         <LiftDialog server={server} ban={lifting} onClose={() => setLifting(null)} onDone={reload} />
+        <ConfirmDialog
+          open={Boolean(leaving)}
+          onOpenChange={(o) => !o && setLeaving(null)}
+          title={t("players.notes.discardTitle")}
+          description={t("players.notes.discardText")}
+          confirmLabel={t("players.notes.discard")}
+          cancelLabel={t("players.notes.keep")}
+          destructive
+          onConfirm={() => {
+            setDraft(null)
+            if (leaving === "sheet") onClose()
+          }}
+          // "Keep writing" goes back into the note, wherever the focus was when the question came up.
+          onCloseAutoFocus={(e) => {
+            if (!draftRef.current) return
+            e.preventDefault()
+            draftRef.current.focus()
+          }}
+        />
       </SheetContent>
     </Sheet>
   )

@@ -1,9 +1,3 @@
-var __defProp = Object.defineProperty;
-var __export = (target, all) => {
-  for (var name in all)
-    __defProp(target, name, { get: all[name], enumerable: true });
-};
-
 // src/shared/protocol.ts
 var RESOURCE = "latchadmin";
 var NET = {
@@ -18,6 +12,8 @@ var NET = {
   // ActResult for an act request
   warn: "latchadmin:warn",
   // WarnCard
+  alert: "latchadmin:alert",
+  // Alert: something an admin should see now, menu open or not
   self: "latchadmin:self",
   // SelfState (noclip, godmode, invisible, speed)
   // client -> server
@@ -33,6 +29,7 @@ var PERMS = [
   "players.whitelist",
   "players.kick",
   "players.ban",
+  "players.reports",
   "ingame.self",
   "ingame.players",
   "ingame.world",
@@ -87,25 +84,35 @@ var OP_PERM = {
   "request.approve": "players.whitelist",
   "request.deny": "players.whitelist",
   lists: "players.any",
-  history: "players.history"
+  history: "players.history",
+  reports: "players.reports",
+  "report.claim": "players.reports",
+  "report.close": "players.reports",
+  "report.reopen": "players.reports",
+  "note.add": "players.kick",
+  "note.remove": "players.moderate"
 };
 var ACCOUNT_RE = /^[0-9a-f]{32}$/;
 var BAN_HOURS_MAX = 8760;
-var LIMITS = { reason: 200, name: 64, title: 100, text: 500 };
+var LIMITS = { reason: 200, name: 64, title: 100, text: 500, note: 500, outcome: 200, reportMin: 5, reportMax: 300, reportsOpen: 5 };
+var PRESETS_MAX = 50;
 function hasPerm(perms, need2) {
   if (need2 === null) return perms.length > 0;
   if (need2 === "players.any") return perms.some((p) => p.startsWith("players."));
   if (need2 === "players.history") return perms.includes("players.view") || perms.includes("players.ban");
+  if (need2 === "players.moderate") return perms.includes("players.kick") || perms.includes("players.ban");
   if (perms.includes(need2)) return true;
   return need2 === "ingame.self" && perms.includes("ingame.players");
 }
 function clip(value, max) {
   return typeof value === "string" ? value.trim().slice(0, max) : "";
 }
-function parse(raw) {
+var FROM_CLIENT_MAX = 16384;
+var FROM_SERVER_MAX = 8 << 20;
+function parse(raw, max = FROM_CLIENT_MAX) {
   try {
     if (typeof raw === "string") {
-      if (raw.length > 16384) return void 0;
+      if (raw.length > max) return void 0;
       return JSON.parse(raw);
     }
     return raw === null || raw === void 0 ? void 0 : raw;
@@ -117,18 +124,6 @@ function fill(template, values) {
   return template.replace(/\{(\w+)\}/g, (m, k) => k in values ? values[k] : m);
 }
 
-// src/server/api.ts
-var api_exports = {};
-__export(api_exports, {
-  LABEL_RE: () => LABEL_RE,
-  SCRIPT_LIMITS: () => SCRIPT_LIMITS,
-  UNNAMED: () => UNNAMED,
-  exportsTable: () => exportsTable,
-  onlineOf: () => onlineOf,
-  register: () => register,
-  resetLimits: () => resetLimits
-});
-
 // src/server/game.ts
 var G = globalThis;
 var log = (text2) => {
@@ -137,16 +132,16 @@ var log = (text2) => {
   } catch {
   }
 };
-function has(obj, method) {
+function has(obj2, method) {
   try {
-    return !!obj && typeof obj[method] === "function";
+    return !!obj2 && typeof obj2[method] === "function";
   } catch {
     return false;
   }
 }
-function read(obj, key) {
+function read(obj2, key) {
   try {
-    return obj ? obj[key] : void 0;
+    return obj2 ? obj2[key] : void 0;
   } catch {
     return void 0;
   }
@@ -187,8 +182,8 @@ function players() {
   }
   return null;
 }
-function str(obj, key, max = 256) {
-  const v = read(obj, key);
+function str(obj2, key, max = 256) {
+  const v = read(obj2, key);
   return typeof v === "string" ? v.slice(0, max) : typeof v === "number" && Number.isFinite(v) ? String(v) : "";
 }
 function accountOf(p) {
@@ -225,6 +220,14 @@ function emit(p, event, payload2) {
   } catch {
     return false;
   }
+}
+function tell(p, line2) {
+  try {
+    if (has(p, "sendChat")) return void p.sendChat(line2);
+    if (has(G.Chat, "sendToPlayer")) return void G.Chat.sendToPlayer(p, line2);
+  } catch {
+  }
+  emit(p, NET.result, { req: 0, ok: true, message: line2 });
 }
 function position(p) {
   const pos = read(p, "position");
@@ -303,24 +306,8 @@ function worldState() {
 var Events = G.Events;
 var World = G.World;
 var Exports = G.Exports;
-var Chat = G.Chat;
 
 // src/server/sync.ts
-var sync_exports = {};
-__export(sync_exports, {
-  DEFAULT_TEXTS: () => DEFAULT_TEXTS,
-  activeBan: () => activeBan,
-  admin: () => admin,
-  apply: () => apply,
-  current: () => current,
-  formatUntil: () => formatUntil,
-  matchBan: () => matchBan,
-  parseSync: () => parseSync,
-  shields: () => shields,
-  text: () => text,
-  usable: () => usable,
-  waitFor: () => waitFor
-});
 var DEFAULT_TEXTS = {
   notWhitelisted: "You're not on this server's whitelist. Your request was sent to the admins.",
   adminsOnly: "Only admins can join this server right now.",
@@ -332,7 +319,18 @@ var DEFAULT_TEXTS = {
   kicked: "Kicked: {reason}",
   warnLabel: "Warning",
   warnFrom: "Warning from {by}",
-  warnAck: "I understand"
+  warnAck: "I understand",
+  queueWait: "You're {position} of {total} in line. Keep this window open.",
+  queueFull: "The server and its queue are full. Try again in a few minutes.",
+  reportSent: "Your report was sent to the admins.",
+  reportClaimed: "{by} is looking at your report.",
+  reportClosed: "Your report was closed. Thanks for telling us.",
+  reportTooShort: "Write a little more, so the admins know what happened.",
+  reportTooMany: "Too many reports. Wait a few minutes.",
+  reportTooManyOpen: "You already have {count} reports waiting. You can send another when one is closed.",
+  reportFailed: "Your report couldn't be sent. Try again in a moment.",
+  reportUsage: "Use /{command} and what happened, for example who and where.",
+  reportAlert: "New report from {name}"
 };
 var current = null;
 var s = (v, max = 256) => typeof v === "string" ? v.slice(0, max) : "";
@@ -341,6 +339,39 @@ function ids(v) {
   const out = /* @__PURE__ */ new Set();
   if (Array.isArray(v)) {
     for (const id of v) if (typeof id === "string" && ACCOUNT_RE.test(id.toLowerCase())) out.add(id.toLowerCase());
+  }
+  return out;
+}
+var obj = (v) => v && typeof v === "object" ? v : {};
+var whole = (v, min, max, otherwise) => typeof v === "number" && Number.isInteger(v) && v >= min && v <= max ? v : otherwise;
+var QUEUE_MAX_DEFAULT = 300;
+function parseQueue(v) {
+  const q = obj(v);
+  const slots = whole(q.slots, 0, 1e5, 0);
+  return {
+    on: q.on === true,
+    slots,
+    // at least one slot stays open to everyone, whatever the settings say
+    reserved: Math.min(whole(q.reserved, 0, 1e5, 0), Math.max(0, slots - 1)),
+    max: whole(q.max, 1, 1e5, QUEUE_MAX_DEFAULT),
+    priority: ids(q.priority)
+  };
+}
+var REPORT_COMMAND_RE = /^[a-z0-9_-]{2,20}$/;
+function parseReports(v) {
+  const r = obj(v);
+  const command2 = s(r.command, 32).toLowerCase();
+  return { on: r.on === true, command: REPORT_COMMAND_RE.test(command2) && command2 !== "latchadmin" ? command2 : "report" };
+}
+function parsePresets(v) {
+  const out = [];
+  for (const x of Array.isArray(v) ? v : []) {
+    const p = obj(x);
+    const label = clip(p.label, 40);
+    const reason = clip(p.reason, LIMITS.reason);
+    if (!label || !reason || !["warn", "kick", "ban"].includes(p.action)) continue;
+    out.push({ id: clip(p.id, 64), label, reason, action: p.action, hours: p.action === "ban" ? whole(p.hours, 0, BAN_HOURS_MAX, 0) : 0 });
+    if (out.length >= PRESETS_MAX) break;
   }
   return out;
 }
@@ -395,6 +426,9 @@ function parseSync(raw) {
     whitelist,
     bans,
     admins,
+    queue: parseQueue(r.queue),
+    reports: parseReports(r.reports),
+    presets: parsePresets(r.presets),
     texts
   };
 }
@@ -411,18 +445,19 @@ function waitFor(ms, stop) {
   return new Promise((resolve) => {
     const done = (v) => {
       waiters.delete(ready);
-      clearTimeout(timer2);
+      clearTimeout(timer3);
       clearInterval(check3);
       resolve(v);
     };
     const ready = () => done(true);
     waiters.add(ready);
-    const timer2 = setTimeout(() => done(!!current), ms);
+    const timer3 = setTimeout(() => done(!!current), ms);
     const check3 = setInterval(() => {
       if (stop && stop()) done(!!current);
     }, 500);
   });
 }
+var inForce = (off2) => current ? current.whitelistOn || current.bans.length > 0 : !off2;
 var text = (key) => (current ? current.texts[key] : void 0) ?? DEFAULT_TEXTS[key] ?? key;
 function admin(accountId) {
   return accountId && current?.admins.get(accountId) || null;
@@ -567,17 +602,17 @@ function dropGuardsOf(resource) {
 }
 function bounded(p) {
   return new Promise((resolve) => {
-    const timer2 = setTimeout(() => {
+    const timer3 = setTimeout(() => {
       log(`A guard took longer than ${GUARD_TIMEOUT_MS} ms and was skipped.`);
       resolve(void 0);
     }, GUARD_TIMEOUT_MS);
     p.then(
       (v) => {
-        clearTimeout(timer2);
+        clearTimeout(timer3);
         resolve(v);
       },
       (error) => {
-        clearTimeout(timer2);
+        clearTimeout(timer3);
         log(`A guard failed and was skipped: ${String(error)}`);
         resolve(void 0);
       }
@@ -604,16 +639,6 @@ async function check(name, origin, target, fields = {}) {
 }
 
 // src/server/panel.ts
-var panel_exports = {};
-__export(panel_exports, {
-  BATCH_BYTES: () => BATCH_BYTES,
-  call: () => call,
-  off: () => off,
-  onOff: () => onOff,
-  pollLoop: () => pollLoop,
-  report: () => report,
-  started: () => started
-});
 function fromEnv() {
   try {
     if (typeof process === "undefined" || !process.env) return { base: "", key: "" };
@@ -693,9 +718,9 @@ var enc = typeof TextEncoder === "function" ? new TextEncoder() : null;
 var byteSize = (s2) => enc ? enc.encode(s2).length : s2.length * 3;
 function report(event) {
   if (!started || off) return;
-  if (event.type === "players") {
+  if (event.type === "players" || event.type === "queue") {
     for (let i = queue.length - 1; i >= inflight; i--)
-      if (queue[i].type === "players") {
+      if (queue[i].type === event.type) {
         queue.splice(i, 1);
         sizes.splice(i, 1);
       }
@@ -703,9 +728,9 @@ function report(event) {
   queue.push(event);
   sizes.push(byteSize(JSON.stringify(event)) + 1);
   if (queue.length > MAX_QUEUE) {
-    const drop = Math.min(queue.length - MAX_QUEUE, queue.length - inflight - 1);
-    queue.splice(inflight, drop);
-    sizes.splice(inflight, drop);
+    const drop2 = Math.min(queue.length - MAX_QUEUE, queue.length - inflight - 1);
+    queue.splice(inflight, drop2);
+    sizes.splice(inflight, drop2);
   }
   schedule(250);
 }
@@ -790,11 +815,11 @@ async function call(op, actor, args) {
       return { ok: false, error: "The latchadmin resource is turned off in LatchAdmin." };
     }
     if (res.status === 401) return { ok: false, error: "LatchAdmin didn't accept this server's key." };
-    if (res.status === 429) return { ok: false, error: "Too many requests. Try again in a moment." };
+    if (res.status === 429) return { ok: false, error: "Too many requests. Try again in a moment.", code: "rateLimited" };
     if (!res.ok) return { ok: false, error: "LatchAdmin didn't answer. Try again." };
     const body = await res.json();
     if (!body || typeof body !== "object") return { ok: false, error: "LatchAdmin didn't answer. Try again." };
-    return { ok: body.ok === true, data: body.data, error: typeof body.error === "string" ? body.error.slice(0, 300) : void 0 };
+    return { ok: body.ok === true, data: body.data, error: typeof body.error === "string" ? body.error.slice(0, 300) : void 0, code: typeof body.code === "string" ? body.code.slice(0, 64) : void 0 };
   } catch {
     return { ok: false, error: "LatchAdmin didn't answer. Try again." };
   }
@@ -809,6 +834,11 @@ var scriptTools = /* @__PURE__ */ new Map();
 var pendingWarns = /* @__PURE__ */ new Map();
 var shownWarns = /* @__PURE__ */ new Map();
 var HOLD_OWNER = "latchadmin";
+function closeMenu(o, origin) {
+  if (!menuOpen.delete(o.key)) return false;
+  fire("menuClosed", origin, ref(o));
+  return true;
+}
 function track(p) {
   const key = playerKey(p);
   const known = online.get(key);
@@ -817,13 +847,14 @@ function track(p) {
     return { entry: known, added: false };
   }
   noteAccount(p);
-  const entry = { p, key, accountId: accountOf(p), name: nameOf(p), since: Date.now(), ready: false, me: "" };
+  const entry = { p, key, accountId: accountOf(p), name: nameOf(p), since: Date.now(), ready: false, joined: false, me: "" };
   online.set(key, entry);
   return { entry, added: true };
 }
 function untrack(p) {
   const key = playerKey(p);
   const entry = online.get(key) ?? null;
+  if (entry) closeMenu(entry, { source: "game" });
   online.delete(key);
   self.delete(key);
   frozen.delete(key);
@@ -881,7 +912,17 @@ function mePayload(o) {
   const a = admin(o.accountId);
   const c = caps();
   if (!a || !current || !c.menu || off) return { admin: false };
-  return { admin: true, user: a.user, perms: a.perms, menuKey: current.menuKey, caps: c };
+  const s2 = current;
+  const presets = s2.presets.filter((p) => a.perms.includes(p.action === "ban" ? "players.ban" : "players.kick"));
+  return {
+    admin: true,
+    user: a.user,
+    perms: a.perms,
+    menuKey: s2.menuKey,
+    caps: c,
+    ...a.perms.includes("players.reports") ? { reports: s2.reports } : {},
+    ...presets.length ? { presets } : {}
+  };
 }
 function sendMe(o, force = false) {
   if (!o.ready) return;
@@ -889,7 +930,7 @@ function sendMe(o, force = false) {
   const json = JSON.stringify(me);
   if (!force && json === o.me) return;
   o.me = json;
-  if (!me.admin) menuOpen.delete(o.key);
+  if (!me.admin) closeMenu(o, { source: "panel" });
   emit(o.p, NET.me, me);
 }
 function deliverWarns(o) {
@@ -903,6 +944,112 @@ function deliverWarns(o) {
     shown.add(card.warnId);
     emit(o.p, NET.warn, card);
   }
+}
+
+// src/server/reports.ts
+var WINDOW_MS = 10 * 6e4;
+var PER_WINDOW = 3;
+var TRIES_PER_WINDOW = 6;
+var NEAR_CM = 5e3;
+var NEAR_MAX = 5;
+var sent = /* @__PURE__ */ new Map();
+function recent(accountId, now) {
+  for (const [k, list2] of sent) if (!list2.some((t) => now - t.at < WINDOW_MS)) sent.delete(k);
+  return (sent.get(accountId) ?? []).filter((t) => now - t.at < WINDOW_MS);
+}
+function isCommand(cmd) {
+  const r = current?.reports;
+  return !!r && r.on && !off && cmd === r.command;
+}
+var BLANK = /[\p{Cf}\u115f\u1160\u3164\uffa0\u2800]/gu;
+var MARK = /[\p{Mn}\p{Me}]/gu;
+var MARK_PILE = /([\p{Mn}\p{Me}]{4})[\p{Mn}\p{Me}]+/gu;
+function textOf(message, args) {
+  const whole2 = typeof message === "string" ? message.trim().replace(/^\S+\s*/, "") : "";
+  const raw = whole2 || (Array.isArray(args) ? args.map((a) => String(a)).join(" ") : "");
+  const clean = raw.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, " ").replace(BLANK, "").replace(MARK_PILE, "$1").replace(/\s+/g, " ").trim();
+  return Array.from(clean).slice(0, LIMITS.reportMax).join("").trim();
+}
+var shownLength = (text2) => Array.from(text2.replace(MARK, "")).length;
+function worldOf(p) {
+  try {
+    return p.virtualWorld;
+  } catch {
+    return void 0;
+  }
+}
+function nearby(me) {
+  const at = position(me.p);
+  if (!at) return [];
+  const area = areaOf(me.p);
+  const world = worldOf(me.p);
+  const out = [];
+  for (const o of online.values()) {
+    if (o.key === me.key || !o.accountId || o.accountId === me.accountId) continue;
+    try {
+      const pos = position(o.p);
+      if (!pos || areaOf(o.p) !== area || worldOf(o.p) !== world) continue;
+      const cm = Math.hypot(pos.x - at.x, pos.y - at.y, pos.z - at.z);
+      if (cm <= NEAR_CM) out.push({ accountId: o.accountId, name: o.name, cm });
+    } catch {
+    }
+  }
+  return out.sort((a, b) => a.cm - b.cm).slice(0, NEAR_MAX).map(({ accountId, name, cm }) => ({ accountId, name, distance: Math.round(cm / 100) }));
+}
+var reporters = /* @__PURE__ */ new Map();
+function remember(id, accountId, name) {
+  if (typeof id !== "string" || !id || typeof accountId !== "string" || !accountId) return;
+  reporters.delete(id);
+  reporters.set(id, { accountId, name: typeof name === "string" ? name.slice(0, LIMITS.name) : "" });
+  if (reporters.size > 500) reporters.delete(reporters.keys().next().value);
+}
+var claims = /* @__PURE__ */ new Map();
+function newClaim(id, claimedAt) {
+  if (typeof claimedAt !== "string" || !claimedAt) return true;
+  const known = claims.get(id) === claimedAt;
+  claims.delete(id);
+  claims.set(id, claimedAt);
+  if (claims.size > 500) claims.delete(claims.keys().next().value);
+  return !known;
+}
+var reporterOf = (id) => reporters.get(id) ?? null;
+function alertAdmins(alert, except = "") {
+  for (const o of online.values()) {
+    if (except && o.accountId === except) continue;
+    const a = admin(o.accountId);
+    if (a && hasPerm(a.perms, "players.reports")) emit(o.p, NET.alert, alert);
+  }
+}
+var REFUSALS = { rateLimited: "reportTooMany", tooShort: "reportTooShort", tooManyOpen: "reportTooManyOpen" };
+function refusal(r) {
+  const key = REFUSALS[r.code ?? ""] ?? "reportFailed";
+  if (key !== "reportTooManyOpen") return text(key);
+  const said = Number(r.data?.count);
+  return fill(text(key), { count: String(Number.isInteger(said) && said > 0 ? said : LIMITS.reportsOpen) });
+}
+async function report2(p, message, args) {
+  const accountId = accountOf(p);
+  const me = online.get(playerKey(p));
+  if (!accountId || !me) return;
+  const text2 = textOf(message, args);
+  if (!text2) return tell(p, fill(text("reportUsage"), { command: current?.reports.command ?? "report" }));
+  if (shownLength(text2) < LIMITS.reportMin) return tell(p, text("reportTooShort"));
+  const now = Date.now();
+  const mine = recent(accountId, now);
+  if (mine.filter((t) => !t.failed).length >= PER_WINDOW || mine.length >= TRIES_PER_WINDOW) return tell(p, text("reportTooMany"));
+  const attempt = { at: now, failed: false };
+  sent.set(accountId, [...mine, attempt]);
+  const r = await call("report", { accountId, name: me.name }, { text: text2, nearby: nearby(me) });
+  if (!r.ok) {
+    attempt.failed = true;
+    return tell(p, refusal(r));
+  }
+  tell(p, text("reportSent"));
+  const id = String(r.data?.reportId ?? "").slice(0, 64);
+  remember(id, accountId, me.name);
+  const still2 = online.get(me.key) === me;
+  fire("reported", { source: "game" }, still2 ? ref(me) : offlineRef(accountId, me.name), { reportId: id, text: text2 });
+  alertAdmins({ kind: "report", id, title: fill(text("reportAlert"), { name: me.name }), text: text2 }, accountId);
 }
 
 // src/server/menu.ts
@@ -1005,14 +1152,14 @@ var TELEPORT_TIMEOUT_MS = 6e4;
 async function teleport(p, x, y, z, snap, snapCm = 2e3) {
   const opts = snap ? { snapToGround: true, groundSnapDistance: snapCm } : { snapToGround: false };
   if (has(p, "teleportAsync")) {
-    let timer2;
+    let timer3;
     const done = await Promise.race([
       p.teleportAsync(x, y, z, opts),
       new Promise((resolve) => {
-        timer2 = setTimeout(() => resolve({ status: -1 }), TELEPORT_TIMEOUT_MS);
+        timer3 = setTimeout(() => resolve({ status: -1 }), TELEPORT_TIMEOUT_MS);
       })
     ]);
-    clearTimeout(timer2);
+    clearTimeout(timer3);
     const status = Number(done?.status ?? 0);
     if (status === -1) refuse("The teleport took too long.");
     if (status !== 0) refuse(`The game couldn't finish the teleport (status ${status}).`);
@@ -1084,7 +1231,7 @@ async function setTool(origin, tool2, t, on2) {
     markScript(origin, t, tool2, on2);
     return false;
   }
-  await guarded(tool2, origin, ref(t), { on: on2 });
+  if (on2) await guarded(tool2, origin, ref(t), { on: on2 });
   still(t);
   if (!applyTool(t, tool2, on2)) return false;
   markScript(origin, t, tool2, on2);
@@ -1092,11 +1239,11 @@ async function setTool(origin, tool2, t, on2) {
   fire(tool2, origin, ref(t), { on: on2 });
   return true;
 }
-function dropSelfTools(o, report2 = true, keepScript = false) {
+function dropSelfTools(o, report4 = true, keepScript = false) {
   for (const tool2 of TOOLS) {
     if (keepScript && scriptTools.get(o.key)?.has(tool2)) continue;
     if (!applyTool(o, tool2, false)) continue;
-    if (report2) {
+    if (report4) {
       action(o, `${tool2}.off`);
       fire(tool2, { source: "panel" }, ref(o), { on: false });
     }
@@ -1147,8 +1294,6 @@ async function freeze(origin, t, on2) {
   need("freeze");
   if (!on2) {
     if (!frozen.has(t.key)) return false;
-    await guarded("freeze", origin, ref(t), { on: false });
-    still(t);
     if (!unfreeze(t)) return false;
     logAction(origin, "unfreeze", t);
     pushPlayers();
@@ -1266,6 +1411,12 @@ async function kick(origin, t, reason) {
 async function warn(origin, target, reason) {
   const d = await viaPanel(origin, "warn", { accountId: target.accountId, reason }, "warn", target, { reason });
   fire("warn", origin, target, { reason, warnId: clip(d.warnId, 64) });
+  if (d.banned !== true) return { banned: false, until: "" };
+  const until = clip(d.until, 64);
+  const left2 = Date.parse(until) - Date.now();
+  const hours = Number.isFinite(left2) ? Math.min(BAN_HOURS_MAX, Math.max(1, Math.round(left2 / 36e5))) : 0;
+  fire("ban", origin, target, { reason: clip(d.banReason, 300) || reason, hours, until, banId: clip(d.banId, 64), automatic: true });
+  return { banned: true, until };
 }
 async function ban(origin, target, reason, hours, idents) {
   const args = { accountId: target.accountId, name: target.name, reason, hours, idents };
@@ -1293,10 +1444,41 @@ async function whitelistRemove(origin, accountId) {
   await viaPanel(origin, "whitelist.remove", { accountId }, "whitelistRemoved", target, {});
   fire("whitelistRemoved", origin, target);
 }
+function aboutReport(event, origin, reportId, d) {
+  const r = d.report && typeof d.report === "object" ? d.report : d;
+  remember(reportId, r.accountId, r.name);
+  if (event === "reportClaimed" && !newClaim(reportId, r.claimedAt)) return;
+  const by = reporterOf(reportId);
+  fire(event, origin, by ? refFor(by.accountId, by.name) : null, { reportId });
+}
+var REPORTS_MAX = 200;
+var REPORTS_BYTES = 800 * 1024;
+var TOO_BIG = "That answer is too large to show here. Open it in the LatchAdmin panel.";
+var enc2 = typeof TextEncoder === "function" ? new TextEncoder() : null;
+var jsonBytes = (v) => {
+  const json = JSON.stringify(v) ?? "";
+  return enc2 ? Math.max(enc2.encode(json).length, json.length * 2) : json.length * 3;
+};
+function fitting(rows, max, bytes) {
+  const out = [];
+  let size = 0;
+  for (const r of rows) {
+    if (out.length >= max) break;
+    size += jsonBytes(r) + 1;
+    if (size > bytes) break;
+    out.push(r);
+  }
+  return out;
+}
 function reasonArg(ctx) {
   const reason = clip(ctx.args.reason, LIMITS.reason);
   if (!reason) refuse("Write a reason.");
   return reason;
+}
+function reportArg(ctx) {
+  const id = clip(ctx.args.reportId, 64);
+  if (!id) refuse("Pick a report.");
+  return id;
 }
 var ops = {
   open: (ctx) => {
@@ -1307,7 +1489,7 @@ var ops = {
     return { data: menuData(ctx.o, ctx.perms) };
   },
   close: (ctx) => {
-    if (menuOpen.delete(ctx.o.key)) fire("menuClosed", ctx.origin, ref(ctx.o));
+    closeMenu(ctx.o, ctx.origin);
     return {};
   },
   players: (ctx) => ({ data: menuData(ctx.o, ctx.perms) }),
@@ -1412,7 +1594,8 @@ var ops = {
   },
   warn: async (ctx) => {
     const t = onlineTarget(ctx);
-    await warn(ctx.origin, ref(t), reasonArg(ctx));
+    const r = await warn(ctx.origin, ref(t), reasonArg(ctx));
+    if (r.banned) return { message: `${t.name} warned, and banned by this server's rule for repeated warnings.`, data: r };
     return { message: `${t.name} warned.` };
   },
   ban: async (ctx) => {
@@ -1455,13 +1638,55 @@ var ops = {
     await viaPanel(ctx.origin, "request.deny", { accountId: accountArg(ctx) }, null, null, {});
     return { message: "Request denied." };
   },
+  reports: async (ctx) => {
+    const status = ctx.args.status === "open" || ctx.args.status === "closed" ? ctx.args.status : "all";
+    const d = await viaPanel(ctx.origin, "reports", { status }, null, null, {});
+    const rows = Array.isArray(d) ? d : Array.isArray(d.reports) ? d.reports : [];
+    for (const r of rows) {
+      if (!r || typeof r !== "object") continue;
+      remember(r.id, r.accountId, r.name);
+      if (typeof r.id === "string") newClaim(r.id, r.claimedAt);
+    }
+    const reports = fitting(rows, REPORTS_MAX, REPORTS_BYTES);
+    return { data: { reports, more: rows.length - reports.length } };
+  },
+  "report.claim": async (ctx) => {
+    const reportId = reportArg(ctx);
+    aboutReport("reportClaimed", ctx.origin, reportId, await viaPanel(ctx.origin, "report.claim", { reportId }, null, null, {}));
+    return { message: "The report is yours." };
+  },
+  "report.close": async (ctx) => {
+    const reportId = reportArg(ctx);
+    const outcome = clip(ctx.args.outcome, LIMITS.outcome);
+    aboutReport("reportClosed", ctx.origin, reportId, await viaPanel(ctx.origin, "report.close", { reportId, outcome }, null, null, {}));
+    return { message: "Report closed." };
+  },
+  "report.reopen": async (ctx) => {
+    await viaPanel(ctx.origin, "report.reopen", { reportId: reportArg(ctx) }, null, null, {});
+    return { message: "Report opened again." };
+  },
+  "note.add": async (ctx) => {
+    const text2 = clip(ctx.args.text, LIMITS.note);
+    if (!text2) refuse("Write a note.");
+    return { message: "Note added.", data: await viaPanel(ctx.origin, "note.add", { accountId: accountArg(ctx), text: text2 }, null, null, {}) };
+  },
+  "note.remove": async (ctx) => {
+    const noteId = clip(ctx.args.noteId, 64);
+    if (!noteId) refuse("Pick a note.");
+    await viaPanel(ctx.origin, "note.remove", { noteId }, null, null, {});
+    return { message: "Note deleted." };
+  },
   lists: async (ctx) => ({ data: await viaPanel(ctx.origin, "lists", {}, null, null, {}) }),
   history: async (ctx) => ({ data: await viaPanel(ctx.origin, "history", { accountId: accountArg(ctx) }, null, null, {}) })
 };
 async function handle(p, raw) {
   const msg = parse(raw);
   if (!msg || typeof msg !== "object" || typeof msg.op !== "string" || typeof msg.req !== "number") return;
-  const reply = (r) => emit(p, NET.result, { req: msg.req, ok: false, ...r });
+  const reply = (r) => {
+    if (emit(p, NET.result, { req: msg.req, ok: false, ...r })) return;
+    log(`The answer to ${msg.op} couldn't be sent to ${o?.name ?? "a player"}.`);
+    emit(p, NET.result, { req: msg.req, ok: false, error: TOO_BIG });
+  };
   const o = online.get(playerKey(p));
   if (!o || !o.accountId) return;
   if (!allow(o.key)) return reply({ error: "Slow down a little." });
@@ -1481,6 +1706,252 @@ async function handle(p, raw) {
     reply({ error: "That didn't work." });
   }
 }
+
+// src/server/conn.ts
+function who(c) {
+  return {
+    accountId: str(c, "accountId", 64).trim().toLowerCase(),
+    name: str(c, "nickname", 64),
+    discordName: str(c, "discordName", 64),
+    steamId: str(c, "steamId", 128),
+    discordId: str(c, "discordId", 128),
+    hardwareId: str(c, "hardwareId", 256)
+  };
+}
+function fit(text2, bytes) {
+  let t = text2;
+  try {
+    const enc3 = new TextEncoder();
+    while (enc3.encode(t).length > bytes) t = t.slice(0, -8);
+    return t;
+  } catch {
+    return text2.slice(0, Math.floor(bytes / 3));
+  }
+}
+function pending(c, failed = true) {
+  try {
+    return typeof c.isPending === "function" ? c.isPending() !== false : true;
+  } catch {
+    return failed;
+  }
+}
+var stuck = /* @__PURE__ */ new WeakSet();
+function reject(c, reason) {
+  try {
+    if (reason === void 0) c.reject();
+    else c.reject(fit(reason, 500));
+    return;
+  } catch {
+  }
+  if (reason !== void 0) {
+    try {
+      c.reject();
+      return;
+    } catch {
+    }
+  }
+  try {
+    stuck.add(c);
+  } catch {
+  }
+}
+function unrejected(c) {
+  try {
+    return stuck.has(c);
+  } catch {
+    return false;
+  }
+}
+function update(c, text2) {
+  try {
+    c.update(fit(text2, 250));
+  } catch {
+  }
+}
+
+// src/server/queue.ts
+var TICK_MS = 1e3;
+var UPDATE_MS = 4e3;
+var HOLD_MS = 6e4;
+var HOLD_MAX_MS = 18e4;
+var PLACE_MS = 9e4;
+var MAX_WAIT_MS = 2 * 36e5;
+var REPORT_MS = 5e3;
+var REPORT_ROWS = 50;
+var line = [];
+var admitted = /* @__PURE__ */ new Map();
+var places = /* @__PURE__ */ new Map();
+var seq2 = 0;
+var clock = () => Date.now();
+function active() {
+  const q = current?.queue;
+  return !!q && q.on && q.slots > 0 && !off && caps().connecting && players() !== null;
+}
+var privileged = (accountId) => !!accountId && (!!admin(accountId) || !!current?.queue.priority.has(accountId));
+var free = () => (current?.queue.slots ?? 0) - (players()?.length ?? 0) - admitted.size;
+function keep(key, from, now) {
+  if (key.startsWith("?")) return;
+  places.set(key, { seq: from.seq, since: from.since, told: from.told, until: now + PLACE_MS });
+}
+function sweep(now) {
+  for (const [key, h] of admitted) {
+    if (now - h.at < HOLD_MS && now - h.first < HOLD_MAX_MS) continue;
+    admitted.delete(key);
+    keep(key, h, now);
+  }
+  for (const [key, p] of places) if (now >= p.until) places.delete(key);
+}
+function sort() {
+  const first = new Map(line.map((e) => [e, privileged(e.who.accountId)]));
+  line.sort((a, b) => Number(first.get(b)) - Number(first.get(a)) || a.seq - b.seq);
+}
+function drop(e) {
+  line = line.filter((x) => x !== e);
+  e.settle();
+}
+function refuseFull(c, w) {
+  reject(c, text("queueFull"));
+  fire("rejected", { source: "game" }, offlineRef(w.accountId, w.name), { discordName: w.discordName, why: "queueFull" });
+}
+function release() {
+  const all = line;
+  line = [];
+  admitted.clear();
+  places.clear();
+  for (const e of all) e.settle();
+}
+function pump() {
+  const now = clock();
+  sweep(now);
+  if (!active()) release();
+  for (const e of [...line]) {
+    if (!pending(e.c, false)) {
+      keep(e.key, e, now);
+      drop(e);
+    } else if (now - e.asked >= MAX_WAIT_MS) {
+      refuseFull(e.c, e.who);
+      drop(e);
+    }
+  }
+  sort();
+  const reserved = current?.queue.reserved ?? 0;
+  let room = line.length ? free() : 0;
+  for (const e of [...line]) {
+    if (room <= (privileged(e.who.accountId) ? 0 : reserved)) continue;
+    room--;
+    admitted.set(e.key, { at: now, first: now, seq: e.seq, since: e.since, told: e.told });
+    drop(e);
+    if (e.told) fire("queueAdmitted", { source: "game" }, offlineRef(e.who.accountId, e.who.name), { waitedSeconds: Math.max(0, Math.round((now - e.since) / 1e3)) });
+  }
+  const total = line.length;
+  line.forEach((e, i) => {
+    const position3 = i + 1;
+    if (now - e.updated >= UPDATE_MS) {
+      e.updated = now;
+      update(e.c, fill(text("queueWait"), { position: String(position3), total: String(total) }));
+    }
+  });
+  for (const [i, e] of [...line].entries()) {
+    if (e.told) continue;
+    e.told = true;
+    fire("queued", { source: "game" }, offlineRef(e.who.accountId, e.who.name), { position: i + 1, total, priority: privileged(e.who.accountId) });
+  }
+  report3(now);
+}
+var reported = "";
+var reportedAt = 0;
+var lineKey = () => line.length ? line.map((e) => `${e.key}${privileged(e.who.accountId) ? "+" : ""}`).join() : "";
+function report3(now) {
+  const key = lineKey();
+  if (key === reported || now - reportedAt < REPORT_MS) return;
+  reported = key;
+  reportedAt = now;
+  report({
+    type: "queue",
+    waiting: line.slice(0, REPORT_ROWS).map((e, i) => ({
+      accountId: e.who.accountId,
+      name: e.who.name,
+      position: i + 1,
+      priority: privileged(e.who.accountId),
+      since: new Date(e.since).toISOString()
+    })),
+    total: line.length
+  });
+}
+function again() {
+  reported = line.length ? "?" : reported;
+  reportedAt = 0;
+  tick();
+}
+var timer2 = null;
+function tick() {
+  try {
+    pump();
+  } catch (error) {
+    log(`The queue failed and let everyone through: ${String(error)}`);
+    release();
+  }
+  const busy = line.length > 0 || lineKey() !== reported && !off;
+  if (busy && !timer2) timer2 = setInterval(tick, TICK_MS);
+  if (!busy && timer2) {
+    clearInterval(timer2);
+    timer2 = null;
+  }
+}
+function enter(c, w, allowed2) {
+  if (!active()) return Promise.resolve();
+  const now = clock();
+  sweep(now);
+  const key = w.accountId || `?${++seq2}`;
+  const held = admitted.get(key);
+  if (held) {
+    held.at = now;
+    return Promise.resolve();
+  }
+  const old = line.find((e) => e.key === key);
+  const kept = old ?? places.get(key);
+  places.delete(key);
+  if (old) {
+    if (pending(old.c, false)) reject(old.c);
+    drop(old);
+  }
+  if (!kept && !privileged(w.accountId) && line.filter((e) => !privileged(e.who.accountId)).length >= current.queue.max && free() <= current.queue.reserved) {
+    refuseFull(c, w);
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    line.push({ key, who: w, c, seq: kept?.seq ?? ++seq2, since: kept?.since ?? now, asked: now, updated: 0, told: kept?.told ?? false, allowed: allowed2, settle: resolve });
+    tick();
+  });
+}
+function refresh() {
+  let failed = false;
+  for (const e of [...line]) {
+    let ok = true;
+    try {
+      ok = !pending(e.c, false) || e.allowed();
+    } catch (error) {
+      if (!failed) log(`Access check failed for a waiting player: ${String(error)}`);
+      failed = true;
+      if (inForce(off)) {
+        reject(e.c, text("starting"));
+        ok = false;
+      }
+    }
+    if (!ok) drop(e);
+  }
+  tick();
+}
+function arrived(accountId) {
+  if (!accountId) return;
+  places.delete(accountId);
+  if (admitted.delete(accountId)) tick();
+}
+function state() {
+  const q = current?.queue;
+  return { on: active(), slots: q?.slots ?? 0, reserved: q?.reserved ?? 0, waiting: line.length };
+}
+var position2 = (accountId) => accountId ? line.findIndex((e) => e.key === accountId) + 1 : 0;
 
 // src/server/api.ts
 var LABEL_RE = /^[A-Za-z0-9 _.:-]{1,40}$/;
@@ -1512,9 +1983,10 @@ function targetOf(p) {
 }
 var adminRow = (o) => o && !off ? admin(o.accountId) : null;
 var buckets2 = /* @__PURE__ */ new Map();
+var clock2 = () => Date.now();
 function take(kind) {
   const { capacity, perSecond } = SCRIPT_LIMITS[kind];
-  const now = Date.now();
+  const now = clock2();
   const b = buckets2.get(kind) ?? { tokens: capacity, at: now };
   b.tokens = Math.min(capacity, b.tokens + (now - b.at) / 1e3 * perSecond);
   b.at = now;
@@ -1522,9 +1994,6 @@ function take(kind) {
   if (b.tokens < 1) return false;
   b.tokens -= 1;
   return true;
-}
-function resetLimits() {
-  buckets2.clear();
 }
 async function run(kind, by, work) {
   try {
@@ -1605,6 +2074,8 @@ function exportsTable(version) {
     weathers: () => WEATHERS.map((w) => ({ ...w })),
     seasons: () => SEASONS.map((s2) => ({ ...s2 })),
     guardable: () => [...GUARDABLE],
+    queue: () => state(),
+    queuePosition: (accountId) => typeof accountId === "string" ? position2(accountId.trim().toLowerCase()) : 0,
     // game-side actions
     setNoclip: tool("noclip"),
     setGodmode: tool("godmode"),
@@ -1625,7 +2096,7 @@ function exportsTable(version) {
     warn: (p, reason, by) => run("panel", by, async (origin) => {
       const t = targetOf(p);
       if (!t) refuse("Give an online player or an account id.");
-      await warn(origin, t, reasonOf(reason));
+      return warn(origin, t, reasonOf(reason));
     }),
     ban: (p, opts) => {
       const o = opts && typeof opts === "object" ? opts : {};
@@ -1684,40 +2155,10 @@ function tooFast(key, max, now) {
   return list2.length > max;
 }
 var swept = 0;
-function sweep(now) {
+function sweep2(now) {
   if (now - swept < TRIES_WINDOW_MS) return;
   swept = now;
   for (const [k, list2] of tries) if (!list2.some((t) => now - t < TRIES_WINDOW_MS)) tries.delete(k);
-}
-function pending(c) {
-  try {
-    return typeof c.isPending === "function" ? c.isPending() !== false : true;
-  } catch {
-    return true;
-  }
-}
-function reject(c, reason) {
-  let r = reason;
-  try {
-    const enc2 = new TextEncoder();
-    while (enc2.encode(r).length > 500) r = r.slice(0, -8);
-  } catch {
-    r = r.slice(0, 160);
-  }
-  try {
-    c.reject(r);
-  } catch {
-  }
-}
-function who(c) {
-  return {
-    accountId: str(c, "accountId", 64).toLowerCase(),
-    name: str(c, "nickname", 64),
-    discordName: str(c, "discordName", 64),
-    steamId: str(c, "steamId", 128),
-    discordId: str(c, "discordId", 128),
-    hardwareId: str(c, "hardwareId", 256)
-  };
 }
 function turnedAway(p, fields) {
   fire("rejected", { source: "game" }, offlineRef(p.accountId, p.name), { discordName: p.discordName, ...fields });
@@ -1725,7 +2166,7 @@ function turnedAway(p, fields) {
 async function check2(c) {
   if (off && !current) return;
   const now = Date.now();
-  sweep(now);
+  sweep2(now);
   const account = str(c, "accountId", 64).toLowerCase();
   const address = str(c, "ip", 64);
   const fromAccount = tooFast(account && `a:${account}`, TRIES_PER_ACCOUNT, now);
@@ -1735,10 +2176,7 @@ async function check2(c) {
     return;
   }
   if (!current) {
-    try {
-      c.update(text("checking"));
-    } catch {
-    }
+    update(c, text("checking"));
     const got = await waitFor(FIRST_SYNC_WAIT_MS, () => !pending(c) || off);
     if (!pending(c) || off && !current) return;
     if (!got) {
@@ -1750,6 +2188,14 @@ async function check2(c) {
     }
   }
   const p = who(c);
+  if (!allowed(c, p)) return;
+  try {
+    await enter(c, p, () => allowed(c, p));
+  } catch (error) {
+    log(`The queue failed for a connecting player, who goes on to the game's own check: ${String(error)}`);
+  }
+}
+function allowed(c, p) {
   const hit = matchBan(p);
   if (hit) {
     const reason = hit.ban.reason || "-";
@@ -1757,15 +2203,16 @@ async function check2(c) {
     reject(c, msg);
     report({ type: "rejected", ...p, why: "ban", ...hit.by !== "accountId" ? { banId: hit.ban.id, matchedBy: hit.by } : {} });
     turnedAway(p, { why: "ban", banId: hit.ban.id, matchedBy: hit.by });
-    return;
+    return false;
   }
   const s2 = current;
-  if (!s2.whitelistOn || admin(p.accountId)) return;
-  if (!s2.adminsOnly && s2.whitelist.has(p.accountId)) return;
+  if (!s2.whitelistOn || admin(p.accountId)) return true;
+  if (!s2.adminsOnly && s2.whitelist.has(p.accountId)) return true;
   const why = s2.adminsOnly ? "adminsOnly" : "whitelist";
   reject(c, text(s2.adminsOnly ? "adminsOnly" : "notWhitelisted"));
   report({ type: "rejected", ...p, why });
   turnedAway(p, { why });
+  return false;
 }
 function install() {
   if (!Events || typeof Events.on !== "function") return;
@@ -1775,14 +2222,16 @@ function install() {
         await check2(c);
       } catch (error) {
         log(`Access check failed: ${String(error)}`);
+        if (inForce(off) && pending(c)) reject(c, text("starting"));
       }
+      if (unrejected(c)) throw new Error("latchadmin turned this player away");
     });
   } catch {
   }
 }
 
 // src/server/main.ts
-var VERSION = true ? "2.2.0" : "0.0.0";
+var VERSION = true ? "2.3.0" : "0.0.0";
 function broadcast(notice) {
   const payload2 = JSON.stringify(notice);
   const all = players();
@@ -1825,6 +2274,7 @@ function command(c) {
   if (!accountId) return;
   const fromPanel = c.source === "panel";
   if (c.type === "kick") {
+    let raised = false;
     for (const p of players() ?? []) {
       if (accountOf(p) !== accountId) continue;
       const o = online.get(playerKey(p));
@@ -1833,7 +2283,8 @@ function command(c) {
         p.kick(clip(c.reason, 400) || void 0);
       } catch {
       }
-      if (!fromPanel) continue;
+      if (!fromPanel || raised) continue;
+      raised = true;
       const b = c.ban && typeof c.ban === "object" ? c.ban : null;
       if (b) {
         const hours = Number(b.hours);
@@ -1841,7 +2292,8 @@ function command(c) {
           reason: clip(b.reason, 300),
           hours: Number.isInteger(hours) && hours >= 0 && hours <= BAN_HOURS_MAX ? hours : 0,
           until: clip(b.until, 64),
-          banId: clip(b.id, 64)
+          banId: clip(b.id, 64),
+          ...b.auto === true ? { automatic: true } : {}
         });
       } else fire("kick", panelOrigin(c.by), target, { reason: clip(c.why, 400) || clip(c.reason, 400) });
     }
@@ -1861,6 +2313,16 @@ function command(c) {
     pendingWarns.set(accountId, list2.slice(-5));
     for (const o of online.values()) if (o.accountId === accountId) deliverWarns(o);
     if (fromPanel) fire("warn", panelOrigin(c.by), refFor(accountId), { reason: card.reason, warnId: card.warnId });
+    return;
+  }
+  if (c.type === "tell") {
+    const line2 = clip(c.text, 400);
+    if (line2) {
+      for (const o of online.values()) if (o.accountId === accountId) tell(o.p, line2);
+    }
+    const reportId = clip(c.reportId, 64);
+    if (fromPanel && reportId && (c.event === "claimed" || c.event === "closed"))
+      fire(c.event === "claimed" ? "reportClaimed" : "reportClosed", panelOrigin(c.by), refFor(accountId), { reportId });
   }
 }
 var snapshotTimer = null;
@@ -1885,8 +2347,10 @@ function pushSoon() {
 }
 function joined(p) {
   if (!p) return;
-  const { entry, added } = track(p);
-  if (!added) return;
+  const { entry } = track(p);
+  arrived(entry.accountId);
+  if (entry.joined) return;
+  entry.joined = true;
   if (entry.accountId) report({ type: "join", ...reportRow(entry) });
   const a = entry.accountId && !off ? admin(entry.accountId) : null;
   if (a) fire("adminJoined", { source: "game" }, ref(entry), { user: a.user, perms: [...a.perms] });
@@ -1919,6 +2383,7 @@ function hello(force = false) {
   if (!force && key === helloSent) return;
   helloSent = key;
   report({ type: "hello", game, version: VERSION, caps: c });
+  again();
 }
 var helloIfChanged = () => hello(false);
 function afterSync() {
@@ -1930,6 +2395,7 @@ function afterSync() {
     }
     sendMe(o);
   }
+  refresh();
   pushSoon();
 }
 function poll() {
@@ -1956,14 +2422,6 @@ function poll() {
     }
   );
 }
-function tell(p, textLine) {
-  try {
-    if (has(p, "sendChat")) return p.sendChat(textLine);
-    if (Chat && typeof Chat.sendToPlayer === "function") return Chat.sendToPlayer(p, textLine);
-  } catch {
-  }
-  emit(p, NET.result, { req: 0, ok: true, message: textLine });
-}
 var CODE_RE = /^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{6}$/;
 async function link(p, rawCode) {
   const accountId = accountOf(p);
@@ -1983,6 +2441,7 @@ async function link(p, rawCode) {
 }
 function chatCommand(p, message, command2, args) {
   const cmd = String(command2 ?? "").replace(/^\//, "").toLowerCase();
+  if (isCommand(cmd)) return void report2(p, message, args).catch((error) => log(`A report failed: ${String(error)}`));
   if (cmd !== RESOURCE) return;
   let list2 = Array.isArray(args) ? args.map((a) => String(a)) : [];
   if (!list2.length && typeof message === "string") list2 = message.trim().split(/\s+/).slice(1);
@@ -1993,12 +2452,14 @@ var stopped = false;
 function cleanup() {
   if (stopped) return;
   stopped = true;
+  release();
   for (const o of online.values()) {
     try {
       dropSelfTools(o, false);
     } catch {
     }
     if (frozen.has(o.key) && unfreeze(o)) sendSelf(o);
+    closeMenu(o, { source: off ? "panel" : "game" });
   }
   menuOpen.clear();
 }
@@ -2068,4 +2529,3 @@ try {
 } catch (error) {
   log(`latchadmin failed to start: ${String(error)}`);
 }
-if (globalThis.__latchadminTest === true) globalThis.__latchadmin = { show, command, sync: sync_exports, online, cleanup, panel: panel_exports, forget, api: api_exports };

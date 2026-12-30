@@ -8,6 +8,7 @@ import { GUARDABLE, addGuard, offlineRef, ref, removeGuard, type Origin, type Pl
 import { Exports, byAccount, caps, log, playerKey } from './game'
 import * as menu from './menu'
 import * as panel from './panel'
+import * as queue from './queue'
 import { frozen, online, self, type Online, type Tool } from './state'
 import * as sync from './sync'
 
@@ -57,9 +58,15 @@ const adminRow = (o: Online | null) => (o && !panel.off ? sync.admin(o.accountId
 // --- Running an action ---
 
 const buckets = new Map<string, { tokens: number; at: number }>()
+let clock = () => Date.now()
+// for the Node harness only: the limits on a clock the test moves
+export function setClock(fn: () => number) {
+  clock = fn
+}
+
 function take(kind: 'game' | 'panel'): boolean {
   const { capacity, perSecond } = SCRIPT_LIMITS[kind]
-  const now = Date.now()
+  const now = clock()
   const b = buckets.get(kind) ?? { tokens: capacity, at: now }
   b.tokens = Math.min(capacity, b.tokens + ((now - b.at) / 1000) * perSecond)
   b.at = now
@@ -167,6 +174,8 @@ export function exportsTable(version: string): Record<string, unknown> {
     weathers: () => WEATHERS.map((w) => ({ ...w })),
     seasons: () => SEASONS.map((s) => ({ ...s })),
     guardable: () => [...GUARDABLE],
+    queue: () => queue.state(),
+    queuePosition: (accountId: unknown) => (typeof accountId === 'string' ? queue.position(accountId.trim().toLowerCase()) : 0),
 
     // game-side actions
     setNoclip: tool('noclip'),
@@ -191,7 +200,7 @@ export function exportsTable(version: string): Record<string, unknown> {
       run('panel', by, async (origin) => {
         const t = targetOf(p)
         if (!t) menu.refuse('Give an online player or an account id.')
-        await menu.warn(origin, t!, reasonOf(reason))
+        return menu.warn(origin, t!, reasonOf(reason))
       }),
     ban: (p: unknown, opts: unknown) => {
       const o = (opts && typeof opts === 'object' ? opts : {}) as Record<string, unknown>

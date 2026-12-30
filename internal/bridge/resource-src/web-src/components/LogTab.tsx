@@ -26,6 +26,9 @@ function iconFor(action: string): string {
   if (action === 'weather') return 'cloud'
   if (action === 'season') return 'leaf'
   if (action === 'time') return 'clock'
+  if (action === 'report' || action.startsWith('report.')) return 'flag'
+  if (action.startsWith('note.')) return 'note'
+  if (action.startsWith('priority.')) return 'list'
   return 'history'
 }
 
@@ -63,7 +66,7 @@ export function LogTab({ lists }: { lists: Lists }) {
                           </>
                         ) : null}
                       </span>
-                      {fs(e, 'detail') ? <span className="log-detail">{fs(e, 'detail') === 'adminsOnly' ? 'admins only' : fs(e, 'detail')}</span> : null}
+                      {fs(e, 'detail') && !action.startsWith('report') ? <span className="log-detail">{fs(e, 'detail') === 'adminsOnly' ? 'admins only' : fs(e, 'detail')}</span> : null}
                     </span>
                     <span className="log-meta">
                       <span className="log-time" title={clock(t)}>

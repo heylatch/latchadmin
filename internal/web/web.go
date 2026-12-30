@@ -32,6 +32,7 @@ type Server struct {
 	logins *auth.Limiter // per address (IPv6 per /64)
 	names  *auth.Limiter // per username, so rotating addresses doesn't buy more guesses
 	setups *auth.Limiter
+	checks *auth.Limiter // per signed-in user: asking for the password again (settings, linking a game account)
 	// setupFails counts wrong setup PINs since start. Past maxSetupFails setup is closed until the panel restarts,
 	// so the 6-digit PIN can't be guessed from many addresses.
 	setupFails atomic.Int32
@@ -41,7 +42,7 @@ type Server struct {
 const maxSetupFails = 50
 
 func New(a *app.App, ui fs.FS) *Server {
-	s := &Server{App: a, UI: ui, mux: http.NewServeMux(), logins: auth.NewLimiter(10, 15*time.Minute), names: auth.NewLimiter(30, 15*time.Minute), setups: auth.NewLimiter(20, 15*time.Minute)}
+	s := &Server{App: a, UI: ui, mux: http.NewServeMux(), logins: auth.NewLimiter(10, 15*time.Minute), names: auth.NewLimiter(30, 15*time.Minute), setups: auth.NewLimiter(20, 15*time.Minute), checks: auth.NewLimiter(10, 15*time.Minute)}
 	s.routes()
 	return s
 }
@@ -55,6 +56,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.TLS != nil {
 		h.Set("Strict-Transport-Security", "max-age=31536000")
 	}
+	timeBody(w, r, strangerBodyTime)
 	s.mux.ServeHTTP(w, r)
 }
 
@@ -98,6 +100,29 @@ func writeErr(w http.ResponseWriter, err error) {
 	writeJSON(w, 400, map[string]any{"error": map[string]string{"code": "failed", "message": err.Error()}})
 }
 
+// maxPublicBody is the most a request without a session may send: a sign-in or the setup form.
+const maxPublicBody = 8 << 10
+
+// How long a request body may take to arrive, before and after the sender's session is checked. Uploads have no limit.
+var (
+	strangerBodyTime = 15 * time.Second
+	bodyTime         = 2 * time.Minute
+)
+
+// timeBody gives a request's body until d from now to arrive, or as long as it takes when d is 0. A request without a
+// body is left alone: the server watches its connection to notice a client that leaves, and a deadline running out
+// there would end a live stream. Once a body has been read, the server lifts the deadline itself for the same reason.
+func timeBody(w http.ResponseWriter, r *http.Request, d time.Duration) {
+	if r.Body == nil || r.Body == http.NoBody {
+		return
+	}
+	var until time.Time
+	if d > 0 {
+		until = time.Now().Add(d)
+	}
+	_ = http.NewResponseController(w).SetReadDeadline(until)
+}
+
 func decode(r *http.Request, v any) error {
 	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 4<<20))
 	dec.DisallowUnknownFields()
@@ -139,11 +164,11 @@ func peerIP(r *http.Request) net.IP {
 	if err != nil {
 		host = r.RemoteAddr
 	}
+	host, _, _ = strings.Cut(host, "%") // the zone of a link-local IPv6 address
 	return net.ParseIP(host)
 }
 
-func fromProxy(r *http.Request) bool {
-	ip := peerIP(r)
+func isTrusted(ip net.IP) bool {
 	for _, n := range trusted {
 		if ip != nil && n.Contains(ip) {
 			return true
@@ -152,25 +177,44 @@ func fromProxy(r *http.Request) bool {
 	return false
 }
 
-// clientIP is the address of whoever sent the request: the peer, or behind a trusted proxy the last address the
-// proxy added to X-Forwarded-For.
-func clientIP(r *http.Request) string {
-	if fromProxy(r) {
-		parts := strings.Split(r.Header.Get("X-Forwarded-For"), ",")
-		if ip := net.ParseIP(strings.TrimSpace(parts[len(parts)-1])); ip != nil {
-			return ip.String()
-		}
-	}
-	if ip := peerIP(r); ip != nil {
-		return ip.String()
-	}
-	return r.RemoteAddr
+func fromProxy(r *http.Request) bool { return isTrusted(peerIP(r)) }
+
+// forwarded lists a header's comma-separated values over all its lines, in order. Proxies may add a line of their own
+// instead of extending the one that is there.
+func forwarded(r *http.Request, name string) []string {
+	return strings.Split(strings.Join(r.Header.Values(name), ","), ",")
 }
 
-// isLocal reports whether the visitor is on this machine (directly or through an SSH tunnel).
-func isLocal(ip string) bool {
-	p := net.ParseIP(ip)
-	return p != nil && p.IsLoopback()
+// clientIP is the address of whoever sent the request: the peer, or behind a trusted proxy the last address in
+// X-Forwarded-For that isn't a trusted proxy itself. What stands before that one was sent by the visitor.
+func clientIP(r *http.Request) string {
+	ip := peerIP(r)
+	if ip == nil {
+		return r.RemoteAddr
+	}
+	if isTrusted(ip) {
+		list := forwarded(r, "X-Forwarded-For")
+		for i := len(list) - 1; i >= 0 && isTrusted(ip); i-- {
+			next := net.ParseIP(strings.TrimSpace(list[i]))
+			if next == nil {
+				break
+			}
+			ip = next
+		}
+	}
+	return ip.String()
+}
+
+// isLocal reports whether the visitor is on this machine (directly or through an SSH tunnel). A request a proxy passed
+// on never is, whatever address its headers name.
+func isLocal(r *http.Request) bool {
+	for _, h := range []string{"X-Forwarded-For", "X-Forwarded-Proto", "X-Forwarded-Host", "X-Real-Ip", "Forwarded", "Via"} {
+		if len(r.Header.Values(h)) > 0 {
+			return false
+		}
+	}
+	ip := peerIP(r)
+	return ip != nil && ip.IsLoopback()
 }
 
 // limitKey groups IPv6 addresses by /64: one host usually holds a whole /64 and could rotate through it.
@@ -182,9 +226,14 @@ func limitKey(ip string) string {
 	return p.Mask(net.CIDRMask(64, 128)).String() + "/64"
 }
 
-// isHTTPS reports whether the browser reached the panel over HTTPS, directly or through a trusted proxy.
+// isHTTPS reports whether the browser reached the panel over HTTPS, directly or through a trusted proxy. The last
+// X-Forwarded-Proto counts: it's the one the proxy wrote.
 func isHTTPS(r *http.Request) bool {
-	return r.TLS != nil || (fromProxy(r) && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https"))
+	if r.TLS != nil {
+		return true
+	}
+	list := forwarded(r, "X-Forwarded-Proto")
+	return fromProxy(r) && strings.EqualFold(strings.TrimSpace(list[len(list)-1]), "https")
 }
 
 // ---------- sessions ----------
@@ -274,6 +323,9 @@ const (
 // api wraps a handler with the CSRF check and, unless public, a session holding perm.
 func (s *Server) api(perm string, h handler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if perm == public {
+			r.Body = http.MaxBytesReader(w, r.Body, maxPublicBody)
+		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead && !sameOrigin(r) {
 			writeErr(w, fail(403, "csrf", "Request blocked: it didn't come from the panel."))
 			return
@@ -294,6 +346,7 @@ func (s *Server) api(perm string, h handler) http.HandlerFunc {
 				writeErr(w, errNotFound)
 				return
 			}
+			timeBody(w, r, bodyTime)
 		}
 		if err := h(w, r, u); err != nil {
 			writeErr(w, err)

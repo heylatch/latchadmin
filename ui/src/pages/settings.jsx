@@ -19,6 +19,7 @@ import { copyText } from "@/lib/clipboard"
 import { formatDateTime, formatRelative, formatSoon, isZeroTime } from "@/lib/format"
 import { useCan, useSession } from "@/lib/session"
 import { newer } from "@/lib/version"
+import { PresetsCard } from "@/pages/presets"
 
 function PanelUpdate({ panel, reload }) {
   const { t } = useTranslation()
@@ -542,6 +543,7 @@ export default function SettingsPage() {
               {can("panel.settings") && <PanelSettings panel={p} reload={panel.reload} />}
             </div>
             <div className="space-y-6">
+              {can("panel.settings") && <PresetsCard />}
               <Password />
               <TwoFactor />
               <InGameAccount />

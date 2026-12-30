@@ -106,7 +106,8 @@ export default function ConsoleTab({ server }) {
     setLines([])
     setClearedAt(0)
     return consoleStream(server.id, {
-      onHistory: (h) => (setLines(h.slice(-MAX)), setConnected(true)),
+      // A server that has printed nothing yet sends no list at all.
+      onHistory: (h) => (setLines((h ?? []).slice(-MAX)), setConnected(true)),
       onLine: (l) => setLines((prev) => (prev.length >= MAX ? [...prev.slice(-MAX + 1), l] : [...prev, l])),
       onStatus: () => setConnected(true),
       onError: () => setConnected(false),

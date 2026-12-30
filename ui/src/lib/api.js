@@ -16,6 +16,10 @@ export const unreachable = (err) => Boolean(err) && (!(err instanceof ApiError) 
 let onUnauthorized = () => {}
 export const setUnauthorizedHandler = (fn) => (onUnauthorized = fn)
 
+// A refused request (403) usually means the user's permissions changed since the page loaded them.
+let onForbidden = () => {}
+export const setForbiddenHandler = (fn) => (onForbidden = fn)
+
 async function request(method, path, body, { raw = false } = {}) {
   const headers = { "X-LatchAdmin": "1" }
   let payload
@@ -33,6 +37,7 @@ async function request(method, path, body, { raw = false } = {}) {
   if (!res.ok) {
     const err = new ApiError(res.status, json?.error?.code ?? "failed", json?.error?.message ?? `Request failed (${res.status})`)
     if (res.status === 401 && err.code === "unauthorized") onUnauthorized()
+    if (res.status === 403) onForbidden()
     throw err
   }
   return json
@@ -142,6 +147,21 @@ export const api = {
   bans: (s) => get(`/servers/${id(s)}/bans`),
   ban: (s, b) => post(`/servers/${id(s)}/bans`, b), // {accountId, name, reason, hours (0 = permanent), idents: [{kind, value}]}: only the identifiers given are banned
   liftBan: (s, ban) => del(`/servers/${id(s)}/bans/${id(ban)}`),
+  addNote: (s, acc, text) => post(`/servers/${id(s)}/players/${id(acc)}/notes`, { text }),
+  removeNote: (s, acc, note) => del(`/servers/${id(s)}/players/${id(acc)}/notes/${id(note)}`),
+  // Player reports. The list has the open and claimed ones first, then the closed ones, newest first in both.
+  reports: (s, status = "all") => get(`/servers/${id(s)}/reports?status=${id(status)}`),
+  claimReport: (s, r) => post(`/servers/${id(s)}/reports/${id(r)}/claim`),
+  closeReport: (s, r, outcome) => post(`/servers/${id(s)}/reports/${id(r)}/close`, { outcome }),
+  reopenReport: (s, r) => post(`/servers/${id(s)}/reports/${id(r)}/reopen`),
+  // The connection queue: {on, reserved, max, slots (0 = unknown), supported, waiting (the first 50 of total),
+  // priority}. The switch and the numbers are server settings (patchServer {queue: {on, reserved, max}}).
+  queue: (s) => get(`/servers/${id(s)}/queue`),
+  addPriority: (s, b) => post(`/servers/${id(s)}/queue/priority`, b), // {accountId, name, note}
+  removePriority: (s, acc) => del(`/servers/${id(s)}/queue/priority/${id(acc)}`),
+  // Punishment presets, shared by every server: [{id, label, reason, action: warn|kick|ban, hours (0 = permanent)}].
+  presets: () => get("/presets"),
+  savePresets: (list) => put("/presets", list),
   playerLog: (s, { before = "", q = "", limit = 100 } = {}) => get(`/servers/${id(s)}/player-log?before=${id(before)}&q=${id(q)}&limit=${limit}`),
   gameLink: (b) => post("/me/game-link", b), // {password, code?}: the current password, and the authenticator code with 2FA on
   gameUnlink: () => del("/me/game-link"),

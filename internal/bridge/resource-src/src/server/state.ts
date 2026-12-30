@@ -1,5 +1,6 @@
 // Who is online and what the resource has switched on for them. Keyed by the game's player id (as a string).
 import { NET, SPEED_LEVELS, type MePayload, type OnlinePlayer, type SelfState, type WarnCard } from '../shared/protocol'
+import { fire, ref, type Origin } from './events'
 import { accountOf, caps, emit, identsOf, nameOf, noteAccount, players, playerKey, type GamePlayer } from './game'
 import * as panel from './panel'
 import * as sync from './sync'
@@ -11,6 +12,7 @@ export interface Online {
   name: string
   since: number
   ready: boolean // the client script is up (its hello, or worldReady)
+  joined: boolean // the game's own join event came for them, and was reported
   me: string // last MePayload sent, as JSON, to send only changes
 }
 
@@ -28,6 +30,15 @@ export const shownWarns = new Map<string, Set<string>>()
 
 export const HOLD_OWNER = 'latchadmin'
 
+// closeMenu marks a player's menu closed and raises latchadmin:menuClosed, whoever closed it: the admin (menu), rights
+// taken away or the resource turned off (panel), the admin leaving or the resource stopping (game). False when it
+// wasn't open.
+export function closeMenu(o: Online, origin: Origin): boolean {
+  if (!menuOpen.delete(o.key)) return false
+  fire('menuClosed', origin, ref(o))
+  return true
+}
+
 export function track(p: GamePlayer): { entry: Online; added: boolean } {
   const key = playerKey(p)
   const known = online.get(key)
@@ -36,7 +47,7 @@ export function track(p: GamePlayer): { entry: Online; added: boolean } {
     return { entry: known, added: false }
   }
   noteAccount(p)
-  const entry: Online = { p, key, accountId: accountOf(p), name: nameOf(p), since: Date.now(), ready: false, me: '' }
+  const entry: Online = { p, key, accountId: accountOf(p), name: nameOf(p), since: Date.now(), ready: false, joined: false, me: '' }
   online.set(key, entry)
   return { entry, added: true }
 }
@@ -44,6 +55,7 @@ export function track(p: GamePlayer): { entry: Online; added: boolean } {
 export function untrack(p: GamePlayer): Online | null {
   const key = playerKey(p)
   const entry = online.get(key) ?? null
+  if (entry) closeMenu(entry, { source: 'game' })
   online.delete(key)
   self.delete(key)
   frozen.delete(key)
@@ -111,7 +123,17 @@ export function mePayload(o: Online): MePayload {
   const a = sync.admin(o.accountId)
   const c = caps()
   if (!a || !sync.current || !c.menu || panel.off) return { admin: false }
-  return { admin: true, user: a.user, perms: a.perms, menuKey: sync.current.menuKey, caps: c }
+  const s = sync.current
+  const presets = s.presets.filter((p) => a.perms.includes(p.action === 'ban' ? 'players.ban' : 'players.kick'))
+  return {
+    admin: true,
+    user: a.user,
+    perms: a.perms,
+    menuKey: s.menuKey,
+    caps: c,
+    ...(a.perms.includes('players.reports') ? { reports: s.reports } : {}),
+    ...(presets.length ? { presets } : {}),
+  }
 }
 
 // sendMe sends the player's admin status when it changed (or always with force).
@@ -121,7 +143,7 @@ export function sendMe(o: Online, force = false) {
   const json = JSON.stringify(me)
   if (!force && json === o.me) return
   o.me = json
-  if (!me.admin) menuOpen.delete(o.key)
+  if (!me.admin) closeMenu(o, { source: 'panel' })
   emit(o.p, NET.me, me)
 }
 

@@ -10,9 +10,12 @@ import (
 	"testing"
 )
 
-// The resource scripts run inside the game, so the built ones (what gets installed) are checked under Node with each
-// game's globals stubbed: Arcane MP (gate, menu, commands, reports, client focus and noclip), Kingdoms Connected
-// (Player.all, no client events) and Mafia 2 Online (World.players). See testdata/harness.js. Skipped without Node.
+// The resource scripts run inside the game, so the built ones are checked under Node with each game's globals
+// stubbed: Arcane MP (gate, menu, commands, reports, client focus and noclip), Kingdoms Connected (Player.all, no
+// client events) and Mafia 2 Online (World.players). See testdata/harness.js. Skipped without Node.
+// The checks reach inside the server script through a hook that the installed one doesn't have: they run
+// testdata/server.test.js, the same source built with it (`npm run build` writes both). The installed server.js is
+// started too, to see that it works and carries no hook.
 func TestResourceScripts(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -32,7 +35,11 @@ func TestResourceScripts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := exec.Command(node, h, filepath.Join(dir, "server.js"), filepath.Join(dir, "client.js")).CombinedOutput()
+	testBuild, err := filepath.Abs(filepath.Join("testdata", "server.test.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command(node, h, testBuild, filepath.Join(dir, "client.js"), filepath.Join(dir, "server.js")).CombinedOutput()
 	if err != nil {
 		t.Fatalf("node: %v\n%s", err, out)
 	}
@@ -49,7 +56,7 @@ func TestManifestMatchesFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	m, err := readManifest(raw)
-	if err != nil || !m.LatchAdmin.Managed || m.Version != "2.2.0" {
+	if err != nil || !m.LatchAdmin.Managed || m.Version != "2.3.0" {
 		t.Fatalf("manifest: %+v %v", m, err)
 	}
 	s := string(raw)
@@ -75,12 +82,12 @@ func TestManifestMatchesFiles(t *testing.T) {
 	if err := json.Unmarshal(raw, &full); err != nil {
 		t.Fatal(err)
 	}
-	for _, e := range []string{"isNoclip", "isAdmin", "isGodmode", "hasPermission", "adminOf", "setGodmode", "kick", "ban", "addGuard", "removeGuard"} {
+	for _, e := range []string{"isNoclip", "isAdmin", "isGodmode", "hasPermission", "adminOf", "setGodmode", "kick", "ban", "addGuard", "removeGuard", "queue", "queuePosition"} {
 		if !slices.Contains(full.MafiaHub.Exports, e) {
 			t.Errorf("export %s missing", e)
 		}
 	}
-	if len(full.MafiaHub.Exports) != 35 {
+	if len(full.MafiaHub.Exports) != 37 {
 		t.Errorf("%d exports in the manifest", len(full.MafiaHub.Exports))
 	}
 	// The developers' declarations ship with the resource, but aren't sent to players.
