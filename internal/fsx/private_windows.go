@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -15,52 +16,116 @@ import (
 // own user, SYSTEM and Administrators get full access, everything inside inherits that, and nothing comes from the
 // folder above.
 
-func privateACL() (*windows.SECURITY_DESCRIPTOR, error) {
+// access lists for the folder itself, and for folders and files inside it as they look when they inherit from it. The
+// last entry is for the panel's user.
+const (
+	rootACL = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;%s)"
+	dirACL  = "D:ARAI(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)(A;OICIID;FA;;;%s)"
+	fileACL = "D:ARAI(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;FA;;;%s)"
+)
+
+func currentUser() (*windows.SID, error) {
 	u, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil {
 		return nil, err
 	}
-	return windows.SecurityDescriptorFromString("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;" + u.User.Sid.String() + ")")
+	return u.User.Sid, nil
 }
 
-// Private restricts a folder and everything in it. When the panel couldn't use the folder afterwards, the old access
-// list comes back and an error is returned.
+func aclFor(list string) (*windows.SECURITY_DESCRIPTOR, error) {
+	me, err := currentUser()
+	if err != nil {
+		return nil, err
+	}
+	return windows.SecurityDescriptorFromString(fmt.Sprintf(list, me))
+}
+
+// Private restricts a folder and everything in it. An error says what couldn't be restricted; the panel can use the
+// folder in any case: when it couldn't afterwards, the old access list comes back.
+//
+// Until now other accounts may have been able to write in the folder, so nothing in it is trusted. The folder itself
+// comes first, and every folder inside before its entries: once a folder is restricted nobody else can swap an entry
+// for a link, which is why the entries can be opened by path. Each is then checked and changed through one handle that
+// doesn't follow links. Windows' own way of passing a change on to everything inside (SetNamedSecurityInfo) works by
+// path and isn't used.
 func Private(dir string) error {
-	dir, err := filepath.Abs(dir)
+	dir, err := realDir(dir)
 	if err != nil {
 		return err
 	}
 	if err := canRestrict(dir); err != nil {
 		return err
 	}
-	sd, err := privateACL()
+	h, _, err := openEntry(dir, windows.READ_CONTROL|windows.WRITE_DAC)
 	if err != nil {
 		return err
 	}
-	acl, _, err := sd.DACL()
+	defer windows.CloseHandle(h)
+	old, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
 	if err != nil {
 		return err
 	}
-	old, err := windows.GetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
-	if err != nil {
-		return err
-	}
-	// Windows passes the change on to everything inside that inherits its access.
-	if err := setACL(dir, acl, true); err != nil {
-		return err
-	}
+	rootErr := restrict(dir, rootACL)
 	if err := tryWrite(dir); err != nil {
-		if was, _, derr := old.DACL(); derr == nil {
-			control, _, _ := old.Control()
-			_ = setACL(dir, was, control&windows.SE_DACL_PROTECTED != 0)
-		}
+		_ = old.SetControl(windows.SE_DACL_AUTO_INHERIT_REQ, windows.SE_DACL_AUTO_INHERIT_REQ)
+		_ = windows.SetKernelObjectSecurity(h, windows.DACL_SECURITY_INFORMATION, old)
 		return fmt.Errorf("the panel couldn't write there afterwards, so the old permissions are back: %w", err)
 	}
-	return inheritInside(dir)
+	if rootErr != nil && !errors.Is(rootErr, errOwner) {
+		return rootErr // others can still write in it, so nothing inside is safe to change
+	}
+	var failed error
+	count := 0
+	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if p == dir {
+			return err
+		}
+		if err == nil {
+			list := fileACL
+			if d.IsDir() {
+				list = dirACL
+			}
+			err = restrict(p, list)
+		}
+		if err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, errLink) {
+			failed = err
+			count++
+		}
+		return nil
+	})
+	if failed != nil {
+		return fmt.Errorf("%d of the files in it kept their own permissions or owner (%w)", count, failed)
+	}
+	return rootErr
 }
 
-// canRestrict refuses places where the access list would do nothing, or far too much.
+// realDir follows links to the folder dir stands for.
+func realDir(dir string) (string, error) {
+	name, err := windows.UTF16PtrFromString(dir)
+	if err != nil {
+		return "", err
+	}
+	h, err := windows.CreateFile(name, windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return "", err
+	}
+	defer windows.CloseHandle(h)
+	buf := make([]uint16, windows.MAX_LONG_PATH)
+	n, err := windows.GetFinalPathNameByHandle(h, &buf[0], uint32(len(buf)), 0)
+	if err != nil {
+		return "", err
+	}
+	if int(n) > len(buf) {
+		return "", errors.New("its path is too long")
+	}
+	return windows.UTF16ToString(buf[:n]), nil
+}
+
+// canRestrict refuses places where the access list would do nothing, or far too much. dir comes from realDir.
 func canRestrict(dir string) error {
+	if strings.HasPrefix(dir, `\\?\UNC\`) {
+		return errors.New("it is on a network drive, where the share decides who gets in")
+	}
 	home, _ := os.UserHomeDir()
 	for _, d := range []string{filepath.VolumeName(dir) + `\`, home} {
 		a, err1 := os.Stat(dir)
@@ -77,9 +142,6 @@ func canRestrict(dir string) error {
 	if err := windows.GetVolumePathName(name, &root[0], uint32(len(root))); err != nil {
 		return err
 	}
-	if windows.GetDriveType(&root[0]) == windows.DRIVE_REMOTE {
-		return errors.New("it is on a network drive, where the share decides who gets in")
-	}
 	var flags uint32
 	if err := windows.GetVolumeInformation(&root[0], nil, 0, nil, nil, &flags, nil, 0); err != nil {
 		return err
@@ -90,12 +152,120 @@ func canRestrict(dir string) error {
 	return nil
 }
 
-func setACL(path string, acl *windows.ACL, protected bool) error {
-	info := windows.SECURITY_INFORMATION(windows.DACL_SECURITY_INFORMATION | windows.UNPROTECTED_DACL_SECURITY_INFORMATION)
-	if protected {
-		info = windows.DACL_SECURITY_INFORMATION | windows.PROTECTED_DACL_SECURITY_INFORMATION
+var (
+	errLink  = errors.New("it is a link")
+	errOwner = errors.New("another account owns it and can change its permissions")
+)
+
+// openEntry opens a file or folder itself, never what a link in its place points to: a link gives errLink.
+func openEntry(path string, access uint32) (h windows.Handle, dir bool, err error) {
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return 0, false, err
 	}
-	return windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, info, nil, nil, acl, nil)
+	h, err = windows.CreateFile(name, access|windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING,
+		windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return 0, false, err
+	}
+	var info windows.ByHandleFileInformation
+	if err = windows.GetFileInformationByHandle(h, &info); err == nil && info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+		err = errLink
+	}
+	if err != nil {
+		_ = windows.CloseHandle(h)
+		return 0, false, err
+	}
+	return h, info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0, nil
+}
+
+// restrict gives one file or folder this access list. An owner can always change the list, so one that isn't the
+// panel's user, SYSTEM or Administrators is replaced too, before the list or, when only the new list allows it, after.
+func restrict(path, list string) error {
+	owned, err := takeOwner(path)
+	if errors.Is(err, errLink) {
+		return err
+	}
+	if err := setACL(path, list); err != nil {
+		return err
+	}
+	if owned {
+		return nil
+	}
+	if _, err := takeOwner(path); err != nil {
+		return fmt.Errorf("%w: %w", errOwner, err)
+	}
+	return setACL(path, list)
+}
+
+func setACL(path, list string) error {
+	h, dir, err := openEntry(path, windows.READ_CONTROL|windows.WRITE_DAC)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(h)
+	if dir != (list != fileACL) {
+		return errors.New("it changed meanwhile")
+	}
+	want, err := aclFor(list)
+	if err != nil {
+		return err
+	}
+	cur, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return err
+	}
+	if sameACL(cur, want) {
+		return nil
+	}
+	return windows.SetKernelObjectSecurity(h, windows.DACL_SECURITY_INFORMATION, want)
+}
+
+func sameACL(a, b *windows.SECURITY_DESCRIPTOR) bool {
+	ca, _, err1 := a.Control()
+	cb, _, err2 := b.Control()
+	_, la, ok := strings.Cut(a.String(), "(")
+	_, lb, _ := strings.Cut(b.String(), "(")
+	return err1 == nil && err2 == nil && (ca^cb)&windows.SE_DACL_PROTECTED == 0 && ok && la == lb
+}
+
+// trustedOwner is replaced in tests.
+var trustedOwner = func(owner, me *windows.SID) bool {
+	return owner != nil && (owner.Equals(me) || owner.IsWellKnown(windows.WinLocalSystemSid) || owner.IsWellKnown(windows.WinBuiltinAdministratorsSid))
+}
+
+// takeOwner makes the panel's user the owner of what another account owns. ok: nobody else owns it (now).
+func takeOwner(path string) (ok bool, err error) {
+	h, _, err := openEntry(path, windows.READ_CONTROL)
+	if err != nil {
+		return false, err
+	}
+	sd, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
+	_ = windows.CloseHandle(h)
+	if err != nil {
+		return false, err
+	}
+	me, err := currentUser()
+	if err != nil {
+		return false, err
+	}
+	owner, _, err := sd.Owner()
+	if err != nil {
+		return false, err
+	}
+	if trustedOwner(owner, me) {
+		return true, nil
+	}
+	if h, _, err = openEntry(path, windows.WRITE_OWNER); err != nil {
+		return false, err
+	}
+	defer windows.CloseHandle(h)
+	mine, err := windows.SecurityDescriptorFromString("O:" + me.String())
+	if err != nil {
+		return false, err
+	}
+	err = windows.SetKernelObjectSecurity(h, windows.OWNER_SECURITY_INFORMATION, mine)
+	return err == nil, err
 }
 
 // tryWrite checks that the panel can still use the folder. Replaced in tests.
@@ -112,64 +282,9 @@ var tryWrite = func(dir string) error {
 	return err
 }
 
-// inheritInside makes files and folders with an access list of their own (moved in, or set by hand) inherit too. Links
-// are neither changed nor followed.
-func inheritInside(dir string) error {
-	none, err := windows.SecurityDescriptorFromString("D:")
-	if err != nil {
-		return err
-	}
-	empty, _, err := none.DACL()
-	if err != nil {
-		return err
-	}
-	var failed error
-	count := 0
-	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
-		if p == dir || (err == nil && d.Type()&(fs.ModeSymlink|fs.ModeIrregular) != 0) {
-			return nil
-		}
-		if err == nil && !inheritsOnly(p) {
-			err = setACL(p, empty, false)
-		}
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			failed = err
-			count++
-		}
-		return nil
-	})
-	if failed != nil {
-		return fmt.Errorf("%d of the files in it kept their own permissions (%w)", count, failed)
-	}
-	return nil
-}
-
-// inheritsOnly reports whether everything in a file's access list comes from its folder.
-func inheritsOnly(path string) bool {
-	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
-	if err != nil {
-		return false
-	}
-	control, _, err := sd.Control()
-	if err != nil || control&windows.SE_DACL_PROTECTED != 0 {
-		return false
-	}
-	acl, _, err := sd.DACL()
-	if err != nil || acl == nil {
-		return false
-	}
-	for i := uint32(0); i < uint32(acl.AceCount); i++ {
-		var ace *windows.ACCESS_ALLOWED_ACE
-		if windows.GetAce(acl, i, &ace) != nil || ace.Header.AceFlags&windows.INHERITED_ACE == 0 {
-			return false
-		}
-	}
-	return true
-}
-
 // MkdirPrivate makes a new folder in dir that is restricted from the start.
 func MkdirPrivate(dir, prefix string) (string, error) {
-	sd, err := privateACL()
+	sd, err := aclFor(rootACL)
 	if err != nil {
 		return "", err
 	}

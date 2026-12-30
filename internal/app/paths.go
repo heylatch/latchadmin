@@ -124,6 +124,6 @@ func protectData(dir string, servers []store.Server) {
 		err = fsx.Private(dir)
 	}
 	if err != nil {
-		log.Printf("the data folder %s couldn't be restricted to this Windows account, so other accounts on this machine may be able to read it: %v", dir, err)
+		log.Printf("the data folder %s couldn't be fully restricted to this Windows account, so other accounts on this machine may be able to open it: %v", dir, err)
 	}
 }

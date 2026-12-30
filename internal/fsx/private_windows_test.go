@@ -28,8 +28,19 @@ func open(t *testing.T, path string, protected bool) {
 		t.Fatal(err)
 	}
 	acl, _, _ := sd.DACL()
-	if err := setACL(path, acl, protected); err != nil {
+	info := windows.SECURITY_INFORMATION(windows.DACL_SECURITY_INFORMATION | windows.UNPROTECTED_DACL_SECURITY_INFORMATION)
+	if protected {
+		info = windows.DACL_SECURITY_INFORMATION | windows.PROTECTED_DACL_SECURITY_INFORMATION
+	}
+	if err := windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, info, nil, nil, acl, nil); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func junction(t *testing.T, link, target string) {
+	t.Helper()
+	if out, err := exec.Command("cmd", "/c", "mklink", "/J", link, target).CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
 	}
 }
 
@@ -68,9 +79,7 @@ func TestPrivate(t *testing.T) {
 	open(t, filepath.Dir(locked), true)
 	// A junction leads out of the folder: what it points to isn't touched.
 	outside := write(t, filepath.Join(root, "game", "server.json"))
-	if out, err := exec.Command("cmd", "/c", "mklink", "/J", filepath.Join(dir, "link"), filepath.Dir(outside)).CombinedOutput(); err != nil {
-		t.Fatalf("%v %s", err, out)
-	}
+	junction(t, filepath.Join(dir, "link"), filepath.Dir(outside))
 	before, beforeDir := access(t, outside), access(t, filepath.Dir(outside))
 	for range 2 { // the second start finds it done
 		if err := Private(dir); err != nil {
@@ -92,6 +101,88 @@ func TestPrivate(t *testing.T) {
 	}
 }
 
+// A data folder that is a link: the folder it stands for is restricted, with everything in it.
+func TestPrivateThroughJunction(t *testing.T) {
+	root := t.TempDir()
+	open(t, root, false)
+	file := write(t, filepath.Join(root, "real", "sub", "x.json"))
+	link := filepath.Join(root, "link")
+	junction(t, link, filepath.Join(root, "real"))
+	if err := Private(link); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{file, filepath.Dir(file), filepath.Join(root, "real")} {
+		onlyPrivate(t, p)
+	}
+}
+
+// What another account owns goes to the panel's user: an owner could change the permissions back.
+func TestPrivateTakesOwnership(t *testing.T) {
+	// Giving something to another account needs a privilege only administrators have.
+	var tok windows.Token
+	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_ADJUST_PRIVILEGES|windows.TOKEN_QUERY, &tok); err != nil {
+		t.Fatal(err)
+	}
+	defer tok.Close()
+	priv := windows.Tokenprivileges{PrivilegeCount: 1}
+	name, _ := windows.UTF16PtrFromString("SeRestorePrivilege")
+	if err := windows.LookupPrivilegeValue(nil, name, &priv.Privileges[0].Luid); err != nil {
+		t.Fatal(err)
+	}
+	priv.Privileges[0].Attributes = windows.SE_PRIVILEGE_ENABLED
+	if err := windows.AdjustTokenPrivileges(tok, false, &priv, 0, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		priv.Privileges[0].Attributes = 0
+		_ = windows.AdjustTokenPrivileges(tok, false, &priv, 0, nil, nil)
+	}()
+	root := t.TempDir()
+	open(t, root, false)
+	file := write(t, filepath.Join(root, "data", "x.json"))
+	dir := filepath.Dir(file)
+	other, _ := windows.StringToSid("S-1-5-19") // LOCAL SERVICE
+	for _, p := range []string{file, dir} {
+		if err := windows.SetNamedSecurityInfo(p, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION, other, nil, nil, nil); err != nil {
+			t.Skipf("can't give a file to another account: %v", err)
+		}
+	}
+	if err := Private(dir); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{file, dir} {
+		onlyPrivate(t, p)
+		sd, err := windows.GetNamedSecurityInfo(p, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if owner, _, _ := sd.Owner(); owner.Equals(other) {
+			t.Errorf("%s still belongs to %s", filepath.Base(p), owner)
+		}
+	}
+}
+
+// The same without another account at hand: an owner that isn't trusted is replaced by the panel's user.
+func TestTakeOwner(t *testing.T) {
+	file := write(t, filepath.Join(t.TempDir(), "x.json"))
+	defer func(f func(owner, me *windows.SID) bool) { trustedOwner = f }(trustedOwner)
+	trustedOwner = func(_, _ *windows.SID) bool { return false }
+	if ok, err := takeOwner(file); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	me, err := currentUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sd, err := windows.GetNamedSecurityInfo(file, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if owner, _, _ := sd.Owner(); !owner.Equals(me) {
+		t.Errorf("owned by %s", owner)
+	}
+}
+
 // When the panel can't use the folder afterwards, it gets its old permissions back.
 func TestPrivateGoesBack(t *testing.T) {
 	defer func(f func(string) error) { tryWrite = f }(tryWrite)
@@ -110,7 +201,13 @@ func TestPrivateGoesBack(t *testing.T) {
 }
 
 func TestPrivateRefusesTooMuch(t *testing.T) {
-	home, _ := os.UserHomeDir()
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Skip(err)
+	}
+	if home, err = realDir(home); err != nil {
+		t.Fatal(err)
+	}
 	for _, d := range []string{filepath.VolumeName(home) + `\`, home} {
 		if err := canRestrict(d); err == nil {
 			t.Errorf("%s would be restricted", d)
