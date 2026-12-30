@@ -38,6 +38,7 @@ func (s *Server) playerRoutes() {
 	m.HandleFunc("POST /api/servers/{id}/bans", s.api("players.ban", s.banAdd))
 	m.HandleFunc("DELETE /api/servers/{id}/bans/{ban}", s.api("players.ban", s.banLift))
 	m.HandleFunc("GET /api/servers/{id}/player-log", s.api("players.view", s.playerLog))
+	s.moderationRoutes()
 }
 
 // gameView is a user's linked game account, or nil.
@@ -118,6 +119,8 @@ func playerErr(err error) error {
 	switch {
 	case err == nil:
 		return nil
+	case errors.Is(err, app.ErrNoteOwner):
+		return fail(403, "forbidden", "Only the user who wrote a note, or someone who can ban players, can remove it.")
 	case errors.Is(err, app.ErrProtected):
 		return fail(403, "protected", "This player is linked to a panel user with rights you don't have, so you can't do that to them.")
 	case app.IsInput(err):
@@ -169,6 +172,7 @@ type historyRow struct {
 	Whitelisted bool            `json:"whitelisted"`
 	Banned      bool            `json:"banned"`
 	Warnings    int             `json:"warnings"`
+	Notes       int             `json:"notes"`
 }
 
 func (s *Server) playersHistory(w http.ResponseWriter, r *http.Request, _ ctxUser) error {
@@ -189,13 +193,17 @@ func (s *Server) playersHistory(w http.ResponseWriter, r *http.Request, _ ctxUse
 		for _, x := range b.Warnings {
 			warns[x.AccountID]++
 		}
+		notes := map[string]int{}
+		for _, x := range b.Notes {
+			notes[x.AccountID]++
+		}
 		for acc := range b.Players {
 			seen, _ := b.SeenCopy(acc)
 			if q != "" && !matchSeen(seen, q) {
 				continue
 			}
 			_, banned := b.BanOf(acc, now)
-			out = append(out, historyRow{Seen: seen, Online: online[acc], Whitelisted: b.Whitelisted(acc), Banned: banned, Warnings: warns[acc]})
+			out = append(out, historyRow{Seen: seen, Online: online[acc], Whitelisted: b.Whitelisted(acc), Banned: banned, Warnings: warns[acc], Notes: notes[acc]})
 		}
 		sortHistory(out)
 		if len(out) > limit {
@@ -276,13 +284,14 @@ func (s *Server) playerDetail(w http.ResponseWriter, r *http.Request, _ ctxUser)
 	var warnings []players.Warning
 	var bans []players.Ban
 	var idents []players.Ident
+	var notes []players.Note
 	if err := s.bookRead(sv.ID, func(b *players.Book) {
 		if x, ok := b.SeenCopy(acc); ok {
 			seen = &x
 		}
 		idents = b.IdentsOf(acc)
 		whitelisted = b.Whitelisted(acc)
-		warnings, bans = b.WarningsOf(acc), b.BansOf(acc)
+		warnings, bans, notes = b.WarningsOf(acc), b.BansOf(acc), b.NotesOf(acc)
 	}); err != nil {
 		return err
 	}
@@ -290,12 +299,12 @@ func (s *Server) playerDetail(w http.ResponseWriter, r *http.Request, _ ctxUser)
 	if p, ok := s.App.OnlinePlayerOf(sv.ID, acc); ok {
 		online = p
 	}
-	if seen == nil && online == nil && len(bans) == 0 && len(warnings) == 0 && !whitelisted {
+	if seen == nil && online == nil && len(bans) == 0 && len(warnings) == 0 && len(notes) == 0 && !whitelisted {
 		return errNotFound
 	}
 	writeJSON(w, 200, map[string]any{
 		"accountId": acc, "seen": seen, "idents": idents, "online": online, "whitelisted": whitelisted, "warnings": warnings,
-		"bans": banViews(bans, now), "log": s.App.Players.LogTail(sv.ID, players.LogQuery{AccountID: acc, Limit: 100}),
+		"bans": banViews(bans, now), "notes": notes, "log": s.App.Players.LogTail(sv.ID, players.LogQuery{AccountID: acc, Limit: 100}),
 	})
 	return nil
 }
@@ -338,7 +347,7 @@ func (s *Server) playerWarn(w http.ResponseWriter, r *http.Request, u ctxUser) e
 		return playerErr(err)
 	}
 	_, online := s.App.OnlinePlayerOf(sv.ID, acc)
-	writeJSON(w, 200, map[string]any{"warning": wn, "delivered": online})
+	writeJSON(w, 200, map[string]any{"warning": wn.Warning, "delivered": online, "banned": wn.Ban != nil, "until": wn.BanUntil()})
 	return nil
 }
 

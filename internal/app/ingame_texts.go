@@ -16,7 +16,8 @@ func ValidNoticeLang(lang string) bool {
 }
 
 // gameTexts are the texts the latchadmin resource shows players: on the connecting screen when it turns them away,
-// when they're kicked, and on warning cards. {reason}, {until} and {by} are filled in.
+// when they're kicked, on warning cards, while they wait in the queue and in chat about their reports. The words in
+// braces are filled in.
 var gameTexts = map[string]map[string]string{
 	"en": {
 		"notWhitelisted": "You're not on this server's whitelist. Your request was sent to the admins.",
@@ -30,6 +31,15 @@ var gameTexts = map[string]map[string]string{
 		"warnLabel":      "Warning",
 		"warnFrom":       "Warning from {by}",
 		"warnAck":        "I understand",
+		"queueWait":      "You're {position} of {total} in line. Keep this window open.",
+		"queueFull":      "The server and its queue are full. Try again in a few minutes.",
+		"reportSent":     "Your report was sent to the admins.",
+		"reportClaimed":  "{by} is looking at your report.",
+		"reportClosed":   "Your report was closed. Thanks for telling us.",
+		"reportTooShort": "Write a little more, so the admins know what happened.",
+		"reportTooMany":  "Too many reports. Wait a few minutes.",
+		"reportUsage":    "Use /{command} and what happened, for example who and where.",
+		"reportAlert":    "New report from {name}",
 	},
 	"tr": {
 		"notWhitelisted": "Bu sunucunun izin listesinde değilsin. İsteğin yöneticilere iletildi.",
@@ -43,6 +53,15 @@ var gameTexts = map[string]map[string]string{
 		"warnLabel":      "Uyarı",
 		"warnFrom":       "{by} tarafından uyarı",
 		"warnAck":        "Anladım",
+		"queueWait":      "Sıradasın: {position} / {total}. Bu pencereyi kapatma.",
+		"queueFull":      "Sunucu ve sırası dolu. Birkaç dakika sonra tekrar dene.",
+		"reportSent":     "Raporun yöneticilere iletildi.",
+		"reportClaimed":  "{by} raporunla ilgileniyor.",
+		"reportClosed":   "Raporun kapatıldı. Haber verdiğin için teşekkürler.",
+		"reportTooShort": "Biraz daha yaz ki yöneticiler ne olduğunu anlasın.",
+		"reportTooMany":  "Çok fazla rapor gönderdin. Birkaç dakika bekle.",
+		"reportUsage":    "/{command} yazıp ne olduğunu anlat, örneğin kim ve nerede.",
+		"reportAlert":    "{name} yeni bir rapor gönderdi",
 	},
 	"de": {
 		"notWhitelisted": "Du stehst nicht auf der Whitelist dieses Servers. Deine Anfrage wurde an die Admins geschickt.",
@@ -56,6 +75,15 @@ var gameTexts = map[string]map[string]string{
 		"warnLabel":      "Verwarnung",
 		"warnFrom":       "Verwarnung von {by}",
 		"warnAck":        "Verstanden",
+		"queueWait":      "Du bist {position} von {total} in der Warteschlange. Lass dieses Fenster offen.",
+		"queueFull":      "Der Server und die Warteschlange sind voll. Versuch es in ein paar Minuten noch einmal.",
+		"reportSent":     "Deine Meldung wurde an die Admins geschickt.",
+		"reportClaimed":  "{by} kümmert sich um deine Meldung.",
+		"reportClosed":   "Deine Meldung wurde geschlossen. Danke für den Hinweis.",
+		"reportTooShort": "Schreib etwas mehr, damit die Admins wissen, was passiert ist.",
+		"reportTooMany":  "Zu viele Meldungen. Warte ein paar Minuten.",
+		"reportUsage":    "Schreib /{command} und was passiert ist, zum Beispiel wer und wo.",
+		"reportAlert":    "Neue Meldung von {name}",
 	},
 	"es": {
 		"notWhitelisted": "No estás en la lista blanca de este servidor. Tu solicitud se ha enviado a los administradores.",
@@ -69,6 +97,15 @@ var gameTexts = map[string]map[string]string{
 		"warnLabel":      "Advertencia",
 		"warnFrom":       "Advertencia de {by}",
 		"warnAck":        "Entendido",
+		"queueWait":      "Eres el {position} de {total} en la cola. Mantén esta ventana abierta.",
+		"queueFull":      "El servidor y la cola están llenos. Vuelve a intentarlo en unos minutos.",
+		"reportSent":     "Tu reporte se ha enviado a los administradores.",
+		"reportClaimed":  "{by} está revisando tu reporte.",
+		"reportClosed":   "Tu reporte se ha cerrado. Gracias por avisar.",
+		"reportTooShort": "Escribe un poco más para que los administradores sepan qué ha pasado.",
+		"reportTooMany":  "Demasiados reportes. Espera unos minutos.",
+		"reportUsage":    "Usa /{command} y lo que ha pasado, por ejemplo quién y dónde.",
+		"reportAlert":    "Nuevo reporte de {name}",
 	},
 	"fr": {
 		"notWhitelisted": "Tu n'es pas sur la liste blanche de ce serveur. Ta demande a été envoyée aux admins.",
@@ -82,6 +119,15 @@ var gameTexts = map[string]map[string]string{
 		"warnLabel":      "Avertissement",
 		"warnFrom":       "Avertissement de {by}",
 		"warnAck":        "J'ai compris",
+		"queueWait":      "Tu es {position} sur {total} dans la file d'attente. Garde cette fenêtre ouverte.",
+		"queueFull":      "Le serveur et sa file d'attente sont pleins. Réessaie dans quelques minutes.",
+		"reportSent":     "Ton signalement a été envoyé aux admins.",
+		"reportClaimed":  "{by} s'occupe de ton signalement.",
+		"reportClosed":   "Ton signalement a été fermé. Merci de nous avoir prévenus.",
+		"reportTooShort": "Écris-en un peu plus pour que les admins sachent ce qui s'est passé.",
+		"reportTooMany":  "Trop de signalements. Attends quelques minutes.",
+		"reportUsage":    "Utilise /{command} et ce qui s'est passé, par exemple qui et où.",
+		"reportAlert":    "Nouveau signalement de {name}",
 	},
 	"it": {
 		"notWhitelisted": "Non sei nella whitelist di questo server. La tua richiesta è stata inviata agli admin.",
@@ -95,6 +141,15 @@ var gameTexts = map[string]map[string]string{
 		"warnLabel":      "Avvertimento",
 		"warnFrom":       "Avvertimento da {by}",
 		"warnAck":        "Ho capito",
+		"queueWait":      "Sei {position} di {total} in coda. Tieni aperta questa finestra.",
+		"queueFull":      "Il server e la coda sono pieni. Riprova tra qualche minuto.",
+		"reportSent":     "La tua segnalazione è stata inviata agli admin.",
+		"reportClaimed":  "{by} sta esaminando la tua segnalazione.",
+		"reportClosed":   "La tua segnalazione è stata chiusa. Grazie per averci avvisato.",
+		"reportTooShort": "Scrivi qualcosa in più, così gli admin capiscono cosa è successo.",
+		"reportTooMany":  "Troppe segnalazioni. Aspetta qualche minuto.",
+		"reportUsage":    "Usa /{command} e cosa è successo, per esempio chi e dove.",
+		"reportAlert":    "Nuova segnalazione da {name}",
 	},
 	"pt": {
 		"notWhitelisted": "Você não está na whitelist deste servidor. Seu pedido foi enviado aos admins.",
@@ -108,6 +163,15 @@ var gameTexts = map[string]map[string]string{
 		"warnLabel":      "Aviso",
 		"warnFrom":       "Aviso de {by}",
 		"warnAck":        "Entendi",
+		"queueWait":      "Você é o {position} de {total} na fila. Mantenha esta janela aberta.",
+		"queueFull":      "O servidor e a fila estão cheios. Tente de novo em alguns minutos.",
+		"reportSent":     "Sua denúncia foi enviada aos admins.",
+		"reportClaimed":  "{by} está cuidando da sua denúncia.",
+		"reportClosed":   "Sua denúncia foi encerrada. Obrigado por avisar.",
+		"reportTooShort": "Escreva um pouco mais para os admins saberem o que aconteceu.",
+		"reportTooMany":  "Muitas denúncias. Espere alguns minutos.",
+		"reportUsage":    "Use /{command} e o que aconteceu, por exemplo quem e onde.",
+		"reportAlert":    "Nova denúncia de {name}",
 	},
 	"ru": {
 		"notWhitelisted": "Вас нет в белом списке этого сервера. Ваш запрос отправлен администраторам.",
@@ -121,6 +185,15 @@ var gameTexts = map[string]map[string]string{
 		"warnLabel":      "Предупреждение",
 		"warnFrom":       "Предупреждение от {by}",
 		"warnAck":        "Понятно",
+		"queueWait":      "Вы {position} из {total} в очереди. Не закрывайте это окно.",
+		"queueFull":      "Сервер и очередь заполнены. Попробуйте ещё раз через несколько минут.",
+		"reportSent":     "Ваша жалоба отправлена администраторам.",
+		"reportClaimed":  "{by} рассматривает вашу жалобу.",
+		"reportClosed":   "Ваша жалоба закрыта. Спасибо, что сообщили.",
+		"reportTooShort": "Напишите чуть подробнее, чтобы администраторы поняли, что случилось.",
+		"reportTooMany":  "Слишком много жалоб. Подождите несколько минут.",
+		"reportUsage":    "Введите /{command} и что случилось, например кто и где.",
+		"reportAlert":    "Новая жалоба от {name}",
 	},
 }
 
@@ -137,10 +210,31 @@ func textsFor(lang string) map[string]string {
 	return out
 }
 
-// fill replaces {name} placeholders in s.
-func fill(s string, vars map[string]string) string {
-	for k, v := range vars {
-		s = strings.ReplaceAll(s, "{"+k+"}", v)
+// autoBanTexts are the reasons of automatic bans. Only the panel uses them, so they aren't in the sync.
+var autoBanTexts = map[string]string{
+	"en": "{count} warnings: {reason}",
+	"tr": "{count} uyarı: {reason}",
+	"de": "{count} Verwarnungen: {reason}",
+	"es": "{count} advertencias: {reason}",
+	"fr": "{count} avertissements : {reason}",
+	"it": "{count} avvertimenti: {reason}",
+	"pt": "{count} avisos: {reason}",
+	"ru": "Предупреждения ({count}): {reason}",
+}
+
+func autoBanText(lang string) string {
+	if t, ok := autoBanTexts[lang]; ok {
+		return t
 	}
-	return s
+	return autoBanTexts["en"]
+}
+
+// fill replaces {name} placeholders in s. What is filled in isn't looked at again, so a reason that contains one
+// stays as written.
+func fill(s string, vars map[string]string) string {
+	pairs := make([]string, 0, 2*len(vars))
+	for k, v := range vars {
+		pairs = append(pairs, "{"+k+"}", v)
+	}
+	return strings.NewReplacer(pairs...).Replace(s)
 }

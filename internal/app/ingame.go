@@ -32,10 +32,12 @@ import (
 // Command is something the resource does in the game.
 type Command struct {
 	ID        string `json:"id"`
-	Type      string `json:"type"` // kick | warn
+	Type      string `json:"type"` // kick | warn | tell
 	AccountID string `json:"accountId"`
 	// Reason is the text the player sees: for a kick the whole message (kick or ban text), for a warning the reason.
-	Reason string `json:"reason"`
+	Reason string `json:"reason,omitempty"`
+	// Text is the chat line of a tell.
+	Text   string `json:"text,omitempty"`
 	WarnID string `json:"warnId,omitempty"`
 	By     string `json:"by,omitempty"`
 	// Source is where the action came from: "panel", "game" (the in-game menu) or "script" (a server script through
@@ -46,14 +48,19 @@ type Command struct {
 	Why string `json:"why,omitempty"`
 	// Ban is set on the kick that carries out a ban.
 	Ban *CommandBan `json:"ban,omitempty"`
+	// ReportID and Event ("claimed" or "closed") say which report a tell is about.
+	ReportID string `json:"reportId,omitempty"`
+	Event    string `json:"event,omitempty"`
 }
 
-// CommandBan is the ban a kick carries out. Until is RFC 3339, "" for a permanent ban.
+// CommandBan is the ban a kick carries out. Until is RFC 3339, "" for a permanent ban. Auto: the server's warning rule
+// made it.
 type CommandBan struct {
 	ID     string `json:"id"`
 	Reason string `json:"reason"`
 	Hours  int    `json:"hours"`
 	Until  string `json:"until"`
+	Auto   bool   `json:"auto,omitempty"`
 }
 
 type queuedCommand struct {
@@ -97,6 +104,9 @@ type serverGame struct {
 	game    string
 	version string
 	cmds    []queuedCommand
+	// waiting are the first players in the connection queue, waitingTotal how many there are.
+	waiting      []QueueEntry
+	waitingTotal int
 }
 
 type linkCode struct {
@@ -119,6 +129,11 @@ type gameHub struct {
 	// requests limits new whitelist requests per server; capped remembers when the cap was last logged.
 	requests *auth.Limiter
 	capped   map[string]time.Time
+	// reports limits new player reports per server; evaded is when each account's last ban evasion message went out.
+	reports *auth.Limiter
+	evaded  map[string]time.Time
+	// slots is what server.json said about each server's slots when it last started (0 = nothing usable).
+	slots map[string]int
 }
 
 // Limits on linking and on whitelist requests.
@@ -139,6 +154,9 @@ func (h *gameHub) init() {
 		h.linkFails = auth.NewLimiter(linkTriesPerServer, linkTriesWindow)
 		h.linkFailsAcc = auth.NewLimiter(linkTriesPerAccount, linkTriesWindow)
 		h.requests = auth.NewLimiter(newRequestsPerMin, time.Minute)
+		h.reports = auth.NewLimiter(newReportsPerServer, newReportsWindow)
+		h.evaded = map[string]time.Time{}
+		h.slots = map[string]int{}
 	}
 }
 
@@ -173,6 +191,7 @@ func (h *gameHub) forget(id string) {
 	delete(h.servers, id)
 	delete(h.stopped, id)
 	delete(h.capped, id)
+	delete(h.slots, id)
 }
 
 func (h *gameHub) pushCommand(id string, c Command) {
@@ -349,7 +368,16 @@ type Sync struct {
 	Whitelist SyncWhitelist     `json:"whitelist"`
 	Bans      []SyncBan         `json:"bans"`
 	Admins    []SyncAdmin       `json:"admins"`
+	Queue     SyncQueue         `json:"queue"`
+	Reports   SyncReports       `json:"reports"`
+	Presets   []store.Preset    `json:"presets"`
 	Texts     map[string]string `json:"texts"`
+}
+
+// SyncReports is whether players can report, and with which chat command (without the slash).
+type SyncReports struct {
+	On      bool   `json:"on"`
+	Command string `json:"command"`
 }
 
 // SyncWhitelist is the whitelist as the game needs it. With AdminsOnly the list is off too: IDs is empty, and only
@@ -388,13 +416,15 @@ type SyncAdmin struct {
 
 // BuildSync builds a server's sync. Its rev is a short hash of everything else, so any change shows.
 func (a *App) BuildSync(sv store.Server, now time.Time) (Sync, error) {
-	s := Sync{MenuKey: sv.Menu(), Bans: []SyncBan{}, Admins: []SyncAdmin{}, Texts: textsFor(sv.NoticeLang)}
+	s := Sync{MenuKey: sv.Menu(), Bans: []SyncBan{}, Admins: []SyncAdmin{}, Texts: textsFor(sv.NoticeLang),
+		Queue: a.syncQueue(sv), Reports: SyncReports{On: sv.Reports, Command: sv.ReportCmd()}, Presets: a.Presets()}
 	err := a.Players.Read(sv.ID, func(b *players.Book) {
 		mode := b.Whitelist.Mode()
 		s.Whitelist = SyncWhitelist{On: mode != players.JoinEveryone, AdminsOnly: mode == players.JoinAdmins, IDs: []string{}}
 		if mode != players.JoinAdmins {
 			s.Whitelist.IDs = b.WhitelistIDs()
 		}
+		s.Queue.Priority = b.PriorityIDs()
 		for _, x := range b.ActiveBans(now) {
 			sb := SyncBan{ID: x.ID, AccountID: x.AccountID, SteamID: x.SteamID, DiscordID: x.DiscordID, HardwareID: x.HardwareID, Reason: x.Reason, Exempt: []string{}}
 			if !x.Until.IsZero() {
@@ -607,6 +637,9 @@ type Event struct {
 	Detail string `json:"detail"`
 	// warnSeen
 	WarnID string `json:"warnId"`
+	// queue
+	Waiting []json.RawMessage `json:"waiting"`
+	Total   int               `json:"total"`
 }
 
 // gameActions are the actions the resource may log on its own (the rest goes through calls).
@@ -670,6 +703,8 @@ func (a *App) reportEvent(sv store.Server, e Event, now time.Time) {
 		a.game.mu.Lock()
 		g := a.game.server(id)
 		g.caps, g.game, g.version = caps, players.Text(e.Game, 32), players.Text(e.Version, 32)
+		// A resource that started again has an empty queue; one the panel lost sight of reports it again after this.
+		g.waiting, g.waitingTotal = nil, 0
 		a.game.mu.Unlock()
 	case "players":
 		list := e.Players
@@ -791,6 +826,7 @@ func (a *App) reportEvent(sv store.Server, e Event, now time.Time) {
 				// Someone with a banned player's other identifier on a different account: shown to admins, not banned.
 				detail := "matched " + e.MatchedBy + " of ban " + players.Text(e.BanID, 20)
 				a.Players.Log(id, players.LogEntry{At: now, Source: players.SourceGame, Actor: p.Name, ActorID: p.AccountID, Action: "ban.evade", Detail: detail})
+				a.notifyEvade(sv, p, e.BanID, e.MatchedBy)
 			default:
 				a.Players.Log(id, players.LogEntry{At: now, Source: players.SourceGame, Actor: p.Name, ActorID: p.AccountID, Action: "rejected", Detail: "ban"})
 			}
@@ -822,6 +858,15 @@ func (a *App) reportEvent(sv store.Server, e Event, now time.Time) {
 			le.Target = players.Text(e.Target.Name, players.MaxName)
 		}
 		a.Players.Log(id, le)
+	case "queue":
+		waiting, total := cleanQueue(e.Waiting, e.Total, now)
+		a.game.mu.Lock()
+		defer a.game.mu.Unlock()
+		if a.game.stopped[id] {
+			return
+		}
+		g := a.game.server(id)
+		g.waiting, g.waitingTotal = waiting, total
 	case "warnSeen":
 		acc, ok := players.AccountID(e.AccountID)
 		if !ok {

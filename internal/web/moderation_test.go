@@ -1,0 +1,247 @@
+package web
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/heylatch/latchadmin/internal/store"
+)
+
+type step struct {
+	who          func(string, string, string) (int, []byte)
+	method, path string
+	body         string
+	want         int
+	has          string
+}
+
+func run(t *testing.T, steps []step) {
+	t.Helper()
+	for i, st := range steps {
+		code, body := st.who(st.method, st.path, st.body)
+		if code != st.want || (st.has != "" && !strings.Contains(string(body), st.has)) {
+			t.Errorf("step %d %s %s %s: %d %s", i, st.method, st.path, st.body, code, body)
+		}
+	}
+}
+
+// as signs a test user in with these permissions, on the servers they already have. They're set again before every
+// request, so one user can appear with different ones.
+func as(t *testing.T, s *Server, id string, set ...string) func(string, string, string) (int, []byte) {
+	t.Helper()
+	send := session(t, s, id)
+	return func(method, path, body string) (int, []byte) {
+		_ = s.App.Store.Update(func(st *store.State) error {
+			for i := range st.Users {
+				if st.Users[i].ID == id {
+					st.Users[i].Permissions = set
+				}
+			}
+			return nil
+		})
+		return send(method, path, body)
+	}
+}
+
+func TestModerationSettings(t *testing.T) {
+	s := testPanel(t)
+	owner := session(t, s, "u1")
+	mod := as(t, s, "u2", "server.settings")
+	sv, _ := s.App.Store.Server("s1")
+	run(t, []step{
+		{owner, "GET", "/api/servers/s1", "", 200, `"reports":false,"reportCommand":"report","queue":{"on":false,"reserved":0,"max":300},"autoBan":{"warnings":0,"days":0,"hours":0}`},
+		{owner, "GET", "/api/servers/s1", "", 200, `"reports":{"on":false,"open":0}`},
+		{mod, "PATCH", "/api/servers/s2", `{"reports":true}`, 404, ""},
+		{as(t, s, "u3", "players.ban"), "PATCH", "/api/servers/s2", `{"reports":true}`, 403, ""},
+		{mod, "PATCH", "/api/servers/s1", `{"reports":true,"reportCommand":"ihbar"}`, 200, `"reports":true,"reportCommand":"ihbar"`},
+		{mod, "PATCH", "/api/servers/s1", `{"reportCommand":"latchadmin"}`, 400, "badReportCommand"},
+		{mod, "PATCH", "/api/servers/s1", `{"reportCommand":"/report"}`, 400, "without the slash"},
+		{mod, "PATCH", "/api/servers/s1", `{"reportCommand":""}`, 400, "badReportCommand"},
+		{mod, "PATCH", "/api/servers/s1", `{"queue":{"on":true,"reserved":64,"max":0}}`, 200, `"queue":{"on":true,"reserved":64,"max":300}`}, // slots unknown
+		{mod, "PATCH", "/api/servers/s1", `{"queue":{"reserved":65}}`, 400, "badReserved"},
+		{mod, "PATCH", "/api/servers/s1", `{"queue":{"reserved":-1}}`, 400, "badReserved"},
+		{mod, "PATCH", "/api/servers/s1", `{"queue":{"max":1001}}`, 400, "badQueueMax"},
+		{mod, "PATCH", "/api/servers/s1", `{"queue":{"size":1}}`, 400, "unknown field"},
+		{mod, "PATCH", "/api/servers/s1", `{"autoBan":{"warnings":1}}`, 400, "badAutoBan"},
+		{mod, "PATCH", "/api/servers/s1", `{"autoBan":{"warnings":11}}`, 400, "badAutoBan"},
+		{mod, "PATCH", "/api/servers/s1", `{"autoBan":{"warnings":3,"days":366}}`, 400, "badAutoBan"},
+		{mod, "PATCH", "/api/servers/s1", `{"autoBan":{"warnings":3,"hours":8761}}`, 400, "badAutoBan"},
+		{mod, "PATCH", "/api/servers/s1", `{"autoBan":{"warnings":3,"days":30,"hours":24}}`, 200, `"autoBan":{"warnings":3,"days":30,"hours":24}`},
+		{mod, "PATCH", "/api/servers/s1", `{"autoBan":{"warnings":0}}`, 200, `"autoBan":{"warnings":0,"days":30,"hours":24}`},
+	})
+	// Reserved slots stay below the server's slots once they're known; turning the queue off always works.
+	if err := os.WriteFile(filepath.Join(sv.Dir, "server.json"), []byte(`{"maxplayers":10}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run(t, []step{
+		{mod, "PATCH", "/api/servers/s1", `{"queue":{"max":50}}`, 400, "below the server's 10 slots"},
+		{mod, "PATCH", "/api/servers/s1", `{"queue":{"on":false,"reserved":64,"max":50}}`, 200, `"queue":{"on":false,"reserved":64,"max":50}`},
+		{mod, "PATCH", "/api/servers/s1", `{"queue":{"on":true,"reserved":10}}`, 400, "badReserved"},
+		{mod, "PATCH", "/api/servers/s1", `{"queue":{"on":true,"reserved":9}}`, 200, `"queue":{"on":true,"reserved":9,"max":50}`},
+	})
+}
+
+func TestReportsREST(t *testing.T) {
+	s := testPanel(t)
+	h := s.BridgeHandler()
+	owner := session(t, s, "u1")
+	mod := as(t, s, "u2", "players.reports", "server.settings")
+	other := as(t, s, "u3", "players.reports")
+	owner("PATCH", "/api/servers/s1", `{"reports":true}`)
+	join(t, h, accPlayer)
+	got := call(t, h, "report", accPlayer, map[string]any{"text": "he is cheating", "nearby": []map[string]any{{"accountId": accMod, "name": "Mod", "distance": 7}}})
+	var made struct {
+		ReportID string `json:"reportId"`
+	}
+	if !got.OK || json.Unmarshal(got.Data, &made) != nil || made.ReportID == "" {
+		t.Fatalf("report = %+v", got)
+	}
+	at := "/api/servers/s1/reports/" + made.ReportID
+	run(t, []step{
+		{mod, "GET", "/api/servers/s1", "", 200, `"reports":{"on":true,"open":1}`},
+		{mod, "GET", "/api/servers/s1/reports", "", 200, `"nearby":[{"accountId":"` + accMod + `","name":"Mod","distance":7}]`},
+		{mod, "GET", "/api/servers/s1/reports?status=closed", "", 200, "[]"},
+		{mod, "GET", "/api/servers/s1/reports?status=x", "", 400, "open, closed or all"},
+		{mod, "GET", "/api/servers/s2/reports", "", 404, ""},
+		{other, "GET", "/api/servers/s1/reports", "", 404, ""},
+		{other, "POST", "/api/servers/s2/reports/" + made.ReportID + "/claim", "", 404, ""}, // on another server
+		{mod, "POST", at + "/claim", "", 200, `"status":"claimed","claimedBy":"mod"`},
+		{owner, "POST", at + "/claim", "", 200, `"claimedBy":"owner"`},
+		{mod, "POST", at + "/reopen", "", 400, "isn't closed"},
+		{mod, "POST", at + "/close", `{"outcome":"` + strings.Repeat("x", 201) + `"}`, 400, "under 200"},
+		{mod, "POST", at + "/close", `{"outcome":"warned him"}`, 200, `"outcome":"warned him"`},
+		{mod, "POST", at + "/close", `{}`, 400, "closed already"},
+		{mod, "POST", at + "/claim", "", 400, "Reopen it first"},
+		{mod, "GET", "/api/servers/s1/reports?status=open", "", 200, "[]"},
+		{mod, "GET", "/api/servers/s1", "", 200, `"reports":{"on":true,"open":0}`},
+		{mod, "POST", at + "/reopen", "", 200, `"status":"open"`},
+		{mod, "POST", "/api/servers/s1/reports/nope/claim", "", 404, ""},
+	})
+	// Without the permission: no list, no actions and no count.
+	mod = as(t, s, "u2", "players.view", "players.kick", "players.ban", "players.whitelist")
+	run(t, []step{
+		{mod, "GET", "/api/servers/s1/reports", "", 403, ""},
+		{mod, "POST", at + "/claim", "", 403, ""},
+		{mod, "POST", at + "/close", `{}`, 403, ""},
+		{mod, "POST", at + "/reopen", "", 403, ""},
+		{mod, "GET", "/api/servers/s1", "", 200, `"reports":{"on":true,"open":0}`},
+	})
+	if _, body := mod("GET", "/api/servers/s1/player-log", ""); strings.Contains(string(body), "cheating") {
+		t.Errorf("the player log shows the report's text: %s", body)
+	}
+}
+
+func TestNotesREST(t *testing.T) {
+	s := testPanel(t)
+	owner, mod := session(t, s, "u1"), as(t, s, "u2", "players.kick")
+	at := "/api/servers/s1/players/" + accPlayer + "/notes"
+	add := func(who func(string, string, string) (int, []byte)) string {
+		t.Helper()
+		code, body := who("POST", at, `{"text":"watch him"}`)
+		var n struct{ ID, By string }
+		if code != 201 || json.Unmarshal(body, &n) != nil || n.ID == "" || n.By == "" {
+			t.Fatalf("add: %d %s", code, body)
+		}
+		return n.ID
+	}
+	mine, theirs := add(mod), add(owner)
+	bridgeReq(t, s.BridgeHandler(), "POST", "/bridge/report", bridgeKey, `{"events":[{"type":"join","accountId":"`+accPlayer+`","name":"Ann"}]}`)
+	run(t, []step{
+		{mod, "POST", at, `{"text":""}`, 400, "Write the note"},
+		{mod, "POST", "/api/servers/s2/players/" + accPlayer + "/notes", `{"text":"x"}`, 404, ""},
+		{mod, "POST", "/api/servers/s1/players/" + accOwner + "/notes", `{"text":"x"}`, 403, "protected"},
+		{owner, "GET", "/api/servers/s1/players/" + accPlayer, "", 200, `"notes":[{"id":"` + theirs},
+		{owner, "GET", "/api/servers/s1/players/history", "", 200, `"notes":2`},
+		{mod, "DELETE", at + "/" + theirs, "", 403, "who wrote a note"},
+		{mod, "DELETE", "/api/servers/s1/players/" + accOther + "/notes/" + mine, "", 404, ""},
+		{mod, "DELETE", at + "/" + mine, "", 200, ""},
+		{mod, "DELETE", at + "/" + mine, "", 404, ""},
+		{as(t, s, "u2", "players.view"), "DELETE", at + "/" + theirs, "", 403, ""},
+		{as(t, s, "u2", "players.view"), "POST", at, `{"text":"x"}`, 403, ""},
+		{as(t, s, "u2", "players.ban"), "DELETE", at + "/" + theirs, "", 200, ""},
+		{owner, "GET", "/api/servers/s1/players/" + accPlayer, "", 200, `"notes":[]`},
+	})
+	// An account known only from a note has a page.
+	code, _ := owner("POST", "/api/servers/s1/players/"+accNobody+"/notes", `{"text":"x"}`)
+	if got, _ := owner("GET", "/api/servers/s1/players/"+accNobody, ""); code != 201 || got != 200 {
+		t.Errorf("unknown account with a note: %d %d", code, got)
+	}
+}
+
+func TestQueueREST(t *testing.T) {
+	s := testPanel(t)
+	owner := session(t, s, "u1")
+	mod := as(t, s, "u2", "players.whitelist")
+	kicker := as(t, s, "u3", "players.kick")
+	at := "/api/servers/s1/queue"
+	run(t, []step{
+		{mod, "GET", at, "", 200, `{"on":false,"reserved":0,"max":300,"slots":0,"supported":true,"waiting":[],"total":0,"priority":[]}`},
+		{mod, "GET", "/api/servers/s2/queue", "", 404, ""},
+		{kicker, "GET", "/api/servers/s2/queue", "", 403, ""},
+		{kicker, "POST", "/api/servers/s2/queue/priority", `{"accountId":"` + accPlayer + `"}`, 403, ""},
+		{mod, "POST", at + "/priority", `{"accountId":"nope"}`, 400, "32 characters"},
+		{mod, "POST", at + "/priority", `{"accountId":"` + accPlayer + `","note":"` + strings.Repeat("x", 201) + `"}`, 400, "under 200"},
+		{mod, "POST", at + "/priority", `{"accountId":"` + strings.ToUpper(accPlayer) + `","name":"Ann","note":"donor"}`, 200, `"priority":[{"accountId":"` + accPlayer + `","name":"Ann","note":"donor","addedBy":"mod"`},
+		{mod, "DELETE", at + "/priority/" + accOther, "", 404, ""},
+		{mod, "DELETE", at + "/priority/" + accPlayer, "", 200, `"priority":[]`},
+		{owner, "PATCH", "/api/servers/s1", `{"queue":{"on":true,"reserved":2}}`, 200, ""},
+	})
+	bridgeReq(t, s.BridgeHandler(), "POST", "/bridge/report", bridgeKey, `{"events":[{"type":"hello","caps":{"connecting":true}},{"type":"queue","total":1,"waiting":[{"accountId":"`+accPlayer+`","name":"Ann","position":1,"priority":false,"since":"2026-01-02T03:04:05.000Z"}]}]}`)
+	run(t, []step{{mod, "GET", at, "", 200, `"waiting":[{"accountId":"` + accPlayer + `","name":"Ann","position":1,"priority":false,"since":"2026-01-02T03:04:05Z"}],"total":1`}})
+	var actions []string
+	for _, e := range s.App.Store.AuditTail(10) {
+		actions = append(actions, e.Action)
+	}
+	if !slices.Contains(actions, "priority.add") || !slices.Contains(actions, "priority.remove") {
+		t.Errorf("audit = %v", actions)
+	}
+}
+
+func TestPresetsREST(t *testing.T) {
+	s := testPanel(t)
+	owner, mod := session(t, s, "u1"), session(t, s, "u2")
+	run(t, []step{
+		{mod, "GET", "/api/presets", "", 200, "[]"},
+		{mod, "PUT", "/api/presets", `[]`, 403, ""},
+		{owner, "PUT", "/api/presets", `[{"label":"Rdm","reason":"Random kills","action":"ban","hours":24}]`, 200, `"label":"Rdm","reason":"Random kills","action":"ban","hours":24}]`},
+		{owner, "PUT", "/api/presets", `[{"label":"Rdm","reason":"","action":"ban"}]`, 400, "Rdm: Write a reason"},
+		{owner, "PUT", "/api/presets", `{"presets":[]}`, 400, ""},
+		{mod, "GET", "/api/presets", "", 200, `"label":"Rdm"`},
+		{as(t, s, "u3", "players.view"), "GET", "/api/presets", "", 403, ""},
+		{as(t, s, "u3", "panel.settings"), "GET", "/api/presets", "", 200, `"label":"Rdm"`},
+	})
+	// The panel's settings, which every user gets, leave them out.
+	if _, body := owner("GET", "/api/panel", ""); strings.Contains(string(body), "Rdm") {
+		t.Errorf("panel = %s", body)
+	}
+}
+
+func TestWarnAnswer(t *testing.T) {
+	s := testPanel(t)
+	owner, mod := session(t, s, "u1"), session(t, s, "u2")
+	at := "/api/servers/s1/players/" + accPlayer + "/warn"
+	run(t, []step{
+		{owner, "PATCH", "/api/servers/s1", `{"autoBan":{"warnings":2,"hours":0}}`, 200, ""},
+		{mod, "POST", at, `{"reason":"one"}`, 200, `"banned":false,"delivered":false,"until":"","warning":{`},
+		{mod, "POST", "/api/servers/s1/bans", `{"accountId":"` + accPlayer + `","reason":"x"}`, 403, ""}, // may not ban
+		{mod, "POST", at, `{"reason":"two"}`, 200, `"banned":true,"delivered":false,"until":"","warning":{`},
+		{owner, "GET", "/api/servers/s1/bans", "", 200, `"reason":"2 warnings: two","by":"mod"`},
+		{mod, "POST", at, `{"reason":"three"}`, 200, `"banned":false`}, // banned already
+	})
+}
+
+func TestScriptsStayOut(t *testing.T) {
+	s := testPanel(t)
+	h := s.BridgeHandler()
+	_ = s.App.Store.UpdateServer("s1", func(sv *store.Server) error { sv.Reports = true; return nil })
+	for _, op := range []string{"report", "reports", "report.claim", "report.close", "report.reopen", "note.add", "note.remove", "priority.add", "presets", "queue"} {
+		got := scriptCall(t, h, op, map[string]string{"script": "x"}, map[string]string{"accountId": accPlayer, "text": "hello there", "reportId": "r1"})
+		if got.OK || (got.Code != "forbidden" && got.Code != "unknownOp") {
+			t.Errorf("%s: %+v", op, got)
+		}
+	}
+}

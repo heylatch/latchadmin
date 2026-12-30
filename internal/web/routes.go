@@ -705,6 +705,7 @@ func (s *Server) panel(w http.ResponseWriter, r *http.Request, u ctxUser) error 
 	if !allServers(u) {
 		pu.Wait = nil // it counts busy servers and players on every server, also ones this user can't see
 	}
+	settings.Presets = nil // GET /api/presets has them, for the users who need them
 	writeJSON(w, 200, map[string]any{
 		"version": buildinfo.Version, "settings": settings, "instanceId": instance, "update": pu,
 		"versions": map[string]any{"source": source, "checkedAt": checked, "error": verr},
@@ -904,6 +905,8 @@ type inGameView struct {
 	JoinMode    players.JoinMode `json:"joinMode"`
 	ActiveBans  int              `json:"activeBans"`
 	OnlineCount int              `json:"onlineCount"`
+	// Reports says whether players can report, and how many reports wait (0 for users who may not see them).
+	Reports app.ReportsInfo `json:"reports"`
 	// Error is set when the server's player list can't be read (players/<id>.json damaged).
 	Error string `json:"error,omitempty"`
 }
@@ -977,10 +980,13 @@ func (s *Server) view(sv store.Server, set []string) serverView {
 	}
 	v.Waiting = s.App.Waiting(sv.ID)
 	info := s.App.GameInfoOf(sv.ID)
-	v.InGame = inGameView{MenuKey: sv.Menu(), Caps: info.Caps, Game: info.Game, Version: info.Version, OnlineCount: s.App.OnlineCount(sv.ID)}
+	v.InGame = inGameView{MenuKey: sv.Menu(), Caps: info.Caps, Game: info.Game, Version: info.Version, OnlineCount: s.App.OnlineCount(sv.ID), Reports: app.ReportsInfo{On: sv.Reports}}
 	if err := s.App.Players.Read(sv.ID, func(b *players.Book) {
 		v.InGame.JoinMode = b.Whitelist.Mode()
 		v.InGame.ActiveBans = len(b.ActiveBans(time.Now()))
+		if app.CanReports(set) {
+			v.InGame.Reports.Open = b.OpenReports()
+		}
 	}); err != nil {
 		v.InGame.Error = sentence(err.Error())
 	}
@@ -995,6 +1001,8 @@ func (s *Server) view(sv store.Server, set []string) serverView {
 		}
 	}
 	v.MenuKey = sv.Menu()
+	v.ReportCommand = sv.ReportCmd()
+	v.Queue.Max = sv.Queue.MaxWaiting()
 	v.Commands = s.App.Proc(sv.ID).Commands()
 	v.TokenSet = app.TokenSet(sv.Dir)
 	if j := s.App.Jobs.Active(sv.ID); j != nil {
@@ -1114,6 +1122,15 @@ func (s *Server) patchServer(w http.ResponseWriter, r *http.Request, u ctxUser) 
 		Warnings    *[]int
 		NoticeLang  *string
 		MenuKey     *string // F1 to F12
+		// Player reports from the game, and the chat command for them (without the slash).
+		Reports       *bool
+		ReportCommand *string
+		// Queue and AutoBan: what's left out stays as it is.
+		Queue *struct {
+			On            *bool
+			Reserved, Max *int
+		}
+		AutoBan *struct{ Warnings, Days, Hours *int }
 	}
 	if err := decode(r, &in); err != nil {
 		return err
@@ -1185,6 +1202,35 @@ func (s *Server) patchServer(w http.ResponseWriter, r *http.Request, u ctxUser) 
 	if in.MenuKey != nil && !store.ValidMenuKey(*in.MenuKey) {
 		return fail(400, "badMenuKey", "The admin menu key must be one of F1 to F12.")
 	}
+	if in.ReportCommand != nil && !store.ValidReportCommand(*in.ReportCommand) {
+		return fail(400, "badReportCommand", "The report command must be 2 to 20 characters: a-z, 0-9, _ or -, without the slash, and not latchadmin.")
+	}
+	queue, autoBan := sv.Queue, sv.AutoBan
+	if q := in.Queue; q != nil {
+		queue = store.Queue{On: orElse(q.On, queue.On), Reserved: orElse(q.Reserved, queue.Reserved), Max: orElse(q.Max, queue.Max)}
+		if queue.Reserved < 0 || queue.Reserved > store.MaxQueueReserved {
+			return fail(400, "badReserved", fmt.Sprintf("Reserved slots must be between 0 and %d.", store.MaxQueueReserved))
+		}
+		if queue.Max < 0 || queue.Max > store.MaxQueueMax {
+			return fail(400, "badQueueMax", fmt.Sprintf("Players in the queue must be between 0 (the default, %d) and %d.", store.DefaultQueueMax, store.MaxQueueMax))
+		}
+		// Turning the queue off always works, also when the slots went down meanwhile.
+		if slots := s.App.Slots(sv); slots > 0 && queue.Reserved >= slots && (queue.On || queue.Reserved != sv.Queue.Reserved) {
+			return fail(400, "badReserved", fmt.Sprintf("Reserved slots must be below the server's %d slots.", slots))
+		}
+	}
+	if b := in.AutoBan; b != nil {
+		autoBan = store.AutoBan{Warnings: orElse(b.Warnings, autoBan.Warnings), Days: orElse(b.Days, autoBan.Days), Hours: orElse(b.Hours, autoBan.Hours)}
+		if autoBan.Warnings != 0 && (autoBan.Warnings < store.MinAutoBanWarnings || autoBan.Warnings > store.MaxAutoBanWarnings) {
+			return fail(400, "badAutoBan", fmt.Sprintf("Automatic bans need %d to %d warnings, or 0 to turn them off.", store.MinAutoBanWarnings, store.MaxAutoBanWarnings))
+		}
+		if autoBan.Days < 0 || autoBan.Days > store.MaxAutoBanDays {
+			return fail(400, "badAutoBan", fmt.Sprintf("Warnings count for 1 to %d days, or 0 for ever.", store.MaxAutoBanDays))
+		}
+		if autoBan.Hours < 0 || autoBan.Hours > players.MaxHours {
+			return fail(400, "badAutoBan", fmt.Sprintf("A ban lasts 1 to %d hours, or 0 for a permanent ban.", players.MaxHours))
+		}
+	}
 	// The server reads its port from server.json: change it there first, so the panel and the server agree (as
 	// saving server.json updates the panel's copy).
 	portChanged := in.Port != nil && *in.Port != sv.Port
@@ -1246,6 +1292,18 @@ func (s *Server) patchServer(w http.ResponseWriter, r *http.Request, u ctxUser) 
 		if in.MenuKey != nil {
 			x.MenuKey = *in.MenuKey
 		}
+		if in.Reports != nil {
+			x.Reports = *in.Reports
+		}
+		if in.ReportCommand != nil {
+			x.ReportCommand = *in.ReportCommand
+		}
+		if in.Queue != nil {
+			x.Queue = queue
+		}
+		if in.AutoBan != nil {
+			x.AutoBan = autoBan
+		}
 		return nil
 	}); err != nil {
 		return err
@@ -1260,6 +1318,14 @@ func (s *Server) patchServer(w http.ResponseWriter, r *http.Request, u ctxUser) 
 	}
 	s.App.Store.Audit(u.Username, "server.settings", sv.Name, nil)
 	return s.getServer(w, r, u)
+}
+
+// orElse is the value sent, or what's there when none was.
+func orElse[T any](sent *T, current T) T {
+	if sent == nil {
+		return current
+	}
+	return *sent
 }
 
 // cleanRestarts checks daily restart times: at most 12, "HH:MM", weekdays 0 (Sunday) to 6. A time given twice is

@@ -171,6 +171,7 @@ func (a *App) spec(id string) (supervisor.Spec, error) {
 	if err != nil {
 		return supervisor.Spec{}, err
 	}
+	a.readSlots(sv)
 	env := append(buildEnv(sv), a.prepareBridge(sv)...)
 	return supervisor.Spec{Exe: exe, Dir: sv.Dir, Env: env, Port: sv.Port}, nil
 }
