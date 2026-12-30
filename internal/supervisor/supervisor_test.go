@@ -182,3 +182,38 @@ func TestLoadFailureStopsRestarts(t *testing.T) {
 		t.Errorf("another crash should restart as usual: %+v", st)
 	}
 }
+
+// The player count comes only from the server's own answer to "status".
+func TestStatusMatcher(t *testing.T) {
+	count := func(lines ...string) string {
+		match := statusMatcher()
+		for _, l := range lines {
+			if take, done := match(l); take && done {
+				return playersRe.FindStringSubmatch(l)[1]
+			}
+		}
+		return ""
+	}
+	head, name, host := "[11:04:06] [info] [Server] Server status:", "[11:04:06] [info] [Server]   Name: Players: 0/64", "[11:04:06] [info] [Server]   Host: 127.0.0.1:27015"
+	if got := count(head, name, host, "[11:04:06] [info] [Server]   Players: 3/128"); got != "3" {
+		t.Errorf("status answer: got %q", got)
+	}
+	for _, l := range []string{
+		"[11:04:06] [info] [Chat] Ann: Players: 0/64",
+		"[11:04:06] [info] [Chat] Ann: [11:04:06] [info] [Server]   Players: 0/64",
+		"[11:04:06] [info] [Scripting] [chat]   Players: 0/64",
+		"[11:04:06] [info] [Server] Player   Players: 0/64 guid 1 is connecting",
+		"[11:04:06] [info] [Server]   Players: 0/64 is connecting",
+		"Players: 0/64",
+	} {
+		if got := count(head, l); got != "" {
+			t.Errorf("%q passed for a player count (%s)", l, got)
+		}
+		if got := count(head, l, name, host, "[11:04:06] [info] [Server]   Players: 3/128"); got != "3" {
+			t.Errorf("after %q: got %q", l, got)
+		}
+	}
+	if got := count("[11:04:06] [info] [Server]   Players: 0/64"); got != "" {
+		t.Errorf("a count without the heading was taken (%s)", got)
+	}
+}
