@@ -293,6 +293,7 @@ export default {
     restart: "Redémarrer maintenant",
     ensure: "Démarrer si arrêtée",
     stopNow: "Arrêter maintenant",
+    managedHelp: "Les bannissements et qui peut rejoindre dépendent de la ressource de LatchAdmin. Désactivez-la sous « {{feature}} », dans l'onglet « {{tab}} ».",
     enable: "Activer",
     disable: "Désactiver",
     remove: "Retirer",

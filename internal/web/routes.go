@@ -1662,6 +1662,10 @@ func (s *Server) listResources(w http.ResponseWriter, r *http.Request, _ ctxUser
 	if list == nil {
 		list = []resources.Resource{}
 	}
+	own := bridge.Installed(sv.Dir)
+	for i, x := range list {
+		list[i].Managed = own && (strings.EqualFold(x.Folder, bridge.Folder) || strings.EqualFold(x.Name, bridge.Folder))
+	}
 	writeJSON(w, 200, list)
 	return nil
 }
@@ -1710,6 +1714,9 @@ func (s *Server) resourceAction(w http.ResponseWriter, r *http.Request, u ctxUse
 	}
 	if err := s.App.Idle(sv.ID); err != nil {
 		return badRequest(err)
+	}
+	if (action == "stop" || action == "disable") && app.ManagedResource(sv.Dir, folder) {
+		return badRequest(app.ErrManagedResource)
 	}
 	p := s.App.Proc(sv.ID)
 	running := p.Status().State == supervisor.Running
@@ -1765,6 +1772,9 @@ func (s *Server) removeResource(w http.ResponseWriter, r *http.Request, u ctxUse
 	}
 	if err := s.App.Idle(sv.ID); err != nil {
 		return badRequest(err)
+	}
+	if app.ManagedResource(sv.Dir, folder) {
+		return badRequest(app.ErrManagedResource)
 	}
 	dst, err := s.App.RemoveResource(sv.ID, sv.Dir, folder)
 	if err != nil {

@@ -42,8 +42,10 @@ type Resource struct {
 	Author       string   `json:"author,omitempty"`
 	Dependencies []string `json:"dependencies,omitempty"`
 	// Runs is false when package.json has no "mafiahub" block (the server loads nothing from it).
-	Runs  bool   `json:"runs"`
-	Latch *Latch `json:"latch,omitempty"`
+	Runs bool `json:"runs"`
+	// Managed is set by the panel for its own resource, which isn't stopped, disabled or removed here.
+	Managed bool   `json:"managed,omitempty"`
+	Latch   *Latch `json:"latch,omitempty"`
 }
 
 // ValidFolder rejects names that could point outside resources/.

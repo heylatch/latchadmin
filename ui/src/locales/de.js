@@ -293,6 +293,7 @@ export default {
     restart: "Jetzt neu starten",
     ensure: "Starten, falls gestoppt",
     stopNow: "Jetzt stoppen",
+    managedHelp: "Sperren und wer beitreten kann hängen von LatchAdmins eigener Ressource ab. Schalte sie im Tab „{{tab}}“ unter „{{feature}}“ aus.",
     enable: "Aktivieren",
     disable: "Deaktivieren",
     remove: "Entfernen",

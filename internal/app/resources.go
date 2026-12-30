@@ -1,6 +1,12 @@
 package app
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/heylatch/latchadmin/internal/bridge"
 	"github.com/heylatch/latchadmin/internal/resources"
 	"github.com/heylatch/latchadmin/internal/supervisor"
 )
@@ -12,6 +18,27 @@ func (a *App) Idle(id string) error {
 		return errBusy
 	}
 	return nil
+}
+
+// ErrManagedResource refuses to stop, disable or remove the latchadmin resource like any other: bans and who can join
+// depend on it, and turning it off is a setting with its own checks.
+var ErrManagedResource = errors.New("this is LatchAdmin's own resource, and bans and who can join depend on it. Turn it off under In-game features on the server's Settings tab")
+
+// ManagedResource reports whether stopping or moving a resource would hit LatchAdmin's own one: it is that folder (in
+// any spelling Windows accepts), or the server knows it by the same name.
+func ManagedResource(dir, folder string) bool {
+	if !bridge.Installed(dir) {
+		return false
+	}
+	if strings.EqualFold(folder, bridge.Folder) || strings.EqualFold(resourceNameOf(dir, folder), bridge.Folder) {
+		return true
+	}
+	own, err := os.Stat(filepath.Join(dir, "resources", bridge.Folder))
+	if err != nil {
+		return false
+	}
+	fi, err := os.Stat(filepath.Join(dir, "resources", folder))
+	return err == nil && os.SameFile(own, fi)
 }
 
 // DisableResource moves a resource to resources-disabled/, stopping it first on a running server.

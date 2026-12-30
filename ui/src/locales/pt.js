@@ -293,6 +293,7 @@ export default {
     restart: "Reiniciar agora",
     ensure: "Iniciar se estiver parado",
     stopNow: "Parar agora",
+    managedHelp: "Os banimentos e quem pode entrar dependem do recurso do próprio LatchAdmin. Desligue-o em “{{feature}}”, na aba “{{tab}}”.",
     enable: "Ativar",
     disable: "Desativar",
     remove: "Remover",

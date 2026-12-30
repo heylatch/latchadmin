@@ -293,6 +293,7 @@ export default {
     restart: "Şimdi yeniden başlat",
     ensure: "Durduysa başlat",
     stopNow: "Şimdi durdur",
+    managedHelp: "Banlar ve kimlerin girebileceği LatchAdmin'in kendi resource'una bağlı. “{{tab}}” sekmesindeki “{{feature}}” bölümünden kapat.",
     enable: "Aç",
     disable: "Kapat",
     remove: "Kaldır",

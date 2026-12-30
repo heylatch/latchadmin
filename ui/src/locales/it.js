@@ -293,6 +293,7 @@ export default {
     restart: "Riavvia ora",
     ensure: "Avvia se ferma",
     stopNow: "Ferma ora",
+    managedHelp: "I ban e chi può entrare dipendono dalla risorsa di LatchAdmin. Disattivala in «{{feature}}», nella scheda «{{tab}}».",
     enable: "Attiva",
     disable: "Disattiva",
     remove: "Rimuovi",

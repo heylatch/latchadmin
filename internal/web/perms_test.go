@@ -1,9 +1,12 @@
 package web
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/heylatch/latchadmin/internal/bridge"
 	"github.com/heylatch/latchadmin/internal/secret"
 	"github.com/heylatch/latchadmin/internal/store"
 )
@@ -67,5 +70,54 @@ func TestResourceOffNeedsPlayerPermissions(t *testing.T) {
 	_ = s.App.Store.UpdateServer("s1", func(sv *store.Server) error { sv.NoticesOff = true; return nil })
 	if w := asUser(t, s, "x", "PATCH", "/api/servers/s1", `{"NoticesOff":true,"NoticeLang":"en"}`); w.Code != 200 {
 		t.Fatalf("already off: %d %s", w.Code, w.Body)
+	}
+}
+
+// The Resources tab doesn't stop, disable or remove the latchadmin resource, under any name. Restarting it is fine, and
+// a folder of that name that isn't LatchAdmin's own is an ordinary resource.
+func TestManagedResourceStays(t *testing.T) {
+	s := testPanel(t)
+	sv, _ := s.App.Store.Server("s1")
+	if _, err := bridge.Install(sv.Dir); err != nil {
+		t.Fatal(err)
+	}
+	add := func(folder, name string) {
+		dir := filepath.Join(sv.Dir, "resources", folder)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(`{"name":"`+name+`"}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("shop", "shop")
+	add("copy", "LatchAdmin")
+	refused := func(method, path string) bool {
+		w := asUser(t, s, "u1", method, "/api/servers/s1/resources/"+path, "{}")
+		return w.Code == 400 && strings.Contains(w.Body.String(), "In-game features")
+	}
+	for _, folder := range []string{"latchadmin", "LATCHADMIN", "copy"} {
+		if !refused("POST", folder+"/stop") || !refused("POST", folder+"/disable") || !refused("DELETE", folder) {
+			t.Errorf("%s: not refused", folder)
+		}
+	}
+	if refused("POST", "latchadmin/restart") || refused("POST", "shop/stop") {
+		t.Error("restart, or another resource, refused")
+	}
+	if !bridge.Installed(sv.Dir) {
+		t.Fatal("the resource is gone")
+	}
+	if w := asUser(t, s, "u1", "GET", "/api/servers/s1/resources", ""); strings.Count(w.Body.String(), `"managed":true`) != 2 {
+		t.Errorf("list: %s", w.Body)
+	}
+	if w := asUser(t, s, "u1", "DELETE", "/api/servers/s1/resources/shop", ""); w.Code != 200 {
+		t.Errorf("remove shop: %d %s", w.Code, w.Body)
+	}
+	if err := bridge.Remove(sv.Dir); err != nil {
+		t.Fatal(err)
+	}
+	add("latchadmin", "latchadmin")
+	if w := asUser(t, s, "u1", "DELETE", "/api/servers/s1/resources/latchadmin", ""); w.Code != 200 {
+		t.Errorf("remove someone else's latchadmin: %d %s", w.Code, w.Body)
 	}
 }

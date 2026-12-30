@@ -293,6 +293,7 @@ export default {
     restart: "Restart now",
     ensure: "Start if stopped",
     stopNow: "Stop now",
+    managedHelp: "Bans and who can join depend on LatchAdmin's own resource. Turn it off under “{{feature}}” on the “{{tab}}” tab.",
     enable: "Enable",
     disable: "Disable",
     remove: "Remove",

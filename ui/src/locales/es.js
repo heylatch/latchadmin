@@ -293,6 +293,7 @@ export default {
     restart: "Reiniciar ahora",
     ensure: "Iniciar si está detenido",
     stopNow: "Detener ahora",
+    managedHelp: "Los baneos y quién puede entrar dependen del recurso propio de LatchAdmin. Desactívalo en «{{feature}}», en la pestaña «{{tab}}».",
     enable: "Activar",
     disable: "Desactivar",
     remove: "Quitar",

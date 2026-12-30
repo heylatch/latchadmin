@@ -110,6 +110,9 @@ func ours(target string) bool {
 	return only
 }
 
+// Installed reports whether serverDir has LatchAdmin's own resource.
+func Installed(serverDir string) bool { return ours(filepath.Join(serverDir, "resources", Folder)) }
+
 // Install writes the resource into serverDir/resources/latchadmin when it's missing, older or incomplete. It
 // reports whether anything changed. The new copy is written outside resources/ and swapped in: the old folder moves
 // out first and comes back if the new one can't move in, so a file another program holds never leaves a half
