@@ -1,5 +1,55 @@
 # Changelog
 
+## 0.6.0
+
+Reports, the queue and automatic bans are off until you turn them on for a server.
+
+**Added**
+- Player reports: with reports on for a server, players type `/report` and what happened in the game chat.
+  - Online admins with the new *Handle reports* permission see an alert in the game. The report shows in the in-game menu's new Reports tab and under Players > Reports in the panel, with the players who stood nearby.
+  - An admin claims a report, goes to the player, and closes it with an optional staff note. The player is told in chat when someone takes it and when it's closed.
+  - A player can send 3 reports in 10 minutes and have 5 waiting. The command name can be changed, in case a framework has its own `/report` (Spell-Box does).
+  - Turn it on under Players > Reports or on the server's Settings tab. Nobody but users with all permissions has *Handle reports* until you give it.
+- Connection queue with reserved slots (Arcane MP), under Players > Joining > Queue.
+  - When the server is full, players wait at the connecting screen and see their place in line. They get in as slots free up, in the order they came.
+  - Linked admins and the players on the priority list go to the front.
+  - Reserved slots stay free for them: with 64 slots and 4 reserved, other players get in only while fewer than 60 are online.
+  - A player whose connection drops keeps their place for 90 seconds.
+  - The queue needs to know the server's slots, which it reads from `maxplayers` in `server.json`.
+- Discord messages for moderation: kicks, warnings, bans, lifted bans, a banned player coming back on another account, and new reports. Choose them per webhook under Notifications. They name the player, who did it and the reason, never IDs or addresses. A server sends at most 20 of them a minute, and crash alerts always go first.
+- Presets for warnings, kicks and bans: write your usual reasons once under Settings > Punishment presets ("RDM, 3 days") and pick them in the panel's dialogs and on a player's page in the in-game menu. Nothing happens until you press the button.
+- Automatic bans: a server can ban a player by itself after 2 to 10 warnings within a number of days (Settings tab of the server).
+  - Warnings given before you turned the rule on count too, and a ban starts the count again.
+  - It applies even when the admin who gave the last warning can't ban. The ban shows as automatic.
+- Staff notes on players, in the player's sheet in the panel and on their page in the in-game menu. Players never see them.
+- For scripts (`docs/scripting.md`): the events `reported`, `reportClaimed`, `reportClosed`, `queued` and `queueAdmitted`, the exports `queue()` and `queuePosition()`, and `automatic` on the `ban` event. The `latchadmin` resource is now 2.3.0.
+
+**Changed**
+- Installing a Latch script that isn't on the server yet now also needs the *Manage resources* permission. Updating installed ones stays with *Latch scripts*.
+- Turning the `latchadmin` resource off while there are active bans, not everyone may join or the queue is on also needs the permission for bans or for who can join. The switch says what is missing. The Resources tab no longer stops, disables or removes this resource; turn it off under In-game features on the Settings tab.
+- The configuration page hides passwords, tokens and keys at any depth in `server.json`. In the files under `data/` they are hidden from users who can't edit the configuration. Saving a hidden value keeps the stored one; if the panel can't tell which stored value belongs to a list entry you changed, it asks you to type it again.
+- On Windows, the data folder now opens only for the account that runs the panel, SYSTEM and Administrators. This is set at every start, also for the files already in it. If a backup tool runs under another ordinary account, let it run as an administrator instead. If you use `--data`, give the panel a folder of its own.
+- The activity log no longer grows without limit. Changes and sign-ins are kept apart from console commands, failed sign-ins and player actions, so many of those don't push the changes out. Your existing log keeps showing. Changes to a server's report, queue and automatic ban settings are logged with their new values.
+- Behind a reverse proxy, set `--trusted-proxy` if you haven't: visitors who come through a proxy no longer count as sitting at the machine itself, so without it they share one sign-in limit.
+- A webhook can only send moderation messages to someone who may see the same in the panel, and a webhook whose servers were all removed has to be given servers again.
+- Guards from other scripts are no longer asked when an admin switches a tool off or unfreezes a player, and `menuClosed` is now also raised when the menu closes because rights were taken or the resource stopped.
+- Releases are signed in a separate step that a maintainer approves, and LatchAdmin is built with Go 1.27.5.
+- Going back to 0.5.2 after using 0.6.0 loses reports, notes, the priority list, presets and the new server settings at the first save.
+
+**Fixed**
+- The in-game menu opens again on current Arcane MP versions (thanks to romainalcon, #15).
+- The in-game menu's player list stayed empty on servers with more than about 85 players online.
+- The in-game menu no longer takes the controls before its page has loaded, so a page that fails to load can't leave an admin stuck.
+- If the check of a joining player fails while bans or a join mode are in use, the player is asked to try again in a moment instead of being let in.
+- The player count is read only from the server's own status output, so "restart when empty" and the statistics can't be confused by other console lines.
+- The panel limits how large and how slow requests may be and how many connections it keeps open per address, so it stays reachable when somebody floods it. Large resource uploads work as before.
+- Wrong passwords entered in the settings (changing the password, turning off 2FA, linking a game account) are now limited too: 10 in 15 minutes.
+- Visitors' addresses are recognised correctly behind proxies that add their own `X-Forwarded-For` line.
+- The Visual C++ installer is downloaded into a folder that only the panel's account and administrators can open.
+- Long numbers in `server.json` are no longer rounded when it is saved.
+- Pages with wide tables (the player log, Activity) no longer scroll sideways on laptop screens.
+- A player's warnings that waited for them are shown even when the panel first heard of the join from the player list.
+
 ## 0.5.2
 
 **Added**
